@@ -9,15 +9,25 @@ export type Command =
   | { kind: "help" }
   | { kind: "free"; text: string };
 
-const DELETE_WORDS = /\b(delet\w*|remov\w*|eras\w*|purg\w*|trash\w*|discard\w*|drop|get rid of)\b/i;
+// The whole message has to be the request, so that "don't", "did you" or "if"
+// around the same words asks for nothing.
+const DELETE_REQUEST = new RegExp(
+  [
+    /^(?:(?:please|hey|ok|okay|can you|could you|would you|i want you to|i want to|i'd like to)[\s,]+)*/,
+    /(?:delete|remove|erase|trash|discard|purge|get rid of)\s+/,
+    /(?:(?:the|this|that|my)\s+)?(?:(?:reading|article|essay|post|video|page|link|item)\s+)?/,
+    /<?(?:https?:\/\/[^\s<>]+\/readings\/)?(rd_[A-Za-z0-9_-]+)\/?>?/,
+    /(?:[\s,]+(?:please|for me|now|from (?:my |the )?(?:library|reading list)))*\s*[.!?]*$/,
+  ]
+    .map((part) => part.source)
+    .join(""),
+  "i",
+);
 
 // The one reading a message asks to delete, by its link or id. A model's say-so
 // is not enough to put the delete question.
 export function deleteTarget(text: string): string | null {
-  // A word inside a web address asks for nothing.
-  if (!DELETE_WORDS.test(text.replace(/https?:\/\/\S+/gi, " "))) return null;
-  const ids = new Set(text.match(/(?<![A-Za-z0-9_-])rd_[A-Za-z0-9_-]+/g));
-  return ids.size === 1 ? [...ids][0]! : null;
+  return DELETE_REQUEST.exec(text.trim())?.[1] ?? null;
 }
 
 // Fixed commands need no model. Anything with words of its own goes to it.

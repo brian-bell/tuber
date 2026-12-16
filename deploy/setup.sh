@@ -107,7 +107,7 @@ seeds="$(mktemp -d)"
 chmod 0755 "$seeds"
 sudo -u "$OWNER" git -C "$HERE" bundle create - HEAD 2>/dev/null >"$seeds/head.bundle"
 chmod 0644 "$seeds/head.bundle"
-sudo -u tuber-build -H "$LIB/release.sh" "$seeds/head.bundle" "$HEAD_SHA" </dev/null
+sudo -u tuber-build -H "$LIB/release.sh" "$seeds/head.bundle" "$HEAD_SHA" --pin </dev/null
 rm -rf "$seeds"
 
 say "Secrets"
@@ -145,7 +145,9 @@ ask() {
   done
 }
 
-echo "Nothing you type here is shown or leaves this computer. Enter skips what you do not have."
+echo "Tokens and keys are hidden as you type; other answers are shown. Each is kept on this"
+echo "computer and sent only to its own service: reading-lite, Telegram or the model provider."
+echo "Enter skips what you do not have."
 ask TUBER_READINGLITE_TOKEN "reading-lite API token (read, write, import and delete)" secret
 ask TUBER_READINGLITE_TOKEN_EXPIRES "The day that token expires, as YYYY-MM-DD" plain
 ask TUBER_TELEGRAM_TOKEN "Telegram bot token from @BotFather" secret
@@ -222,9 +224,9 @@ failed=""
 if [ -n "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
   # The service checks its model itself as it starts, once; status shows the result.
   systemctl enable --quiet tuber.service
-  "$LIB/activate.sh" --start || failed=yes
+  "$LIB/activate.sh" "$HEAD_SHA" --start || failed=yes
 else
-  "$LIB/activate.sh"
+  "$LIB/activate.sh" "$HEAD_SHA"
   echo "The chat bot starts once the Telegram token and account are set."
 fi
 systemctl enable --quiet --now tuber-update.timer

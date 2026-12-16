@@ -37,7 +37,7 @@ export const CHECK_CASES: CheckCase[] = [
 
 // The whole paid run is at most cases x steps generations of this many tokens.
 export const CHECK_STEPS = 2;
-export const CHECK_OUTPUT_TOKENS = 1_500;
+export const CHECK_OUTPUT_TOKENS = 1_000;
 
 const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading"];
 

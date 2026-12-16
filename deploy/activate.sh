@@ -1,6 +1,7 @@
 #!/bin/sh
-# activate.sh [--start]: switches to the release that was just built and restarts
-# the bot, going back to the previous release if the new one does not come up.
+# activate.sh [<commit> [--start]]: switches to a built release and restarts the
+# bot, going back to the previous release if the new one does not come up. With
+# no commit it takes the update timer's candidate; setup names the one it built.
 # With --start the bot is started even if it was not running.
 # Runs as root. The folders it changes belong to tuber-build, so it changes them
 # as tuber-build: a link there must not aim root's write elsewhere.
@@ -18,26 +19,40 @@ point() {
   builder mv -T "$opt/live/next" "$opt/live/current"
 }
 
-# The bot writes the file once it reads from the chat. systemd removes its folder
-# whenever the service stops, so an earlier run's file cannot answer for this one.
+# The bot writes its commit to the file once it reads from the chat. Removing the
+# file first and matching the commit keeps a process that was not restarted, or
+# runs another release, from answering for this one.
 restart() {
-  systemctl restart tuber.service || true
+  rm -f /run/tuber/ready
+  systemctl restart tuber.service || return 1
+  want="$(basename "$(readlink "$opt/live/current")" | cut -c1-12)"
   for _ in $(seq 60); do
-    [ ! -e /run/tuber/ready ] || return 0
+    if [ -f /run/tuber/ready ] && [ "$(cat /run/tuber/ready)" = "$want" ]; then
+      return 0
+    fi
     sleep 1
   done
   return 1
 }
 
-candidate="$(builder cat "$build/candidate" 2>/dev/null || true)"
-builder rm -f "$build/candidate"
+commit="${1:-}"
+start="${2:-}"
+if [ -n "$commit" ]; then
+  candidate="$commit"
+  trap 'builder rm -f "$build/pinned"' EXIT
+else
+  candidate="$(builder cat "$build/candidate" 2>/dev/null || true)"
+  builder rm -f "$build/candidate"
+fi
 case "$candidate" in *[!0-9a-f]*) echo "activate: not a commit id" >&2; exit 1 ;; esac
 
 state="$(systemctl is-active tuber.service || true)"
 # Stopped by hand: the switch waits until the bot runs again and can be checked.
-if [ "${1:-}" != --start ] && [ "$state" = inactive ] && systemctl is-enabled --quiet tuber.service; then
+if [ -z "$commit" ] && [ "$state" = inactive ] && systemctl is-enabled --quiet tuber.service; then
   exit 0
 fi
+
+[ -z "$commit" ] || [ -d "$opt/releases/$commit" ] || { echo "activate: $commit is not built" >&2; exit 1; }
 
 previous="$(readlink "$opt/live/current" 2>/dev/null || true)"
 switched=""
@@ -49,12 +64,15 @@ fi
 # The release before this one stays, to go back to.
 prune() {
   [ -n "$switched" ] || return 0
+  # A build setup is still asking its questions about stays.
+  pinned="$(builder cat "$build/pinned" 2>/dev/null || true)"
   for old in "$opt/releases"/*; do
-    [ "$old" = "$opt/releases/$candidate" ] || [ "$old" = "$previous" ] || builder rm -rf "$old"
+    [ "$old" = "$opt/releases/$candidate" ] || [ "$old" = "$previous" ] ||
+      [ "$old" = "$opt/releases/$pinned" ] || builder rm -rf "$old"
   done
 }
 
-if [ "${1:-}" != --start ]; then
+if [ "$start" != --start ]; then
   [ -n "$switched" ] || exit 0
   # Never set up: there is no bot to check.
   if [ "$state" = inactive ]; then

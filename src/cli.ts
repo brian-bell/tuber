@@ -12,6 +12,7 @@ import { createModel, parseSpec } from "./model/providers.js";
 import { ReadingLiteClient } from "./readinglite.js";
 import { activeModel, statusReport } from "./status.js";
 import { TelegramClient } from "./telegram.js";
+import { COMMIT } from "./version.js";
 
 const USAGE = `usage: tuber <command>
   import <url>            add a link to reading-lite
@@ -60,10 +61,11 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     if (!config.telegramToken || !config.telegramOwnerId) {
       throw new Error("TUBER_TELEGRAM_TOKEN and TUBER_TELEGRAM_OWNER_ID must both be set");
     }
-    // The service's own folder, gone whenever it stops; an update waits for this file.
+    // The service's own folder, gone whenever it stops. An update waits for this
+    // file to name the version it switched to.
     const runtime = env.RUNTIME_DIRECTORY;
     const bot = new Bot({
-      ...(runtime ? { ready: () => writeFileSync(join(runtime, "ready"), "") } : {}),
+      ...(runtime ? { ready: () => writeFileSync(join(runtime, "ready"), COMMIT) } : {}),
       config,
       chat: new TelegramClient(config.telegramUrl, config.telegramToken),
       client,

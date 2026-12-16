@@ -47,3 +47,15 @@ test("a refused token is named as such", async () => {
 
   await assert.rejects(client.getReading("rd_essay"), /bad or missing token/);
 });
+
+// Intent: the spec's dedup on video and post ids, over reading-lite's pages.
+test("a search reads past the first page of matches", async () => {
+  const library = Array.from({ length: 120 }, (_, i) => ({ id: `rd_${i}`, url: `https://x.com/writer/status/18000000000000${i}` }));
+  const { answer } = server((_name, args) => {
+    const { offset = 0, limit = 20 } = args as { offset?: number; limit?: number };
+    return { body: { readings: library.slice(offset, offset + limit), has_more: offset + limit < library.length } };
+  });
+  const client = new ReadingLiteClient("https://readinglite.ai", "rl_test_token", answer);
+
+  assert.deepEqual(await client.search("18000000000000"), library);
+});

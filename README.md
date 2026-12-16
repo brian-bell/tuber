@@ -31,8 +31,8 @@ the bot says so, and links still import.
 
 The model has fixed tools only. It has no shell, cannot send mail and cannot
 promote inbox items. It sees titles, sizes and results, not article text. It can
-ask you to delete a reading only when your message says to delete it and names
-it by link or id, and only your `yes` deletes it.
+ask you to delete a reading only when your whole message is a plain request to
+delete it, naming it by link or id, and only your `yes` deletes it.
 
 ## Install
 

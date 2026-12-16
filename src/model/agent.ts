@@ -7,9 +7,10 @@ import type { ReadingLite } from "../readinglite.js";
 import type { Model } from "./providers.js";
 import { buildTools, INSTRUCTIONS, type ToolHandlers } from "./tools.js";
 
-// With the check set's limits these keep a day's use and the live check cheap.
+// A turn costs at most this many requests of this many tokens, none retried: with
+// the check set's limits that keeps a run of the live check under a dollar.
 const MAX_STEPS = 4;
-export const MAX_OUTPUT_TOKENS = 1_500;
+export const MAX_OUTPUT_TOKENS = 1_000;
 
 export interface AgentDeps {
   client: ReadingLite;
@@ -81,8 +82,12 @@ export function liveHandlers(deps: AgentDeps, outputs: string[], failures: strin
           return { error: "The person did not ask to delete this one reading by its link or id." };
         }
         if (asked) return { asked: true };
-        const question = await deps.gate.ask(reading_id);
+        // Taken before the reading is fetched: calls in one step run together.
         asked = true;
+        const question = await deps.gate.ask(reading_id).catch((err: unknown) => {
+          asked = false;
+          throw err;
+        });
         outputs.push(question);
         return { asked: true, note: "The person has been asked. Nothing is deleted yet." };
       }),
@@ -107,7 +112,7 @@ export async function runTurn(model: Model, deps: AgentDeps, history: Exchange[]
       tools: buildTools(liveHandlers(deps, outputs, failures, text)),
       stopWhen: isStepCount(MAX_STEPS),
       maxOutputTokens: MAX_OUTPUT_TOKENS,
-      maxRetries: 2,
+      maxRetries: 0,
       abortSignal: AbortSignal.timeout(8 * 60_000),
       ...(model.reasoning ? { reasoning: model.reasoning } : {}),
     });

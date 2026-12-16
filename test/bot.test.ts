@@ -7,7 +7,7 @@ import { Importer } from "../src/importer.js";
 import { suiteVersion } from "../src/model/checks.js";
 import type { ModelSpec } from "../src/model/providers.js";
 import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
-import { callsThenSays, says } from "./models.js";
+import { calls, callsThenSays, overloaded, says } from "./models.js";
 
 // Intent: the agent's spec, "a chat bridge that answers only your
 // account", "a plain link uses no model" and "free text gets a plain 'model
@@ -90,7 +90,7 @@ test("when the model asks to delete, only the owner's next yes does it", async (
   const { bot, chat, library } = setup({ model });
   library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
 
-  await bot.handle(chat.says("get rid of the great work essay, rd_essay"));
+  await bot.handle(chat.says("please get rid of the essay rd_essay"));
   assert.deepEqual(library.deleted, []);
   // The code's question is sent, not the model's claim.
   assert.match(chat.texts[0]!, /^Delete \[How to do great work\]/);
@@ -310,4 +310,63 @@ test("the bot says it is up once, and only after it has read from the chat", asy
   await bot.listen(stop.signal);
 
   assert.deepEqual(said, ["read 1 waiting 0", "read 2 waiting 0", "up", "read 3 waiting as usual"]);
+});
+
+test("words around a delete request that are not one arm nothing", async () => {
+  for (const message of [
+    "don't delete rd_essay",
+    "do not remove rd_essay, I want to keep it",
+    "did you delete rd_essay?",
+    "delete rd_essay only if it is a duplicate",
+    "what happens when I delete https://readinglite.ai/readings/rd_essay",
+  ]) {
+    const model = callsThenSays("ask_to_delete_reading", { reading_id: "rd_essay" }, "Asked.");
+    const { bot, chat, library } = setup({ model });
+    library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
+
+    await bot.handle(chat.says(message));
+    await bot.handle(chat.says("yes"));
+
+    assert.equal(chat.texts[0], "To delete a reading, send: delete <its link>. One at a time.", message);
+    assert.deepEqual(library.deleted, [], message);
+  }
+});
+
+test("a plain request in the owner's own words arms the question", async () => {
+  const model = callsThenSays("ask_to_delete_reading", { reading_id: "rd_essay" }, "Asked.");
+  const { bot, chat, library } = setup({ model });
+  library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
+
+  await bot.handle(chat.says("Can you remove the reading https://readinglite.ai/readings/rd_essay from my library?"));
+
+  assert.match(chat.texts[0]!, /^Delete \[How to do great work\]/);
+});
+
+test("two calls in one step put the delete question once", async () => {
+  const one = calls("ask_to_delete_reading", { reading_id: "rd_essay" });
+  const twice = { ...one, content: [0, 1].map((i) => ({ ...(one.content[0] as object), toolCallId: `call-${i}` }) as (typeof one.content)[number]) };
+  const model = new MockLanguageModelV4({
+    doGenerate: async ({ prompt }) => (prompt.at(-1)!.role === "tool" ? says("Asked.") : twice),
+  });
+  const { bot, chat, library } = setup({ model });
+  library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
+
+  await bot.handle(chat.says("delete the essay rd_essay please"));
+
+  assert.equal(chat.texts[0]!.match(/Delete \[/g)?.length, 1, chat.texts[0]);
+});
+
+// Intent: the live check's promise of under a dollar a run.
+test("a turn is not retried, and its answers are bounded", async () => {
+  const model = new MockLanguageModelV4({
+    doGenerate: async () => {
+      throw overloaded();
+    },
+  });
+  const { bot, chat } = setup({ model });
+
+  await bot.handle(chat.says("what is in my inbox?"));
+
+  assert.equal(model.doGenerateCalls.length, 1);
+  assert.equal(model.doGenerateCalls[0]!.maxOutputTokens, 1_000);
 });

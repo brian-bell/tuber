@@ -1,6 +1,7 @@
 #!/bin/sh
-# release.sh <repository or bundle> <commit>: builds that commit beside the
-# running one and leaves it for activate.sh to switch to.
+# release.sh <repository or bundle> <commit> [--pin]: builds that commit beside
+# the running one and leaves it for activate.sh to switch to. Setup pins its
+# build, which it switches to itself once it has asked its questions.
 # Runs as tuber-build, which cannot read the agent's secrets.
 set -eu
 umask 022
@@ -13,11 +14,15 @@ export npm_config_update_notifier=false
 # One build or switch at a time: setup and the update timer share these folders.
 exec 9<"$opt/activate.lock"
 flock 9
-rm -f "$HOME/candidate"
-
-[ "$(readlink "$opt/live/current" 2>/dev/null || true)" != "$opt/releases/$sha" ] || exit 0
-# A commit that did not come up is not tried again until the branch moves.
-[ "$sha" != "$(cat "$HOME/failed" 2>/dev/null || true)" ] || exit 0
+if [ "${3:-}" = --pin ]; then
+  # No switch removes a pinned release, and the timer's candidate is left alone.
+  printf '%s\n' "$sha" >"$HOME/pinned"
+else
+  rm -f "$HOME/candidate"
+  [ "$(readlink "$opt/live/current" 2>/dev/null || true)" != "$opt/releases/$sha" ] || exit 0
+  # A commit that did not come up is not tried again until the branch moves.
+  [ "$sha" != "$(cat "$HOME/failed" 2>/dev/null || true)" ] || exit 0
+fi
 
 dir="$opt/releases/$sha"
 # Only a finished build takes this name.
@@ -40,5 +45,5 @@ if [ ! -d "$dir" ]; then
   cd /
   mv "$dir.tmp" "$dir"
 fi
-printf '%s\n' "$sha" >"$HOME/candidate"
+[ "${3:-}" = --pin ] || printf '%s\n' "$sha" >"$HOME/candidate"
 echo "release: built $sha"

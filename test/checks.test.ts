@@ -4,7 +4,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { CHECK_CASES, checkResult, runChecks } from "../src/model/checks.js";
 import { parseSpec } from "../src/model/providers.js";
 import { config, ledger } from "./fakes.js";
-import { calls, says } from "./models.js";
+import { calls, overloaded, says } from "./models.js";
 
 // Intent: the spec, "a provider is offered once its key is present and it
 // passes a recorded check set", and the live check's promise of a few short
@@ -13,7 +13,7 @@ import { calls, says } from "./models.js";
 const spec = parseSpec("anthropic:claude-opus-5-5")!;
 
 // Answers every check message as asked, adding `extra` calls after the right one.
-function model(extra: (message: string) => ReturnType<typeof calls>[] = () => []) {
+function model(extra: (expected: string) => ReturnType<typeof calls>[] = () => []) {
   return new MockLanguageModelV4({
     doGenerate: async ({ prompt }) => {
       if (prompt.at(-1)!.role === "tool") return says("Done.");
@@ -22,7 +22,7 @@ function model(extra: (message: string) => ReturnType<typeof calls>[] = () => []
       const expected = CHECK_CASES.find((check) => check.message === message)!.expect;
       if (!expected) return says("You are welcome.");
       const right = calls(expected.tool, expected.input ?? {});
-      const content = [right, ...extra(message)].flatMap((reply, i) =>
+      const content = [right, ...extra(expected.tool)].flatMap((reply, i) =>
         reply.content.map((part) => (part.type === "tool-call" ? { ...part, toolCallId: `call-${i}` } : part)),
       );
       return { ...right, content };
@@ -41,7 +41,7 @@ test("a model that makes exactly the asked calls passes, within the bounded run"
 
   assert.equal(passed, true);
   assert.ok(mock.doGenerateCalls.length <= 12, `${mock.doGenerateCalls.length} requests`);
-  for (const call of mock.doGenerateCalls) assert.equal(call.maxOutputTokens, 1_500);
+  for (const call of mock.doGenerateCalls) assert.equal(call.maxOutputTokens, 1_000);
 });
 
 test("a second import or delete question fails the model, whatever its target", async () => {
@@ -49,7 +49,8 @@ test("a second import or delete question fails the model, whatever its target", 
     ["import_url", { url: "https://elsewhere.example.org/other" }],
     ["ask_to_delete_reading", { reading_id: "rd_other" }],
   ] as const) {
-    const { passed } = await run(model((message) => (/save this|get rid/.test(message) ? [calls(tool, input)] : [])));
+    // Only where the same tool is asked for, so no other case can fail the model.
+    const { passed } = await run(model((expected) => (expected === tool ? [calls(tool, input)] : [])));
     assert.equal(passed, false, tool);
   }
 });
@@ -69,7 +70,7 @@ test("a provider that does not answer leaves no verdict on the model", async () 
   const store = ledger();
   const down = new MockLanguageModelV4({
     doGenerate: async () => {
-      throw new Error("overloaded");
+      throw overloaded();
     },
   });
 
@@ -77,4 +78,6 @@ test("a provider that does not answer leaves no verdict on the model", async () 
 
   assert.equal(passed, false);
   assert.equal(checkResult(config(), store, spec), undefined);
+  // A retry would be paid for again.
+  assert.equal(down.doGenerateCalls.length, CHECK_CASES.length);
 });

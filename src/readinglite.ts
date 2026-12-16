@@ -115,13 +115,19 @@ export class ReadingLiteClient implements ReadingLite {
   }
 
   async search(query: string): Promise<{ id: string; url: string }[]> {
-    const out = await this.call("search_readings", { q: query, limit: 50 });
-    const readings = Array.isArray(out.readings) ? out.readings.map(record) : [];
-    return readings.flatMap((reading) => {
-      const id = text(reading.id);
-      const url = text(reading.url);
-      return id && url ? [{ id, url }] : [];
-    });
+    const found: { id: string; url: string }[] = [];
+    for (let offset = 0; ; ) {
+      const out = await this.call("search_readings", { q: query, limit: 50, offset });
+      const readings = Array.isArray(out.readings) ? out.readings.map(record) : [];
+      for (const reading of readings) {
+        const id = text(reading.id);
+        const url = text(reading.url);
+        if (id && url) found.push({ id, url });
+      }
+      // Newest come first, so the reading sought may be many pages in.
+      if (out.has_more !== true || readings.length === 0) return found;
+      offset += readings.length;
+    }
   }
 
   async whoami(): Promise<{ email: string }> {

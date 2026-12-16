@@ -8,7 +8,10 @@ import { fileURLToPath } from "node:url";
 // checks it before it needs root or writes anything.
 
 const script = fileURLToPath(new URL("../../deploy/setup.sh", import.meta.url));
-const setup = (source: string) => spawnSync("bash", [script, "--source", source], { encoding: "utf8" });
+// Nothing else of this environment is passed on: without SUDO_USER the script
+// stops before it installs anything, even when the tests run as root.
+const setup = (source: string) =>
+  spawnSync("bash", [script, "--source", source], { encoding: "utf8", env: { PATH: process.env.PATH } });
 
 test("an update address carrying a secret is refused without printing it", () => {
   for (const source of [

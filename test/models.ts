@@ -1,3 +1,4 @@
+import { APICallError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 
 const usage = {
@@ -25,4 +26,9 @@ export function callsThenSays(toolName: string, input: object, text: string): Mo
   return new MockLanguageModelV4({
     doGenerate: async ({ prompt }) => (prompt.at(-1)!.role === "tool" ? says(text) : calls(toolName, input)),
   });
+}
+
+// What a provider's adapter throws for a failure the AI SDK would try again.
+export function overloaded(): APICallError {
+  return new APICallError({ message: "overloaded", url: "https://api.example.com", requestBodyValues: {}, statusCode: 529, isRetryable: true });
 }
