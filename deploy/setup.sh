@@ -3,13 +3,17 @@
 # checkout; safe to run again, and Enter keeps any value already entered.
 #
 #   sudo deploy/setup.sh [--source <git url or folder>] [--branch main] [--trial | --end-trial]
-#     [--reading-token-file <file>]
+#     [--reading-token-file <file>] [--check-settings <shell script>]
+#     [--forget <name>:<sha256 of its value>]...
 #
 # The committed HEAD of this checkout is installed now. --source is where later
 # versions come from; without it nothing updates by itself. --trial puts a paid
 # trial run's spending limit on model requests. Only --end-trial lifts it, and
 # that leaves the bot stopped. --reading-token-file takes the reading-lite token
 # from that file, over any kept one and its expiry day, and asks for neither.
+# With --trial, --check-settings runs that script once the keys are entered and
+# starts nothing unless it succeeds. With --end-trial, each --forget removes that
+# setting, and changes nothing at all if it now holds another value.
 set -euo pipefail
 
 ETC=/etc/tuber
@@ -26,6 +30,8 @@ SOURCE=""
 BRANCH=""
 TRIAL=""
 TOKEN_FILE=""
+CHECK_SETTINGS=""
+FORGET=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --source) SOURCE="${2:?--source needs a value}"; shift 2 ;;
@@ -33,6 +39,8 @@ while [ $# -gt 0 ]; do
     --trial) TRIAL=on; shift ;;
     --end-trial) TRIAL=off; shift ;;
     --reading-token-file) TOKEN_FILE="${2:?--reading-token-file needs a value}"; shift 2 ;;
+    --check-settings) CHECK_SETTINGS="${2:?--check-settings needs a value}"; shift 2 ;;
+    --forget) FORGET+=("${2:?--forget needs a value}"); shift 2 ;;
     # Not echoed: a mistyped option may be followed by an address with a secret.
     *) die "unknown option; see the top of this script" ;;
   esac
@@ -48,6 +56,11 @@ case "$SOURCE" in
   [!/]*:*@*) die "--source must not carry a password" ;;
 esac
 case "$BRANCH" in *[[:space:]\"\'\$\`\\]*) die "--branch takes no spaces or quotes" ;; esac
+[ -z "$CHECK_SETTINGS" ] || [ "$TRIAL" = on ] || die "--check-settings goes with --trial"
+[ ${#FORGET[@]} = 0 ] || [ "$TRIAL" = off ] || die "--forget goes with --end-trial"
+for entry in ${FORGET[@]+"${FORGET[@]}"}; do
+  [[ $entry =~ ^[A-Z_]+:[0-9a-f]{64}$ ]] || die "--forget takes <name>:<sha256 of its value>"
+done
 # Read before anything changes: a run given a token must not go on to start the
 # bot with a kept one.
 given_token=""
@@ -81,15 +94,28 @@ hold_activation() {
 end_commands() { pkill -KILL -u tuber || [ $? = 1 ]; }
 release_activation() { exec 9<&-; }
 
+ENV_FILE="$ETC/tuber.env"
+current() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+
 # Ending a trial only tidies up: it starts nothing, so after a failed run it
 # cannot pay for anything more. status clears the trial's count.
 if [ "$TRIAL" = off ]; then
   hold_activation
+  # Before the bot is touched: a value the caller does not know may be an install
+  # that is not theirs to end.
+  for entry in ${FORGET[@]+"${FORGET[@]}"}; do
+    name="${entry%:*}"
+    grep -q "^$name=" "$ENV_FILE" || continue
+    [ "$(printf %s "$(current "$name")" | sha256sum | cut -d' ' -f1)" = "${entry#*:}" ] ||
+      die "$name holds another value; nothing was changed"
+  done
   systemctl disable --quiet --now tuber.service
   # A bot left as failed would read to an activation as one to restart.
   systemctl reset-failed tuber.service 2>/dev/null || true
   end_commands
-  sed -i '/^TUBER_TRIAL=/d' "$ETC/tuber.env"
+  # Removed while the limit is still set, so a run cut short leaves it on.
+  for entry in ${FORGET[@]+"${FORGET[@]}"}; do sed -i "/^${entry%:*}=/d" "$ENV_FILE"; done
+  sed -i '/^TUBER_TRIAL=/d' "$ENV_FILE"
   release_activation
   sudo -u tuber /usr/local/bin/tuber-run status || true
   echo "The trial limit is off and the bot is stopped. Run setup again without options to start it."
@@ -97,8 +123,10 @@ if [ "$TRIAL" = off ]; then
 fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# Read as the checkout's owner: root must not run git on a repository it does not own.
-HEAD_SHA="$(sudo -u "$OWNER" git -C "$HERE" rev-parse HEAD)" || die "$HERE is not a git checkout"
+# Read as the checkout's owner: root must not run git on a repository it does not
+# own. safe.directory lets that account read a copy that only root can change.
+owner_git() { sudo -u "$OWNER" git -c safe.directory="$HERE" -C "$HERE" "$@"; }
+HEAD_SHA="$(owner_git rev-parse HEAD)" || die "$HERE is not a git checkout"
 # The other accounts cannot enter a home folder, and git stats where it starts.
 cd /
 
@@ -155,16 +183,13 @@ sudo -u tuber-build rm -f "$BUILD_HOME/failed"
 # write at any file.
 seeds="$(mktemp -d)"
 chmod 0755 "$seeds"
-sudo -u "$OWNER" git -C "$HERE" bundle create - HEAD 2>/dev/null >"$seeds/head.bundle"
+owner_git bundle create - HEAD 2>/dev/null >"$seeds/head.bundle"
 chmod 0644 "$seeds/head.bundle"
 sudo -u tuber-build -H "$LIB/release.sh" "$seeds/head.bundle" "$HEAD_SHA" --pin </dev/null
 rm -rf "$seeds"
 
 say "Secrets"
-ENV_FILE="$ETC/tuber.env"
 [ -e "$ENV_FILE" ] || install -o root -g tuber -m 0640 /dev/null "$ENV_FILE"
-
-current() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
 
 store() {
   local name="$1" value="$2" tmp
@@ -223,6 +248,12 @@ ask ANTHROPIC_API_KEY "Anthropic API key" secret
 ask GEMINI_API_KEY "Google Gemini API key (optional)" secret
 ask OPENAI_API_KEY "OpenAI API key (optional)" secret
 ask XAI_API_KEY "xAI API key (optional)" secret
+# The caller's check of what was just entered, made while no other run can change
+# it and before anything can use it: a trial has stopped the bot and unlinked the
+# release.
+if [ -n "$CHECK_SETTINGS" ]; then
+  bash "$CHECK_SETTINGS" || die "the settings were not accepted; nothing is started"
+fi
 
 # Runs the installed program's own settings check, so the token goes only to an
 # address the agent would send it to. As tuber, never as root.
