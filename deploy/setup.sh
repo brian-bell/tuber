@@ -148,10 +148,18 @@ say "Packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq </dev/null
 apt-get install -y -qq git curl ca-certificates xz-utils unzip ffmpeg openssh-client sudo procps </dev/null >/dev/null
+# repair opens blocked pages in the system's own browser, which the system keeps
+# updated. Ubuntu ships Chromium only as a snap, which the service cannot run.
+if apt-cache policy chromium | grep -q 'Candidate: [0-9]'; then
+  apt-get install -y -qq chromium </dev/null >/dev/null
+else
+  echo "No chromium package here, so repair cannot use a browser."
+fi
 
 say "Accounts"
 id tuber >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --shell /usr/sbin/nologin tuber
 id tuber-build >/dev/null 2>&1 || useradd --system --user-group --home-dir "$BUILD_HOME" --shell /usr/sbin/nologin tuber-build
+id tuber-browser >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin tuber-browser
 install -d -o tuber -g tuber -m 0700 "$STATE"
 install -d -o tuber-build -g tuber-build -m 0700 "$BUILD_HOME"
 install -d -o root -g root -m 0755 "$ETC" "$LIB" "$OPT"
@@ -375,5 +383,6 @@ else
   echo "The chat bot starts once the Telegram token and account are set."
 fi
 systemctl enable --quiet --now tuber-update.timer
+systemctl enable --quiet --now tuber-browser.socket
 sudo -u tuber /usr/local/bin/tuber-run status || true
 [ -z "$failed" ] || die "the bot did not start; see journalctl -u tuber"

@@ -22,6 +22,8 @@ export interface Config {
   // Where setup puts yt-dlp and Deno.
   toolsDir: string;
   invidiousUrls: string[];
+  // Where the service that opens web pages listens.
+  browserSocket: string;
   // A paid trial run's spending limit is on: see trial.ts.
   trial: boolean;
 }
@@ -72,6 +74,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     invidiousUrls: (read("TUBER_INVIDIOUS_URLS") ?? DEFAULT_INVIDIOUS_URLS)
       .split(/[\s,]+/)
       .map((url) => secureUrl("TUBER_INVIDIOUS_URLS", url)),
+    browserSocket: read("TUBER_BROWSER_SOCKET") ?? "/run/tuber-browser.sock",
   };
   for (const value of [config.readingLiteToken, config.telegramToken, ...Object.values(config.keys)]) {
     registerSecret(value);

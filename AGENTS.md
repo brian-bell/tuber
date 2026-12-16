@@ -13,6 +13,8 @@ the tests; `npm run build` only builds.
   frames, with no tools, and the staged item says so.
 - yt-dlp, Deno and ffmpeg run with no token or key in their environment.
 - Inbox items are never promoted by the agent.
+- A web page is opened only by the browser service, never in the process that
+  holds the tokens.
 - No automatic fallback between providers, and no conversation carried from one
   provider to another.
 - Tokens and keys are never printed; register new ones with `registerSecret`.
@@ -28,7 +30,7 @@ check set's version, so every model must pass it again.
 ## On the installed machine
 
 Without a password you can run only `sudo -u tuber tuber-run` with `import`,
-`status` or `check`. Everything else there needs the owner.
+`repair`, `status` or `check`. Everything else there needs the owner.
 
 `deploy/` runs as root or installs the code that reads the secrets. The update
 timer installs `src/` from the source branch; the scripts and units change only

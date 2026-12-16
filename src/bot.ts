@@ -9,13 +9,18 @@ import { errorText, log } from "./log.js";
 import { runTurn, type AgentDeps, type Exchange } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
+import { browserFetch, type Fetch } from "./repair/browser.js";
+import { modelPick } from "./repair/model-pick.js";
+import type { Failure, Fix } from "./repair/pick.js";
+import { Repairer } from "./repair/repairer.js";
 import type { ReadingLite } from "./readinglite.js";
-import { activeModel, modelLine, providerLine, statusReport } from "./status.js";
+import { activeModel, modelLine, providerLine, statusReport, usableModel } from "./status.js";
 import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
 import { trialFetch } from "./trial.js";
 
 const HELP = `Send a link to import it.
 delete <reading link>: delete a reading, after you confirm
+repair <reading link>: fetch a failed reading's text again and stage it
 status: how I am doing
 model: which model reads your messages; model <provider:name> changes it
 Anything else goes to the model.`;
@@ -28,6 +33,8 @@ export interface BotDeps {
   client: ReadingLite;
   importer: Importer;
   gate: DeleteGate;
+  // Opens a web page for a repair; the browser service unless given.
+  fetchPage?: Fetch;
   ledger: Ledger;
   ownerId: number;
   modelFor?: (spec: ModelSpec) => Model;
@@ -78,9 +85,9 @@ export class Bot {
     }
     const command = parseCommand(textOf(message));
     let done: Promise<void>;
-    if (command.kind === "import") {
-      // A new link closes an open delete question like any other message, in its
-      // turn: a "yes" sent before it is answered first. The import does not wait.
+    if (command.kind === "import" || command.kind === "repair") {
+      // These close an open delete question like any other message, in their
+      // turn: a "yes" sent before one is answered first. The fetching does not wait.
       this.queue = this.queue.then(() => this.deps.gate.drop());
       done = this.respond(message, command);
     } else {
@@ -98,7 +105,7 @@ export class Bot {
   private async respond(message: TelegramMessage, command: Command): Promise<void> {
     const chatId = message.chat.id;
     try {
-      if (command.kind !== "import") {
+      if (command.kind !== "import" && command.kind !== "repair") {
         const answered = await this.deps.gate.answer(textOf(message), message.message_id);
         if (answered !== null) return void (await this.deps.chat.sendMessage(chatId, answered));
       }
@@ -125,6 +132,10 @@ export class Bot {
       case "delete": {
         const question = await this.deps.gate.ask(command.id);
         this.deps.gate.asked(await send(question));
+        return;
+      }
+      case "repair": {
+        await send((await this.repairer().repair(command.id)).reply);
         return;
       }
       case "import": {
@@ -156,13 +167,31 @@ export class Bot {
     if (spec && this.qualifying.has(spec.id)) {
       return `Model unavailable: ${spec.id} is still being checked. Links still import.`;
     }
-    if (!spec || !hasKey(config, spec.provider) || !checkResult(config, ledger, spec)) {
+    if (!spec || !usableModel(config, ledger)) {
       return `Model unavailable: ${modelLine(config, ledger)}. Links still import.`;
     }
     log(`answering with ${spec.id}`);
     const reply = await runTurn(this.model(spec), this.agentDeps(), this.history, text);
     this.remember(text, reply);
     return reply;
+  }
+
+  private repairer(): Repairer {
+    const { client, importer, config, fetchPage } = this.deps;
+    return new Repairer({
+      client,
+      importer,
+      baseUrl: config.readingLiteUrl,
+      fetchPage: fetchPage ?? browserFetch(config.browserSocket),
+      pickUnknown: (failure) => this.pickUnknown(failure),
+    });
+  }
+
+  // The same model, and on the same terms, as one that reads free text.
+  private pickUnknown(failure: Failure): Promise<Fix | null> {
+    const spec = usableModel(this.deps.config, this.deps.ledger);
+    if (!spec) throw new Error(`${failure.code} has no rule, and the model is unavailable`);
+    return modelPick(this.model(spec), failure);
   }
 
   private remember(user: string, reply: string): void {

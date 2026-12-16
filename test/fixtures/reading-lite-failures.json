@@ -1,0 +1,85 @@
+{
+  "rd_QSY7FCFSZ3": {
+    "manifest": {
+      "status": "failed",
+      "url": "https://www.npmjs.com/package/turndown",
+      "error": {
+        "code": "BadStatusError",
+        "message": "bad response status 403: https://www.npmjs.com/package/turndown",
+        "stage": "fetch_source",
+        "failed_at": "2026-12-16T22:37:35.033Z",
+        "retryable": false,
+        "http_status": 403
+      }
+    }
+  },
+  "rd_WXHC9M37J2": {
+    "manifest": {
+      "status": "failed",
+      "url": "https://stackoverflow.com/questions/11227809/why-is-processing-a-sorted-array-faster-than-processing-an-unsorted-array",
+      "error": {
+        "code": "BadStatusError",
+        "message": "bad response status 403: https://stackoverflow.com/questions/11227809/why-is-processing-a-sorted-array-faster-than-processing-an-unsorted-array",
+        "stage": "fetch_source",
+        "failed_at": "2026-12-16T22:37:37.333Z",
+        "retryable": false,
+        "http_status": 403
+      }
+    }
+  },
+  "rd_6G4DR8KR1K": {
+    "manifest": {
+      "status": "failed",
+      "url": "https://medium.com/@karpathy/software-2-0-a64152b37c35",
+      "error": {
+        "code": "BadStatusError",
+        "message": "bad response status 403: https://medium.com/@karpathy/software-2-0-a64152b37c35",
+        "stage": "fetch_source",
+        "failed_at": "2026-12-16T22:37:37.760Z",
+        "retryable": false,
+        "http_status": 403
+      }
+    }
+  },
+  "rd_PY0E8DFEZS": {
+    "manifest": {
+      "status": "failed",
+      "url": "https://news.ycombinator.com/item?id=44373504",
+      "error": {
+        "code": "OpenAIError",
+        "message": "Incorrect API key provided: [redacted key]. You can find your API key at https://platform.openai.com/account/api-keys.",
+        "stage": "embed_source",
+        "failed_at": "2026-12-16T22:37:44.964Z",
+        "retryable": false,
+        "http_status": 401
+      }
+    }
+  },
+  "rd_32EF0WBG8N": {
+    "manifest": {
+      "status": "failed",
+      "url": "https://meta.discourse.org/t/welcome-to-meta-discourse/1",
+      "error": {
+        "code": "OpenAIError",
+        "message": "Incorrect API key provided: [redacted key]. You can find your API key at https://platform.openai.com/account/api-keys.",
+        "stage": "embed_source",
+        "failed_at": "2026-12-16T22:37:46.708Z",
+        "retryable": false,
+        "http_status": 401
+      }
+    }
+  },
+  "rd_Y70N3KPPFN": {
+    "manifest": {
+      "status": "failed",
+      "url": "https://x.com/jack/status/20",
+      "error": {
+        "code": "XApiConfigError",
+        "message": "X_API_BEARER_TOKEN is required to import X posts.",
+        "stage": "fetch_source",
+        "failed_at": "2026-12-16T22:37:46.894Z",
+        "retryable": false
+      }
+    }
+  }
+}

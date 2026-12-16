@@ -1,0 +1,48 @@
+import { connect } from "node:net";
+
+export interface Page {
+  status: number;
+  url: string;
+  contentType: string;
+  body: string;
+}
+
+export type PageAnswer = Page | { error: string };
+
+export type Fetch = (url: string) => Promise<Page>;
+
+const TIMEOUT_MS = 100_000;
+const MAX_ANSWER_BYTES = 40 * 1024 * 1024;
+
+// Pages are opened by a service of their own, so that nothing a web page runs is
+// in the process that holds the tokens. One connection carries one address.
+export function browserFetch(socketPath: string): Fetch {
+  return (url) =>
+    new Promise<Page>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      const socket = connect(socketPath, () => socket.write(`${url}\n`));
+      const timer = setTimeout(() => socket.destroy(new Error("the browser did not answer in time")), TIMEOUT_MS);
+      socket.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > MAX_ANSWER_BYTES) socket.destroy(new Error("the page is too large"));
+        else chunks.push(chunk);
+      });
+      socket.on("error", (err: NodeJS.ErrnoException) => {
+        const missing = err.code === "ENOENT" || err.code === "ECONNREFUSED" || err.code === "EACCES";
+        reject(missing ? new Error("the browser service is not installed; run deploy/setup.sh again") : err);
+      });
+      socket.on("close", () => {
+        clearTimeout(timer);
+        let answer: PageAnswer;
+        try {
+          answer = JSON.parse(Buffer.concat(chunks).toString("utf8")) as PageAnswer;
+        } catch {
+          reject(new Error("the browser stopped without an answer"));
+          return;
+        }
+        if ("error" in answer) reject(new Error(answer.error));
+        else resolve(answer);
+      });
+    });
+}

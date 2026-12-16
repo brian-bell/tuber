@@ -16,6 +16,9 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
   is not imported.
 - A link you already saved returns the existing reading, also when it is spelled
   differently (`youtu.be`, `twitter.com`, tracking parameters).
+- `repair <reading link>` (or `repair: <link>`) fetches the text of a failed
+  reading again and stages it in your inbox on the reading's own address, so
+  promoting it fills that reading. See [Repairing](#repairing-a-failed-reading).
 - `delete <reading link>` names the reading and deletes it only if your next
   message is `yes`.
 - `status` shows the version, the model, the connection and when the token ends.
@@ -26,6 +29,29 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
   to another.
 
 The bot answers only your Telegram account, in your private chat with it.
+
+## Repairing a failed reading
+
+The reason reading-lite recorded picks the fix:
+
+| Reading | Fix |
+| --- | --- |
+| Hacker News item | the Algolia API, then the Firebase API |
+| Blocked or unreadable Discourse topic | the forum's raw posts |
+| Other blocked, unreachable or unreadable page | opened in Chromium on your machine |
+| A passing fault of reading-lite's own | submitted again |
+| X post or YouTube video | not built yet |
+| Anything else | the model names one of the fixes above, or none |
+
+A page that asks for a login or payment, is marked by its publisher as paid, or
+is gone is left alone: nothing bypasses a paywall. A file such as a PDF cannot
+be repaired. Only a failed reading can be: reading-lite takes no new text for a
+ready one. The text goes from its source to your inbox through code, cut at the
+inbox's size limit with a note saying so.
+
+The browser runs in a service of its own, under an account that cannot read your
+tokens, started for one page at a time. It reaches the internet but not this
+machine or your home network.
 
 ## The model
 
@@ -137,8 +163,11 @@ what code runs with your tokens.
 
 ## What the setup script changes
 
-- Accounts `tuber` (runs the agent, state in `/var/lib/tuber`) and
-  `tuber-build` (builds new versions, cannot read the secrets).
+- Accounts `tuber` (runs the agent, state in `/var/lib/tuber`),
+  `tuber-build` (builds new versions, cannot read the secrets) and
+  `tuber-browser` (opens web pages for `repair`, cannot read them either).
+- The system's `chromium` package, and `tuber-browser.socket` with the service it
+  starts.
 - The `ffmpeg` package, and yt-dlp and Deno in `/opt/tuber/tools`.
 - Secrets in `/etc/tuber/tuber.env`, readable by root and `tuber`.
 - Node 22 in `/opt/tuber/node`, releases in `/opt/tuber/releases`.
@@ -147,13 +176,14 @@ what code runs with your tokens.
   without a password, and nothing else.
 - Sleep, suspend and hibernation are turned off.
 
-The agent opens no ports.
+The agent opens no network ports.
 
 ## Commands on the machine
 
 ```sh
 sudo -u tuber tuber-run status
 sudo -u tuber tuber-run import https://example.com/essay
+sudo -u tuber tuber-run repair https://readinglite.ai/readings/rd_...
 sudo -u tuber tuber-run check [provider:model]
 journalctl -u tuber          # the service's log
 ```

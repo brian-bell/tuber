@@ -15,6 +15,8 @@ export class Library implements ReadingLite {
   readonly submitted: string[] = [];
   readonly deleted: string[] = [];
   inbox: InboxItem[] = [];
+  // What get_diagnostics answers for a reading; others get a plain fetch refusal.
+  readonly diagnostics = new Map<string, Record<string, unknown>>();
   // Statuses a newly submitted reading passes through, one per read.
   processing: Reading["status"][] = ["pending", "ready"];
   private readonly steps = new Map<string, Reading["status"][]>();
@@ -66,7 +68,7 @@ export class Library implements ReadingLite {
     this.inbox = this.inbox.filter((item) => item !== before);
     this.inbox.unshift({ id, url: sourceUrl, title: title ?? null, markdown_bytes: Buffer.byteLength(markdown) });
     this.staged.set(id, markdown);
-    return { inbox_item_id: id, replaced: Boolean(before) };
+    return { inbox_item_id: id, replaced: Boolean(before), ...(owner ? { corpus_reading: { id: owner.id, status: "failed" } } : {}) };
   }
 
   async listInbox(): Promise<InboxItem[]> {
@@ -77,8 +79,8 @@ export class Library implements ReadingLite {
     return { id, title: "The Sunday letter", url: "https://newsletter.example.com/p/sunday", markdown: "Dear reader, the body." };
   }
 
-  async getDiagnostics(): Promise<Record<string, unknown>> {
-    return { manifest: { status: "failed", error: { message: "fetch failed: HTTP 403" } }, attempts: [] };
+  async getDiagnostics(id: string): Promise<Record<string, unknown>> {
+    return this.diagnostics.get(id) ?? { manifest: { status: "failed", error: { message: "fetch failed: HTTP 403" } }, attempts: [] };
   }
 
   async deleteReading(id: string): Promise<void> {

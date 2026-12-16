@@ -8,6 +8,7 @@ import { suiteVersion } from "../src/model/checks.js";
 import type { ModelSpec } from "../src/model/providers.js";
 import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
 import { calls, callsThenSays, overloaded, says } from "./models.js";
+import { addFailed, ARTICLE, DISCOURSE, MEDIUM, page } from "./recorded.js";
 
 // Intent: the agent's spec, "a chat bridge that answers only your
 // account", "a plain link uses no model" and "free text gets a plain 'model
@@ -16,6 +17,7 @@ import { calls, callsThenSays, overloaded, says } from "./models.js";
 // update waits for the bot to be reading before it keeps a new version.
 
 function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number; ready?: () => void } = {}) {
+  const opened: string[] = [];
   const library = new Library();
   const chat = new FakeChat();
   const store = ledger();
@@ -32,6 +34,10 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
     gate,
     ledger: store,
     ownerId: OWNER,
+    fetchPage: async (url) => {
+      opened.push(url);
+      return page(url, ARTICLE);
+    },
     modelFor: (spec: ModelSpec) => {
       asked.push(spec.id);
       return { model, reasoning: "low" };
@@ -39,7 +45,7 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
     ...(options.now === undefined ? {} : { now: () => options.now! }),
     ...(options.ready ? { ready: options.ready } : {}),
   });
-  return { bot, chat, library, model, store, asked };
+  return { bot, chat, library, model, store, asked, opened };
 }
 
 test("a stranger, or a group the owner is in, gets no answer and causes no import", async () => {
@@ -407,4 +413,54 @@ test("a turn is not retried, and its answers are bounded", async () => {
 
   assert.equal(model.doGenerateCalls.length, 1);
   assert.equal(model.doGenerateCalls[0]!.maxOutputTokens, 1_000);
+});
+
+// Intent: the repair spec, "One reply when done or failed" and "the model loop
+// picks for an unknown one".
+test("repair: with a link stages the text and answers once, without a model", async () => {
+  const { bot, chat, library, model } = setup();
+  addFailed(library, MEDIUM);
+
+  await bot.handle(chat.says(`repair: https://readinglite.ai/readings/${MEDIUM}`));
+
+  assert.equal(chat.texts.length, 1);
+  assert.match(chat.texts[0]!, /^Repaired .*\(https:\/\/readinglite\.ai\/inbox\/in_new1\)/);
+  assert.equal(model.doGenerateCalls.length, 0);
+});
+
+test("for a reason with no rule the model is shown the failure and picks the fix", async () => {
+  const model = new MockLanguageModelV4({ doGenerate: async () => calls("choose_fix", { fix: "browser" }) });
+  const { bot, chat, library, opened } = setup({ model });
+  const url = addFailed(library, DISCOURSE);
+
+  await bot.handle(chat.says(`repair ${DISCOURSE}`));
+
+  assert.deepEqual(opened, [url]);
+  assert.equal(library.inbox.length, 1);
+  const sent = JSON.stringify(model.doGenerateCalls[0]!.prompt);
+  assert.match(sent, /OpenAIError/);
+  assert.doesNotMatch(sent, /diacritic/);
+});
+
+test("without a checked model a reason with no rule says so", async () => {
+  const { bot, chat, library, model } = setup({ checked: false });
+  addFailed(library, DISCOURSE);
+
+  await bot.handle(chat.says(`repair ${DISCOURSE}`));
+
+  assert.match(chat.texts[0]!, /the model is unavailable/);
+  assert.equal(model.doGenerateCalls.length, 0);
+  assert.deepEqual(library.inbox, []);
+});
+
+test("a repair closes an open delete question like any other message", async () => {
+  const { bot, chat, library } = setup();
+  library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
+  addFailed(library, MEDIUM);
+
+  await bot.handle(chat.says("delete rd_essay"));
+  await bot.handle(chat.says(`repair ${MEDIUM}`));
+  await bot.handle(chat.says("yes"));
+
+  assert.deepEqual(library.deleted, []);
 });

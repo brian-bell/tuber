@@ -1,0 +1,13 @@
+[Unit]
+Description=Where Tuber asks for a web page
+
+[Socket]
+ListenStream=/run/tuber-browser.sock
+SocketUser=root
+SocketGroup=tuber
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target

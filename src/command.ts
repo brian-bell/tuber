@@ -3,6 +3,7 @@ import { extractUrls } from "./links.js";
 export type Command =
   | { kind: "import"; urls: string[] }
   | { kind: "delete"; id: string }
+  | { kind: "repair"; id: string }
   | { kind: "status" }
   | { kind: "model"; spec: string | undefined }
   | { kind: "help" }
@@ -47,6 +48,10 @@ export function parseCommand(text: string): Command {
   const deletion = /^\/?delete\s+(\S+)$/i.exec(trimmed);
   const id = deletion ? COMMAND_TARGET.exec(deletion[1]!)?.[1] : undefined;
   if (id) return { kind: "delete", id };
+
+  const repair = /^\/?repair\b:?\s*(\S+)$/i.exec(trimmed);
+  const broken = repair ? COMMAND_TARGET.exec(repair[1]!)?.[1] : undefined;
+  if (broken) return { kind: "repair", id: broken };
 
   // "Inter" is a common mistyping of "Import" on a phone.
   const urls = extractUrls(trimmed);

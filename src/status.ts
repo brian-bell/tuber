@@ -3,13 +3,19 @@ import { daysLeft } from "./expiry.js";
 import type { Ledger } from "./ledger.js";
 import { errorText } from "./log.js";
 import { checkResult } from "./model/checks.js";
-import { hasKey, parseSpec, PROVIDERS } from "./model/providers.js";
+import { hasKey, parseSpec, PROVIDERS, type ModelSpec } from "./model/providers.js";
 import type { ReadingLite } from "./readinglite.js";
 import { trialLine } from "./trial.js";
 import { COMMIT, VERSION } from "./version.js";
 
 export function activeModel(config: Config, ledger: Ledger): string {
   return ledger.setting("model") ?? config.defaultModel;
+}
+
+// The active model, when it has a key and has passed its check.
+export function usableModel(config: Config, ledger: Ledger): ModelSpec | null {
+  const spec = parseSpec(activeModel(config, ledger));
+  return spec && hasKey(config, spec.provider) && checkResult(config, ledger, spec) ? spec : null;
 }
 
 export function modelLine(config: Config, ledger: Ledger): string {
