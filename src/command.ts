@@ -9,8 +9,9 @@ export type Command =
   | { kind: "free"; text: string };
 
 // One reading, by its id or its whole link. A host holds no "/" or ",", so no
-// second link can be run on in front of the one captured.
-const ONE_READING = /<?(?:https?:\/\/[^\s<>\/,]+\/readings\/)?(rd_[A-Za-z0-9_-]+)\/?>?/;
+// second link can be run on in front of the one captured. "?view=source" is what
+// reading-lite's Source tab adds to a reading's address.
+const ONE_READING = /<?(?:https?:\/\/[^\s<>\/,]+\/readings\/)?(rd_[A-Za-z0-9_-]+)\/?(?:\?view=source)?>?/;
 const COMMAND_TARGET = new RegExp(`^${ONE_READING.source}[.!]*$`, "i");
 
 // The whole message has to be the request, so that "don't", "did you" or "if"

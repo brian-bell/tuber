@@ -75,6 +75,22 @@ test("delete asks first and the owner's yes deletes", async () => {
   assert.deepEqual(library.deleted, ["rd_essay"]);
 });
 
+// Intent: the README, "delete <reading link>": the address copied while reading
+// the Source tab names that reading too.
+test("a reading's Source view address deletes it, by command or in a sentence", async () => {
+  const address = "https://readinglite.ai/readings/rd_essay?view=source";
+  for (const message of [`delete ${address}`, `please delete ${address}`]) {
+    const model = callsThenSays("ask_to_delete_reading", { reading_id: "rd_essay" }, "Asked.");
+    const { bot, chat, library } = setup({ model });
+    library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
+
+    await bot.handle(chat.says(message));
+    await bot.handle(chat.says("yes"));
+
+    assert.deepEqual(library.deleted, ["rd_essay"], message);
+  }
+});
+
 test("a stranger's yes does not answer the owner's delete question", async () => {
   const { bot, chat, library } = setup();
   library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
@@ -340,6 +356,7 @@ test("a delete command naming two readings arms nothing", async () => {
     "delete rd_essay,rd_other",
     `delete ${link}rd_essay,rd_other`,
     `delete ${link}rd_other,${link}rd_essay`,
+    `delete ${link}rd_essay?view=source,rd_other`,
     `please delete ${link}rd_other,${link}rd_essay`,
   ]) {
     const model = callsThenSays("ask_to_delete_reading", { reading_id: "rd_essay" }, "Asked.");

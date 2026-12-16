@@ -8,7 +8,8 @@ import type { Model } from "./providers.js";
 import { buildTools, INSTRUCTIONS, type ToolHandlers } from "./tools.js";
 
 // A turn is at most this many requests, none retried, each with at most this much
-// output, so what one message can cost has a ceiling.
+// output. What goes in, tool results included, is not limited, so neither is what
+// a message can cost.
 const MAX_STEPS = 4;
 export const MAX_OUTPUT_TOKENS = 1_000;
 
