@@ -36,14 +36,19 @@ delete it, naming it by link or id, and only your `yes` deletes it.
 
 ## A paid trial run
 
-`tuber-run trial <article url>` limits what trying the agent out can spend, to
-under 2 US dollars until `tuber-run trial off`. Each model request is counted at
-its highest price before it is sent, and one that could pass the limit is not
-sent. Only the named article, at most 20,000 bytes, is imported, once, with
-three summary attempts by reading-lite counted for it; what reading-lite repeats
-beyond those is outside the limit. Only the default Claude and Gemini models have
-a price, so other models are refused. With the limit off, nothing changes.
-`deploy/setup.sh --trial <article url>` switches it on before the bot first starts.
+To limit what trying the agent out can spend, run setup with `--trial` and set a
+daily spend cap on your reading-lite account.
+
+- `--trial` covers model requests. Each is counted at its highest price before it
+  is sent, and one that could pass 1.20 US dollars is not sent. Only the default
+  Claude and Gemini models have a price, so other models are refused. While it is
+  on, no update or rollback switches to a version without the limit.
+- The reading-lite cap covers imports, which reading-lite pays for. You set it on
+  your account's provider page, and it holds for each UTC day, so an import can
+  cost at most the cap for each day it is being processed.
+
+`sudo deploy/setup.sh --end-trial` lifts the limit and clears its count. With it
+off, nothing changes.
 
 ## Install
 

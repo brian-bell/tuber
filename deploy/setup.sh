@@ -2,11 +2,11 @@
 # Installs Tuber on Linux Mint 22 (or Ubuntu 24.04). Run with sudo from a
 # checkout; safe to run again, and Enter keeps any value already entered.
 #
-#   sudo deploy/setup.sh [--source <git url or folder>] [--branch main] [--trial <url>]
+#   sudo deploy/setup.sh [--source <git url or folder>] [--branch main] [--trial | --end-trial]
 #
 # The committed HEAD of this checkout is installed now. --source is where later
-# versions come from; without it nothing updates by itself. --trial starts with
-# the spending limit of a paid trial run, for the one article it names.
+# versions come from; without it nothing updates by itself. --trial puts a paid
+# trial run's spending limit on model requests; only --end-trial lifts it.
 set -euo pipefail
 
 ETC=/etc/tuber
@@ -26,7 +26,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --source) SOURCE="${2:?--source needs a value}"; shift 2 ;;
     --branch) BRANCH="${2:?--branch needs a value}"; shift 2 ;;
-    --trial) TRIAL="${2:?--trial needs a link}"; shift 2 ;;
+    --trial) TRIAL=on; shift ;;
+    --end-trial) TRIAL=off; shift ;;
     # Not echoed: a mistyped option may be followed by an address with a secret.
     *) die "unknown option; see the top of this script" ;;
   esac
@@ -129,6 +130,12 @@ store() {
   mv "$tmp" "$ENV_FILE"
 }
 
+# Before anything starts or switches, so nothing runs without the limit.
+case "$TRIAL" in
+  on) store TUBER_TRIAL on ;;
+  off) sed -i '/^TUBER_TRIAL=/d' "$ENV_FILE" ;;
+esac
+
 # ask NAME "label" secret|plain
 ask() {
   local name="$1" label="$2" kind="$3" value="" hint=""
@@ -220,13 +227,6 @@ fi
 
 say "Never sleep"
 systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1
-
-# On before the bot first starts, so that its own model check is counted.
-if [ -n "$TRIAL" ]; then
-  say "Trial spending limit"
-  sudo -u tuber "$OPT/node/bin/node" --disable-warning=ExperimentalWarning --env-file="$ENV_FILE" \
-    "$OPT/releases/$HEAD_SHA/dist/src/cli.js" trial "$TRIAL"
-fi
 
 say "Start"
 systemctl daemon-reload

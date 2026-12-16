@@ -12,14 +12,13 @@ import { createModel, parseSpec } from "./model/providers.js";
 import { ReadingLiteClient } from "./readinglite.js";
 import { activeModel, statusReport } from "./status.js";
 import { TelegramClient } from "./telegram.js";
-import { startTrial, trialFetch, trialLine } from "./trial.js";
+import { trialFetch } from "./trial.js";
 import { COMMIT } from "./version.js";
 
 const USAGE = `usage: tuber <command>
   import <url>            add a link to reading-lite
   status                  show how the agent is set up
   check [provider:model]  run the check set a model must pass
-  trial [<url> | off]     limit what a paid trial run can spend
   bot                     answer the Telegram chat (run by the service)`;
 
 function readingLite(config: Config): ReadingLiteClient {
@@ -29,7 +28,7 @@ function readingLite(config: Config): ReadingLiteClient {
 
 async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const [command, argument, ...rest] = args;
-  const takesArgument = command === "import" || command === "check" || command === "trial";
+  const takesArgument = command === "import" || command === "check";
   const known = takesArgument || command === "status" || command === "bot";
   if (!known || rest.length > 0 || (command === "import" && !argument) || (argument && !takesArgument)) {
     console.error(USAGE);
@@ -38,17 +37,13 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const config = loadConfig(env);
   const ledger = Ledger.open(config.stateDir);
   try {
-    if (command === "trial") {
-      if (argument === "off") ledger.endTrial();
-      else if (argument) startTrial(ledger, argument);
-      console.log(trialLine(ledger) ?? "trial limit: off");
-      return 0;
-    }
+    // A trial's count lasts until root switches the trial off.
+    if (!config.trial) ledger.endTrial();
 
     if (command === "check") {
       const spec = parseSpec(argument ?? activeModel(config, ledger));
       if (!spec) throw new Error(`not a provider:model setting: ${argument}`);
-      const { passed, results, usage } = await runChecks(config, createModel(config, spec, trialFetch(ledger, spec.id)), spec, ledger);
+      const { passed, results, usage } = await runChecks(config, createModel(config, spec, trialFetch(ledger, config.trial, spec.id)), spec, ledger);
       for (const result of results) console.log(`${result.passed ? "pass" : "FAIL"}  ${result.message}  ->  ${result.detail}`);
       console.log(`${spec.id}: ${passed ? "passed" : "failed"} (${usage.input} tokens in, ${usage.output} out)`);
       return passed ? 0 : 1;

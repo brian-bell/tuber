@@ -54,8 +54,8 @@ test("every delete the check set asks for is one live chat would put to the owne
   for (const check of deletes) assert.equal(deleteTarget(check.message), check.expect!.input!.reading_id, check.message);
 });
 
-// Intent: the cost limit of the live check, which counts on each first request of
-// the check set being at most this large. A token is at least one byte.
+// Intent: the cost limit of the live check: the trial's limit has room for the
+// whole check journey only while the check set's requests stay this small.
 test("no first request of the check set is over 4,000 bytes", async () => {
   const sizes: number[] = [];
   const refuse: typeof fetch = async (_url, init) => {

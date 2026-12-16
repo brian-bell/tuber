@@ -55,7 +55,7 @@ export class Bot {
 
   private model(spec: ModelSpec): Model {
     if (this.deps.modelFor) return this.deps.modelFor(spec);
-    return createModel(this.deps.config, spec, trialFetch(this.deps.ledger, spec.id));
+    return createModel(this.deps.config, spec, trialFetch(this.deps.ledger, this.deps.config.trial, spec.id));
   }
 
   private agentDeps(): AgentDeps {

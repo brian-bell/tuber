@@ -17,6 +17,8 @@ export interface Config {
   keys: Partial<Record<"anthropic" | "openai" | "google" | "xai" | "compatible", string>>;
   compatibleBaseUrl: string | undefined;
   stateDir: string;
+  // A paid trial run's spending limit is on: see trial.ts.
+  trial: boolean;
 }
 
 // A bearer token must not cross the network unencrypted.
@@ -39,6 +41,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const owner = read("TUBER_TELEGRAM_OWNER_ID");
   if (owner && !/^\d+$/.test(owner)) throw new Error("TUBER_TELEGRAM_OWNER_ID must be a number");
 
+  const trial = read("TUBER_TRIAL");
+  // Refused rather than read as off: a mistyped value must not spend freely.
+  if (trial && trial !== "on") throw new Error("TUBER_TRIAL must be on, or not set");
+
   const config: Config = {
     readingLiteUrl: secureUrl("TUBER_READINGLITE_URL", read("TUBER_READINGLITE_URL") ?? DEFAULT_READINGLITE_URL),
     readingLiteToken: read("TUBER_READINGLITE_TOKEN"),
@@ -56,6 +62,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     },
     compatibleBaseUrl: read("TUBER_COMPATIBLE_BASE_URL"),
     stateDir: read("TUBER_STATE_DIR") ?? "/var/lib/tuber",
+    trial: trial === "on",
   };
   for (const value of [config.readingLiteToken, config.telegramToken, ...Object.values(config.keys)]) {
     registerSecret(value);

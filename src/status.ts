@@ -42,7 +42,6 @@ export async function statusReport(
     }
   }
   const expires = config.readingLiteTokenExpires;
-  const trial = trialLine(ledger);
   return [
     `tuber ${VERSION} (${COMMIT})`,
     `reading-lite: ${readingLite}`,
@@ -51,6 +50,6 @@ export async function statusReport(
     `providers with a key: ${providerLine(config)}`,
     `telegram: ${config.telegramToken && config.telegramOwnerId ? "configured" : "not configured"}`,
     `links remembered: ${ledger.readingCount()}`,
-    ...(trial ? [trial] : []),
+    ...(config.trial ? [trialLine(ledger)] : []),
   ].join("\n");
 }

@@ -71,13 +71,8 @@ export class Ledger {
     );
   }
 
-  // True only for the first to ask.
-  claim(name: string): boolean {
-    return this.db.prepare("INSERT OR IGNORE INTO settings (name, value) VALUES (?, 'yes')").run(name).changes === 1;
-  }
-
   endTrial(): void {
-    this.db.exec("DELETE FROM settings WHERE name IN ('trial_article', 'trial_reserved', 'trial_imported')");
+    this.db.exec("DELETE FROM settings WHERE name = 'trial_reserved'");
   }
 
   check(model: string): CheckRecord | undefined {
