@@ -121,8 +121,8 @@ test("the check command keeps to a trial's limit, and only ending the trial clea
 
   const check = run("check", true);
   assert.equal(check.status, 1);
-  assert.match(check.stdout, /spending limit/);
   assert.doesNotMatch(check.stderr, /DISPATCHED/);
+  assert.match(check.stdout, /spending limit/);
   assert.match(run("status", true).stdout, /\$1\.20 of \$1\.20/);
   assert.doesNotMatch(run("status", false).stdout, /trial limit/);
   assert.match(run("status", true).stdout, /\$0\.00 of \$1\.20/);
