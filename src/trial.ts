@@ -11,8 +11,10 @@ export const TRIAL_LIMIT = 1_200_000;
 const PRICES: Record<string, [number, number]> = {
   // A tenth over the list price, Anthropic's dearest geography.
   "anthropic:claude-opus-5-5": [4.4, 22],
-  // The price from January 2027, the higher of the two.
-  "google:gemini-3.8-flash": [1.5, 7.5],
+  // The price from January 2027, the higher of the two. Out is doubled: the
+  // output limit is documented to include thinking, but this model has been
+  // reported to produce up to twice the limit.
+  "google:gemini-3.8-flash": [1.5, 15],
 };
 // What a provider puts in front of the model beyond the bytes sent, its tool-use
 // instructions included.

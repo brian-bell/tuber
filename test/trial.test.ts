@@ -37,28 +37,45 @@ function counting(t: TestContext, answer: () => Response): string[] {
   return urls;
 }
 
-const refused = () => Response.json({ type: "error", error: { type: "invalid_request_error", message: "no" } }, { status: 400 });
+const refused = () =>
+  Response.json(
+    { type: "error", error: { type: "invalid_request_error", message: "no", code: 400, status: "INVALID_ARGUMENT" } },
+    { status: 400 },
+  );
 
-test("a model request is counted at its highest price and not sent past the limit", async () => {
-  const sizes: number[] = [];
-  const send: typeof fetch = async (_url, init) => {
-    sizes.push(Buffer.byteLength(String(init?.body)));
-    return refused();
-  };
-  const ask = (store: Ledger) => {
-    const { model } = createModel(config(), spec, trialFetch(store, true, spec.id, send));
-    return generateText({ model, prompt: "is my library connected?", maxOutputTokens: 1_000, maxRetries: 0 });
-  };
-  const open = spent(0);
+// Microdollars for a request of so many bytes that may answer with 1,000 tokens,
+// every byte counted as a token and 1,024 more.
+const HIGHEST_PRICE = {
+  // $4.40 a million in, $22 out.
+  anthropic: (bytes: number) => Math.ceil((bytes + 1_024) * 4.4 + 1_000 * 22),
+  // $1.50 a million in, $7.50 out, for twice the 1,000 tokens.
+  google: (bytes: number) => Math.ceil((bytes + 1_024) * 1.5 + 2 * 1_000 * 7.5),
+};
 
-  await assert.rejects(ask(open), /no/);
-  // Every byte as a token and 1,024 more at $4.40 a million, 1,000 out at $22.
-  assert.equal(reserved(open), Math.ceil((sizes[0]! + 1_024) * 4.4 + 1_000 * 22));
+for (const [name, highestPrice] of Object.entries(HIGHEST_PRICE)) {
+  test(`a request to ${name} is counted at its highest price and not sent past the limit`, async () => {
+    const other = parseSpec(name)!;
+    const sizes: number[] = [];
+    const send: typeof fetch = async (_url, init) => {
+      sizes.push(Buffer.byteLength(String(init?.body)));
+      return refused();
+    };
+    const keyed = config({ ANTHROPIC_API_KEY: "anthropic-key-000000", GEMINI_API_KEY: "gemini-key-000000" });
+    const ask = (store: Ledger) => {
+      const { model } = createModel(keyed, other, trialFetch(store, true, other.id, send));
+      return generateText({ model, prompt: "is my library connected?", maxOutputTokens: 1_000, maxRetries: 0 });
+    };
+    const open = spent(0);
 
-  const nearlySpent = spent(TRIAL_LIMIT - 1_000);
-  await assert.rejects(ask(nearlySpent), /spending limit/);
-  assert.equal(sizes.length, 1);
-});
+    await assert.rejects(ask(open), /no/);
+    const cost = highestPrice(sizes[0]!);
+    assert.equal(reserved(open), cost);
+
+    await assert.rejects(ask(spent(TRIAL_LIMIT - cost)), /no/);
+    await assert.rejects(ask(spent(TRIAL_LIMIT - cost + 1)), /spending limit/);
+    assert.equal(sizes.length, 2);
+  });
+}
 
 test("a model the trial has no price for is not sent to", async () => {
   const other = parseSpec("anthropic:claude-fable-5-2")!;

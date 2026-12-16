@@ -36,19 +36,35 @@ delete it, naming it by link or id, and only your `yes` deletes it.
 
 ## A paid trial run
 
-To limit what trying the agent out can spend, run setup with `--trial` and set a
-daily spend cap on your reading-lite account.
+To limit what trying the agent out can spend, set a daily spend cap on your
+reading-lite account and run setup with `--trial`.
 
-- `--trial` covers model requests. Each is counted at its highest price before it
-  is sent, and one that could pass 1.20 US dollars is not sent. Only the default
-  Claude and Gemini models have a price, so other models are refused. While it is
-  on, no update or rollback switches to a version without the limit.
-- The reading-lite cap covers imports, which reading-lite pays for. You set it on
-  your account's provider page, and it holds for each UTC day, so an import can
-  cost at most the cap for each day it is being processed.
+- `--trial` covers model requests. Each is counted at the most it can cost before
+  it is sent, and one that could pass 1.20 US dollars is not sent. Only the
+  default Claude and Gemini models have a price, so other models are refused.
+  Setup stops the bot while it works, and while the trial is on, no update or
+  rollback switches to a version without the limit.
+- The reading-lite cap covers imports, which reading-lite pays for. Note the cap
+  you have, set the lower one on your account's provider page, and never raise a
+  stricter one. It holds for each UTC day, for everything on your account, so
+  your other imports that pass it wait, and fail if they wait a day.
 
-`sudo deploy/setup.sh --end-trial` lifts the limit and clears its count. With it
-off, nothing changes.
+With a cap of 0.25 dollars, and this cleanup done by the end of the trial's third
+UTC day, both limits together stay under 2 dollars:
+
+1. Run `sudo deploy/setup.sh --end-trial`. It stops the bot, lifts the limit and
+   clears its count, and sends no model request.
+2. Delete every test link your library did not have before the trial, including
+   one whose import seemed to fail. reading-lite refuses to delete a reading it
+   is still working on; try again after 15 minutes. A deleted reading is not
+   paid for again.
+3. Fifteen minutes after they are all gone, restore your cap and check that it
+   was saved.
+
+If you cannot confirm they are gone by the end of the third day, set the cap to
+0.01 dollars until you can: no summary fits under it.
+
+`sudo deploy/setup.sh` then starts the bot again, without a limit.
 
 ## Install
 

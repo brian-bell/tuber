@@ -6,7 +6,8 @@
 #
 # The committed HEAD of this checkout is installed now. --source is where later
 # versions come from; without it nothing updates by itself. --trial puts a paid
-# trial run's spending limit on model requests; only --end-trial lifts it.
+# trial run's spending limit on model requests. Only --end-trial lifts it, and
+# that leaves the bot stopped.
 set -euo pipefail
 
 ETC=/etc/tuber
@@ -49,6 +50,16 @@ OWNER="${SUDO_USER:-}"
 [ -n "$OWNER" ] && [ "$OWNER" != root ] || die "run with sudo from your own account, not as root"
 . /etc/os-release
 [ "${UBUNTU_CODENAME:-}" = noble ] || die "this script is for Linux Mint 22 or Ubuntu 24.04"
+
+# Ending a trial only tidies up: it starts nothing, so after a failed run it
+# cannot pay for anything more. status clears the trial's count.
+if [ "$TRIAL" = off ]; then
+  systemctl disable --quiet --now tuber.service
+  sed -i '/^TUBER_TRIAL=/d' "$ETC/tuber.env"
+  sudo -u tuber /usr/local/bin/tuber-run status || true
+  echo "The trial limit is off and the bot is stopped. Run setup again without options to start it."
+  exit 0
+fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Read as the checkout's owner: root must not run git on a repository it does not own.
@@ -130,11 +141,14 @@ store() {
   mv "$tmp" "$ENV_FILE"
 }
 
-# Before anything starts or switches, so nothing runs without the limit.
-case "$TRIAL" in
-  on) store TUBER_TRIAL on ;;
-  off) sed -i '/^TUBER_TRIAL=/d' "$ENV_FILE" ;;
-esac
+# Entering a trial stops what could spend without the limit: the running bot
+# still holds its old settings, and a release from before the limit knows none,
+# so tuber-run must not reach one either. An interrupted run leaves the bot off.
+if [ "$TRIAL" = on ]; then
+  systemctl stop tuber-update.timer tuber-update.service tuber.service
+  grep -qs TUBER_TRIAL "$OPT/live/current/dist/src/config.js" || sudo -u tuber-build rm -f "$OPT/live/current"
+  store TUBER_TRIAL on
+fi
 
 # ask NAME "label" secret|plain
 ask() {

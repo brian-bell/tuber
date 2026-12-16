@@ -36,7 +36,8 @@ restart() {
 }
 
 # Under a trial's spending limit, a release from before the limit would spend
-# without one, so it is never switched to.
+# without one, so it is never switched to. Setup unlinks one that is current as a
+# trial starts, so going back cannot reach one either.
 uncapped() {
   grep -qx 'TUBER_TRIAL=on' /etc/tuber/tuber.env 2>/dev/null && ! grep -qs TUBER_TRIAL "$1/dist/src/config.js"
 }
@@ -97,11 +98,6 @@ if restart; then
 fi
 echo "activate: the bot did not come up; see journalctl -u tuber" >&2
 [ -n "$switched" ] && [ -n "$previous" ] || exit 1
-if uncapped "$previous"; then
-  systemctl stop tuber.service
-  echo "activate: the previous version has no spending limit, so the bot is stopped" >&2
-  exit 1
-fi
 point "$previous"
 if restart; then
   printf '%s\n' "$candidate" | builder tee "$build/failed" >/dev/null
