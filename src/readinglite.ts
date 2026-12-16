@@ -32,6 +32,8 @@ export class ReadingLiteError extends Error {
 // purpose: the owner promotes inbox items on the website.
 export interface ReadingLite {
   lookup(url: string): Promise<string | null>;
+  // Readings whose title, summary, address or keywords contain the text.
+  search(query: string): Promise<{ id: string; url: string }[]>;
   submitUrl(url: string): Promise<{ id: string; existing: boolean }>;
   importMarkdown(sourceUrl: string, markdown: string, title?: string): Promise<Record<string, unknown>>;
   getReading(id: string): Promise<Reading | null>;
@@ -110,6 +112,16 @@ export class ReadingLiteClient implements ReadingLite {
     if (res.status === 404) return null;
     if (!res.ok) throw new ReadingLiteError(res.status, `lookup failed with HTTP ${res.status}`);
     return text(record(await res.json()).id) ?? null;
+  }
+
+  async search(query: string): Promise<{ id: string; url: string }[]> {
+    const out = await this.call("search_readings", { q: query, limit: 50 });
+    const readings = Array.isArray(out.readings) ? out.readings.map(record) : [];
+    return readings.flatMap((reading) => {
+      const id = text(reading.id);
+      const url = text(reading.url);
+      return id && url ? [{ id, url }] : [];
+    });
   }
 
   async whoami(): Promise<{ email: string }> {

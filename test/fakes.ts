@@ -29,6 +29,10 @@ export class Library implements ReadingLite {
     return [...this.readings.values()].find((reading) => reading.url === url)?.id ?? null;
   }
 
+  async search(query: string): Promise<{ id: string; url: string }[]> {
+    return [...this.readings.values()].flatMap(({ id, url }) => (url?.includes(query) ? [{ id, url }] : []));
+  }
+
   async submitUrl(url: string): Promise<{ id: string; existing: boolean }> {
     this.submitted.push(url);
     const saved = await this.lookup(url);
@@ -79,7 +83,7 @@ export class FakeChat implements Chat {
   // Telegram numbers both sides of a chat from one counter.
   messageId = 100;
 
-  async getUpdates(): Promise<TelegramUpdate[]> {
+  async getUpdates(_offset?: number): Promise<TelegramUpdate[]> {
     return [];
   }
 

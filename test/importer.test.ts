@@ -90,3 +90,18 @@ test("a reading still processing after the wait is reported as such, with its li
 
   assert.equal(formatImport(result), "Still processing: [How to do great work](https://readinglite.ai/readings/rd_new1)");
 });
+
+test("a video or post saved under an unguessed address is found by its id", async () => {
+  const library = new Library();
+  library.add({ id: "rd_video", status: "ready", url: "https://www.youtube.com/watch?app=desktop&v=dQw4w9WgXcQ" });
+  library.add({ id: "rd_post", status: "ready", url: "https://twitter.com/old_handle/status/1667183426455367680" });
+  // Only mentions the id, so it is not that source.
+  library.add({ id: "rd_about", status: "ready", url: "https://example.com/about?post=1700000000000000001" });
+  const tuber = importer(library);
+
+  assert.equal((await tuber.import("https://youtu.be/dQw4w9WgXcQ")).id, "rd_video");
+  assert.equal((await tuber.import("https://x.com/paulg/status/1667183426455367680")).id, "rd_post");
+  assert.deepEqual(library.submitted, []);
+  await tuber.import("https://x.com/paulg/status/1700000000000000001");
+  assert.deepEqual(library.submitted, ["https://x.com/paulg/status/1700000000000000001"]);
+});

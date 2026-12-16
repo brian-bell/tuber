@@ -44,3 +44,10 @@ test("a link is read out of the sentence around it", () => {
     "https://example.com/a",
   ]);
 });
+
+test("another scheme or port is another source", () => {
+  const plain = parseLink("https://reports.example.com/q3")!.key;
+  assert.notEqual(parseLink("http://reports.example.com/q3")!.key, plain);
+  assert.notEqual(parseLink("https://reports.example.com:8443/q3")!.key, plain);
+  assert.equal(parseLink("https://reports.example.com:443/q3")!.key, plain);
+});

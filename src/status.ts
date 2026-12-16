@@ -2,7 +2,7 @@ import type { Config } from "./config.js";
 import { daysLeft } from "./expiry.js";
 import type { Ledger } from "./ledger.js";
 import { errorText } from "./log.js";
-import { hasPassed } from "./model/checks.js";
+import { checkResult } from "./model/checks.js";
 import { hasKey, parseSpec, PROVIDERS } from "./model/providers.js";
 import type { ReadingLite } from "./readinglite.js";
 import { COMMIT, VERSION } from "./version.js";
@@ -16,8 +16,8 @@ export function modelLine(config: Config, ledger: Ledger): string {
   const spec = parseSpec(id);
   if (!spec) return `${id} (not a model setting)`;
   if (!hasKey(config, spec.provider)) return `${spec.id} (no key)`;
-  if (hasPassed(ledger, spec)) return `${spec.id} (checked)`;
-  return `${spec.id} (${ledger.check(spec.id)?.passed === false ? "failed its check" : "not checked"})`;
+  const passed = checkResult(config, ledger, spec);
+  return `${spec.id} (${passed === undefined ? "not checked" : passed ? "checked" : "failed its check"})`;
 }
 
 export function providerLine(config: Config): string {

@@ -33,3 +33,16 @@ test("the default model asks Anthropic directly for Claude Opus 5.5 at low effor
   assert.notEqual((requests[0]!.body.thinking as { type?: string } | undefined)?.type, "disabled");
   assert.doesNotMatch(JSON.stringify(requests[0]!.body), /budget_tokens/);
 });
+
+// Intent: the remit's rule "never print tokens": a key crosses the network only
+// encrypted.
+test("a compatible server's key is not sent over a plain network address", () => {
+  const spec = parseSpec("compatible:qwen3")!;
+  const env = { TUBER_COMPATIBLE_BASE_URL: "http://192.168.1.20:11434/v1" };
+
+  assert.throws(() => createModel(config({ ...env, TUBER_COMPATIBLE_API_KEY: "compatible-key-000000" }), spec), /must be https/);
+  assert.doesNotThrow(() => createModel(config(env), spec));
+  assert.doesNotThrow(() =>
+    createModel(config({ TUBER_COMPATIBLE_BASE_URL: "http://localhost:11434/v1", TUBER_COMPATIBLE_API_KEY: "compatible-key-000000" }), spec),
+  );
+});

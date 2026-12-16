@@ -20,10 +20,13 @@ export interface Config {
 }
 
 // A bearer token must not cross the network unencrypted.
-function secureUrl(name: string, raw: string): string {
+export function isSecureUrl(raw: string): boolean {
   const url = new URL(raw);
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.protocol !== "https:" && !local) throw new Error(`${name} must be https`);
+  return url.protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+}
+
+function secureUrl(name: string, raw: string): string {
+  if (!isSecureUrl(raw)) throw new Error(`${name} must be https`);
   return raw.replace(/\/+$/, "");
 }
 

@@ -24,9 +24,21 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --source) SOURCE="${2:?--source needs a value}"; shift 2 ;;
     --branch) BRANCH="${2:?--branch needs a value}"; shift 2 ;;
-    *) die "unknown option: $1" ;;
+    # Not echoed: a mistyped option may be followed by an address with a secret.
+    *) die "unknown option; see the top of this script" ;;
   esac
 done
+
+# Refused before anything is written or printed: the address is kept readable.
+authority="${SOURCE#*://}"
+authority="${authority%%/*}"
+case "$SOURCE" in
+  *[[:space:]\"\'\$\`\\\?\#]*) die "--source takes no spaces, quotes, query or fragment" ;;
+  http://* | https://*) case "$authority" in *@*) die "--source must not carry a user name or password; use an SSH address" ;; esac ;;
+  *://*) case "$authority" in *:*@*) die "--source must not carry a password" ;; esac ;;
+  [!/]*:*@*) die "--source must not carry a password" ;;
+esac
+case "$BRANCH" in *[[:space:]\"\'\$\`\\]*) die "--branch takes no spaces or quotes" ;; esac
 
 [ "$(id -u)" = 0 ] || die "run with sudo"
 OWNER="${SUDO_USER:-}"
@@ -85,11 +97,15 @@ install -o root -g root -m 0440 "$rule" /etc/sudoers.d/tuber
 rm -f "$rule"
 
 say "Install this checkout (${HEAD_SHA:0:12})"
-seed="$BUILD_HOME/seed.bundle"
-sudo -u "$OWNER" git -C "$HERE" bundle create - HEAD 2>/dev/null >"$seed"
-chmod 0644 "$seed"
-sudo -u tuber-build -H "$LIB/release.sh" "$seed" "$HEAD_SHA" </dev/null
-rm -f "$seed" "$BUILD_HOME/restart"
+# In a folder only root writes: in the builder's own, a link could aim root's
+# write at any file.
+seeds="$(mktemp -d)"
+chmod 0755 "$seeds"
+sudo -u "$OWNER" git -C "$HERE" bundle create - HEAD 2>/dev/null >"$seeds/head.bundle"
+chmod 0644 "$seeds/head.bundle"
+sudo -u tuber-build -H "$LIB/release.sh" "$seeds/head.bundle" "$HEAD_SHA" </dev/null
+rm -rf "$seeds"
+rm -f "$BUILD_HOME/restart"
 
 say "Secrets"
 ENV_FILE="$ETC/tuber.env"
@@ -135,20 +151,20 @@ ask GEMINI_API_KEY "Google Gemini API key (optional)" secret
 ask OPENAI_API_KEY "OpenAI API key (optional)" secret
 ask XAI_API_KEY "xAI API key (optional)" secret
 
-# The bot's token goes to curl on standard input, so no command line shows it.
+# Runs the installed program's own settings check, so the token goes only to an
+# address the agent would send it to. As tuber, never as root.
 telegram_owner() {
-  local token base
-  token="$(current TUBER_TELEGRAM_TOKEN)"
-  base="$(current TUBER_TELEGRAM_URL)"
-  local updates
-  updates="$(printf 'url = "%s/bot%s/getUpdates"\n' "${base:-https://api.telegram.org}" "$token" | curl -fsS -K -)" || return 1
-  printf '%s' "$updates" |
-    "$OPT/node/bin/node" -e '
-      let body = "";
-      process.stdin.on("data", (d) => (body += d)).on("end", () => {
-        const last = JSON.parse(body).result.filter((u) => u.message?.chat.type === "private").at(-1);
-        if (last) console.log(`${last.message.from.id} ${last.message.from.username ?? last.message.from.first_name}`);
-      });'
+  sudo -u tuber "$OPT/node/bin/node" --env-file="$ENV_FILE" --input-type=module -e '
+    const { loadConfig } = await import("/opt/tuber/live/current/dist/src/config.js");
+    let body;
+    try {
+      const { telegramUrl, telegramToken } = loadConfig(process.env);
+      body = await (await fetch(`${telegramUrl}/bot${telegramToken}/getUpdates`)).json();
+    } catch {
+      process.exit(1);
+    }
+    const last = body.result?.filter((u) => u.message?.chat.type === "private").at(-1);
+    if (last) console.log(`${last.message.from.id} ${last.message.from.username ?? last.message.from.first_name}`);'
 }
 
 if [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -z "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
@@ -167,18 +183,17 @@ fi
 say "Updates"
 UPDATE_ENV="$ETC/update.env"
 if [ -n "$SOURCE" ]; then
-  case "$SOURCE$BRANCH" in *[[:space:]\"\'\$\`\\]*) die "--source and --branch take no spaces or quotes" ;; esac
   printf "TUBER_SOURCE='%s'\nTUBER_BRANCH='%s'\n" "$SOURCE" "${BRANCH:-main}" >"$UPDATE_ENV"
   chmod 0644 "$UPDATE_ENV"
   case "$SOURCE" in
     ssh://* | *@*:*)
       key="$BUILD_HOME/.ssh/id_ed25519"
       if [ ! -e "$key" ]; then
-        install -d -o tuber-build -g tuber-build -m 0700 "$BUILD_HOME/.ssh"
+        sudo -u tuber-build install -d -m 0700 "$BUILD_HOME/.ssh"
         sudo -u tuber-build ssh-keygen -q -t ed25519 -N "" -C "tuber-updates" -f "$key"
       fi
       echo "Give this key read access to the source, then press Enter:"
-      cat "$key.pub"
+      sudo -u tuber-build cat "$key.pub"
       read -r _ || true
       ;;
     /*)
@@ -190,7 +205,7 @@ if [ -n "$SOURCE" ]; then
   esac
 fi
 if [ -e "$UPDATE_ENV" ]; then
-  cat "$UPDATE_ENV"
+  echo "New versions are installed from the source named in $UPDATE_ENV."
 else
   echo "No update source yet. Run again with --source to have new versions installed."
 fi
@@ -201,7 +216,7 @@ systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target 
 say "Start"
 systemctl daemon-reload
 if [ -n "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
-  sudo -u tuber /usr/local/bin/tuber-run check || echo "The model check did not pass; links still import."
+  # The service checks its model itself as it starts, once; status shows the result.
   systemctl enable --quiet tuber.service
   systemctl restart tuber.service
 else

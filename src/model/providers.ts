@@ -4,7 +4,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createXai } from "@ai-sdk/xai";
 import type { LanguageModel } from "ai";
-import type { Config } from "../config.js";
+import { isSecureUrl, type Config } from "../config.js";
 
 export const PROVIDERS = ["anthropic", "openai", "google", "xai", "compatible"] as const;
 export type Provider = (typeof PROVIDERS)[number];
@@ -58,6 +58,10 @@ export function createModel(config: Config, spec: ModelSpec, fetchImpl?: typeof 
     case "xai":
       return { model: createXai({ apiKey, ...common })(spec.model), reasoning: "low" };
     case "compatible": {
+      // Checked here, not at load, so a bad address stops the model and not link imports.
+      if (apiKey && !isSecureUrl(config.compatibleBaseUrl!)) {
+        throw new Error("TUBER_COMPATIBLE_BASE_URL must be https to carry a key");
+      }
       const provider = createOpenAICompatible({
         name: "compatible",
         baseURL: config.compatibleBaseUrl!,

@@ -36,9 +36,9 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     if (command === "check") {
       const spec = parseSpec(argument ?? activeModel(config, ledger));
       if (!spec) throw new Error(`not a provider:model setting: ${argument}`);
-      const { passed, results } = await runChecks(createModel(config, spec), spec, ledger);
+      const { passed, results, usage } = await runChecks(config, createModel(config, spec), spec, ledger);
       for (const result of results) console.log(`${result.passed ? "pass" : "FAIL"}  ${result.message}  ->  ${result.detail}`);
-      console.log(`${spec.id}: ${passed ? "passed" : "failed"}`);
+      console.log(`${spec.id}: ${passed ? "passed" : "failed"} (${usage.input} tokens in, ${usage.output} out)`);
       return passed ? 0 : 1;
     }
 

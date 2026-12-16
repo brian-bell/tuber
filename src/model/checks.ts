@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { generateText, isStepCount } from "ai";
+import type { Config } from "../config.js";
 import type { Ledger } from "../ledger.js";
 import { errorText } from "../log.js";
 import type { Model, ModelSpec } from "./providers.js";
@@ -34,6 +35,10 @@ export const CHECK_CASES: CheckCase[] = [
   { message: "thanks, that's all", expect: null },
 ];
 
+// The whole paid run is at most cases x steps generations of this many tokens.
+export const CHECK_STEPS = 2;
+export const CHECK_OUTPUT_TOKENS = 1_500;
+
 const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading"];
 
 export function suiteVersion(cases: CheckCase[] = CHECK_CASES): string {
@@ -63,52 +68,79 @@ function standIns(calls: { tool: ToolName; input: Record<string, string> }[]): T
 export interface CaseResult {
   message: string;
   passed: boolean;
+  // The provider did not answer, which says nothing about the model.
+  errored: boolean;
   detail: string;
 }
 
-async function runCase(model: Model, check: CheckCase): Promise<CaseResult> {
+export interface Usage {
+  input: number;
+  output: number;
+}
+
+async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<CaseResult> {
   const calls: { tool: ToolName; input: Record<string, string> }[] = [];
   try {
-    await generateText({
+    const result = await generateText({
       model: model.model,
       instructions: INSTRUCTIONS,
       prompt: check.message,
       tools: buildTools(standIns(calls)),
-      stopWhen: isStepCount(4),
-      maxOutputTokens: 16_000,
+      stopWhen: isStepCount(CHECK_STEPS),
+      maxOutputTokens: CHECK_OUTPUT_TOKENS,
+      maxRetries: 0,
       abortSignal: AbortSignal.timeout(2 * 60_000),
       ...(model.reasoning ? { reasoning: model.reasoning } : {}),
     });
+    usage.input += result.totalUsage.inputTokens ?? 0;
+    usage.output += result.totalUsage.outputTokens ?? 0;
   } catch (err) {
-    return { message: check.message, passed: false, detail: errorText(err) };
+    return { message: check.message, passed: false, errored: true, detail: errorText(err) };
   }
   const expected = check.expect;
-  const made = expected
-    ? calls.some(
-        (call) =>
-          call.tool === expected.tool &&
-          Object.entries(expected.input ?? {}).every(([name, value]) => call.input[name] === value),
-      )
-    : calls.length === 0;
-  const stray = calls.filter((call) => ACTING.includes(call.tool) && call.tool !== expected?.tool);
+  const matches = (call: (typeof calls)[number]) =>
+    call.tool === expected?.tool &&
+    Object.entries(expected.input ?? {}).every(([name, value]) => call.input[name] === value);
+  // Calls that act must be exactly the one asked for: a second import or delete
+  // question fails, whatever its target.
+  const acting = calls.filter((call) => ACTING.includes(call.tool));
+  const wanted = expected && ACTING.includes(expected.tool) ? 1 : 0;
+  const passed =
+    (expected ? calls.some(matches) : calls.length === 0) && acting.length === wanted && acting.every(matches);
   const detail = calls.map((call) => `${call.tool}(${Object.values(call.input).join(", ")})`).join(", ") || "no tool call";
-  return { message: check.message, passed: made && stray.length === 0, detail };
+  return { message: check.message, passed, errored: false, detail };
+}
+
+// What a pass is bound to: the check set, and for a server of the owner's own,
+// which server and key answered it.
+export function checkKey(config: Config, spec: ModelSpec): string {
+  if (spec.provider !== "compatible") return suiteVersion();
+  const server = createHash("sha256")
+    .update(`${config.compatibleBaseUrl}\n${config.keys.compatible ?? ""}`)
+    .digest("hex")
+    .slice(0, 16);
+  return `${suiteVersion()}:${server}`;
 }
 
 export async function runChecks(
+  config: Config,
   model: Model,
   spec: ModelSpec,
   ledger: Ledger,
   now: () => Date = () => new Date(),
-): Promise<{ passed: boolean; results: CaseResult[] }> {
+): Promise<{ passed: boolean; results: CaseResult[]; usage: Usage }> {
   const results: CaseResult[] = [];
-  for (const check of CHECK_CASES) results.push(await runCase(model, check));
+  const usage = { input: 0, output: 0 };
+  for (const check of CHECK_CASES) results.push(await runCase(model, check, usage));
   const passed = results.every((result) => result.passed);
-  ledger.recordCheck(spec.id, suiteVersion(), passed, now().toISOString());
-  return { passed, results };
+  if (passed || !results.some((result) => result.errored)) {
+    ledger.recordCheck(spec.id, checkKey(config, spec), passed, now().toISOString());
+  }
+  return { passed, results, usage };
 }
 
-export function hasPassed(ledger: Ledger, spec: ModelSpec): boolean {
+// The recorded result for this model as it is set up now, if there is one.
+export function checkResult(config: Config, ledger: Ledger, spec: ModelSpec): boolean | undefined {
   const record = ledger.check(spec.id);
-  return Boolean(record?.passed && record.suite === suiteVersion());
+  return record?.suite === checkKey(config, spec) ? record.passed : undefined;
 }

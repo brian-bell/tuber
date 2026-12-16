@@ -5,6 +5,7 @@ import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { suiteVersion } from "../src/model/checks.js";
+import type { ModelSpec } from "../src/model/providers.js";
 import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
 import { callsThenSays } from "./models.js";
 
@@ -20,6 +21,7 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
   const settings = config(options.env);
   const model = options.model ?? new MockLanguageModelV4();
   const gate = new DeleteGate(library, store, settings.readingLiteUrl);
+  const asked: string[] = [];
   const bot = new Bot({
     config: settings,
     chat,
@@ -28,10 +30,13 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
     gate,
     ledger: store,
     ownerId: OWNER,
-    modelFor: () => ({ model, reasoning: "low" }),
+    modelFor: (spec: ModelSpec) => {
+      asked.push(spec.id);
+      return { model, reasoning: "low" };
+    },
     ...(options.now === undefined ? {} : { now: () => options.now! }),
   });
-  return { bot, chat, library, model, store };
+  return { bot, chat, library, model, store, asked };
 }
 
 test("a stranger, or a group the owner is in, gets no answer and causes no import", async () => {
@@ -107,11 +112,14 @@ test("a model error says so and tries no other provider", async () => {
       throw new Error("overloaded");
     },
   });
-  const { bot, chat } = setup({ model, env: { OPENAI_API_KEY: "sk-openai-test-000000" } });
+  const { bot, chat, store, asked } = setup({ model, env: { OPENAI_API_KEY: "sk-openai-test-000000" } });
+  // Another provider stands ready, so only the rule keeps it out.
+  store.recordCheck("openai:gpt-5.6-terra", suiteVersion(), true, "2026-12-15T00:00:00Z");
 
   await bot.handle(chat.says("what is in my inbox?"));
 
   assert.deepEqual(chat.texts, ["Model unavailable: overloaded"]);
+  assert.deepEqual(asked, ["anthropic:claude-opus-5-5"]);
 });
 
 test("a provider without a key is not offered", async () => {
@@ -165,5 +173,74 @@ test("a token warning that cannot be sent does not stop the bot reading messages
   clearTimeout(timeout);
 
   assert.match(chat.texts[0] ?? "nothing was answered", /^tuber /);
-  assert.equal(store.setting("telegram_offset"), String(status.update_id + 1));
+  assert.equal(store.setting("telegram_offset:"), String(status.update_id + 1));
+});
+
+test("a yes sent before a link in the same poll still deletes", async () => {
+  const { bot, chat, library } = setup();
+  library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
+  await bot.handle(chat.says("delete rd_essay"));
+
+  const yes = chat.says("yes");
+  const link = chat.says("https://paulgraham.com/greatwork.html");
+  await Promise.all([bot.handle(yes), bot.handle(link)]);
+
+  assert.deepEqual(library.deleted, ["rd_essay"]);
+});
+
+test("a model cannot put a delete question the owner did not ask for", async () => {
+  const model = callsThenSays("ask_to_delete_reading", { reading_id: "rd_essay" }, "Asked.");
+  const { bot, chat, library } = setup({ model });
+  library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
+
+  await bot.handle(chat.says("what does rd_essay say?"));
+  await bot.handle(chat.says("yes"));
+
+  assert.equal(chat.texts[0], "To delete a reading, send: delete <its link>. One at a time.");
+  assert.deepEqual(library.deleted, []);
+});
+
+// Runs the bot's own loop over one poll, stopping once it has answered the last.
+async function listen(bot: Bot, chat: FakeChat, updates: ReturnType<FakeChat["says"]>[], answers: number) {
+  const stop = new AbortController();
+  const send = chat.sendMessage.bind(chat);
+  chat.sendMessage = async (chatId, text) => {
+    const id = await send(chatId, text);
+    if (chat.sent.length >= answers) stop.abort();
+    return id;
+  };
+  chat.getUpdates = async () => updates.splice(0);
+  const timeout = setTimeout(() => stop.abort(), 1_000);
+  await bot.listen(stop.signal);
+  clearTimeout(timeout);
+}
+
+test("links and status are answered while the model's check hangs at start", async () => {
+  const model = new MockLanguageModelV4({ doGenerate: () => new Promise<never>(() => {}) });
+  const { bot, chat, asked } = setup({ model, checked: false });
+
+  await listen(bot, chat, [chat.says("https://paulgraham.com/greatwork.html"), chat.says("status"), chat.says("hello there")], 3);
+
+  assert.equal(chat.texts.length, 3);
+  assert.ok(chat.texts.some((text) => text.startsWith("[How to do great work]")));
+  assert.ok(chat.texts.some((text) => text.startsWith("tuber ")));
+  assert.ok(chat.texts.includes("Model unavailable: anthropic:claude-opus-5-5 is still being checked. Links still import."));
+  // The one check in flight is all that was asked of a provider.
+  assert.deepEqual(asked, ["anthropic:claude-opus-5-5"]);
+});
+
+test("a new bot token does not inherit the old bot's place in the updates", async () => {
+  const { bot, chat, store } = setup({ env: { TUBER_TELEGRAM_TOKEN: "7011223344:AAHtoken-of-second-bot" } });
+  store.setSetting("telegram_offset:6000000001", "900000000");
+  const offsets: number[] = [];
+  const stop = new AbortController();
+  chat.getUpdates = async (offset?: number) => {
+    offsets.push(offset!);
+    stop.abort();
+    return [];
+  };
+
+  await bot.listen(stop.signal);
+
+  assert.deepEqual(offsets, [0]);
 });

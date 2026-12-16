@@ -92,7 +92,7 @@ export function parseLink(raw: string): Link | null {
   const rehosted = new URL(submitUrl);
   rehosted.hostname = url.hostname.startsWith("www.") ? host : `www.${host}`;
   return {
-    key: `url:${host}${path}${query.size ? `?${query}` : ""}`,
+    key: `url:${url.protocol}//${host}${url.port ? `:${url.port}` : ""}${path}${query.size ? `?${query}` : ""}`,
     submitUrl,
     variants: unique([submitUrl, raw, slashed.toString(), rehosted.toString()]),
   };

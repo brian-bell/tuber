@@ -7,7 +7,7 @@ import { formatImport, type Importer } from "./importer.js";
 import type { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { runTurn, type AgentDeps, type Exchange } from "./model/agent.js";
-import { hasPassed, runChecks } from "./model/checks.js";
+import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
 import type { ReadingLite } from "./readinglite.js";
 import { activeModel, modelLine, providerLine, statusReport } from "./status.js";
@@ -39,6 +39,8 @@ export class Bot {
   // "yes" answers is always the last one the owner was shown.
   private queue: Promise<unknown> = Promise.resolve();
   private readonly running = new Set<Promise<unknown>>();
+  // One paid check of a model at a time, whoever asks for it.
+  private readonly qualifying = new Map<string, ReturnType<typeof runChecks>>();
 
   constructor(private readonly deps: BotDeps) {}
 
@@ -71,8 +73,9 @@ export class Bot {
     const command = parseCommand(textOf(message));
     let done: Promise<void>;
     if (command.kind === "import") {
-      // A new link closes an open delete question like any other message.
-      this.deps.gate.drop();
+      // A new link closes an open delete question like any other message, in its
+      // turn: a "yes" sent before it is answered first. The import does not wait.
+      this.queue = this.queue.then(() => this.deps.gate.drop());
       done = this.respond(message, command);
     } else {
       done = this.queue.then(() => this.respond(message, command));
@@ -142,9 +145,13 @@ export class Bot {
   private async think(text: string): Promise<string> {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
-    if (!spec || !hasKey(config, spec.provider) || !hasPassed(ledger, spec)) {
+    if (spec && this.qualifying.has(spec.id)) {
+      return `Model unavailable: ${spec.id} is still being checked. Links still import.`;
+    }
+    if (!spec || !hasKey(config, spec.provider) || !checkResult(config, ledger, spec)) {
       return `Model unavailable: ${modelLine(config, ledger)}. Links still import.`;
     }
+    log(`answering with ${spec.id}`);
     const reply = await runTurn(this.model(spec), this.agentDeps(), this.history, text);
     this.remember(text, reply);
     return reply;
@@ -161,8 +168,8 @@ export class Bot {
     const spec = parseSpec(wanted);
     if (!spec) return `I do not know the provider in ${wanted}.`;
     if (!hasKey(config, spec.provider)) return `There is no key for ${spec.provider}, so ${spec.id} is not offered.`;
-    if (!hasPassed(ledger, spec)) {
-      const { passed, results } = await runChecks(this.model(spec), spec, ledger);
+    if (!checkResult(config, ledger, spec)) {
+      const { passed, results } = await this.qualify(spec);
       if (!passed) {
         const failed = results.filter((result) => !result.passed);
         return `${spec.id} failed its check, so the model stays ${activeModel(config, ledger)}.\n${failed
@@ -174,13 +181,25 @@ export class Bot {
     return `Model: ${spec.id}`;
   }
 
+  private qualify(spec: ModelSpec): ReturnType<typeof runChecks> {
+    let running = this.qualifying.get(spec.id);
+    if (!running) {
+      const { config, ledger } = this.deps;
+      running = (async () => runChecks(config, this.model(spec), spec, ledger))().finally(() =>
+        this.qualifying.delete(spec.id),
+      );
+      this.qualifying.set(spec.id, running);
+    }
+    return running;
+  }
+
   // An update can change the check set, which the active model must pass again
-  // before it reads another message.
+  // before it reads another message. A recorded failure is not paid for again.
   async checkActiveModel(): Promise<void> {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
-    if (!spec || !hasKey(config, spec.provider) || hasPassed(ledger, spec)) return;
-    const { passed } = await runChecks(this.model(spec), spec, ledger);
+    if (!spec || !hasKey(config, spec.provider) || checkResult(config, ledger, spec) !== undefined) return;
+    const { passed } = await this.qualify(spec);
     log(`check of ${spec.id}: ${passed ? "passed" : "failed"}`);
   }
 
@@ -194,8 +213,12 @@ export class Bot {
   }
 
   async listen(signal: AbortSignal): Promise<void> {
-    await this.checkActiveModel();
-    let offset = Number(this.deps.ledger.setting("telegram_offset") ?? 0);
+    // Not awaited: a slow or unreachable provider must not hold up links.
+    void this.checkActiveModel().catch((err) => log(`model check failed: ${errorText(err)}`));
+    // Update numbers belong to one bot; the number before the token's colon is its
+    // public id, so a new token for another bot starts from its own beginning.
+    const cursor = `telegram_offset:${this.deps.config.telegramToken?.split(":")[0] ?? ""}`;
+    let offset = Number(this.deps.ledger.setting(cursor) ?? 0);
     let pause = 1_000;
     while (!signal.aborted) {
       try {
@@ -204,7 +227,7 @@ export class Bot {
         for (const update of await this.deps.chat.getUpdates(offset, signal)) {
           offset = update.update_id + 1;
           // Saved before handling: a crash must not replay a "yes" after restart.
-          this.deps.ledger.setSetting("telegram_offset", String(offset));
+          this.deps.ledger.setSetting(cursor, String(offset));
           void this.handle(update);
         }
         pause = 1_000;

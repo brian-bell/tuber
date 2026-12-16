@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Ledger } from "./ledger.js";
-import { parseLink } from "./links.js";
+import { parseLink, type Link } from "./links.js";
 import type { Reading, ReadingLite } from "./readinglite.js";
 
 export interface ImportResult extends Reading {
@@ -41,13 +41,13 @@ export class Importer {
     // Two copies of one link sent together must not both submit it.
     let running = this.inFlight.get(link.key);
     if (!running) {
-      running = this.run(raw).finally(() => this.inFlight.delete(link.key));
+      running = this.run(raw, link).finally(() => this.inFlight.delete(link.key));
       this.inFlight.set(link.key, running);
     }
     return running;
   }
 
-  private async run(raw: string): Promise<ImportResult> {
+  private async run(raw: string, link: Link): Promise<ImportResult> {
     const url = new URL(raw);
     const ownId = OWN_HOSTS.has(url.hostname) ? readingIdIn(url.pathname) : null;
     if (ownId) {
@@ -56,7 +56,6 @@ export class Importer {
       return this.result(own, true);
     }
 
-    const link = parseLink(raw)!;
     const remembered = this.ledger.readingFor(link.key);
     let found = remembered ? await this.client.getReading(remembered) : null;
     if (remembered && !found) this.ledger.forgetReading(remembered);
@@ -71,6 +70,15 @@ export class Importer {
           break;
         }
       }
+    }
+
+    // A video or post saved under an address no spelling guesses is still found
+    // by its id, which is then read back out of that reading's own address.
+    const sourceId = /^(?:youtube|x):(.+)$/.exec(link.key)?.[1];
+    if (!found && sourceId) {
+      const match = (await this.client.search(sourceId)).find((reading) => parseLink(reading.url)?.key === link.key);
+      found = match ? await this.client.getReading(match.id) : null;
+      if (match && found?.status === "failed") failedUrl = match.url;
     }
 
     if (found && found.status !== "failed") {

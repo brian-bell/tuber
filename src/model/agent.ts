@@ -1,10 +1,15 @@
 import { generateText, isStepCount, type ModelMessage } from "ai";
+import { deleteTarget } from "../command.js";
 import type { DeleteGate } from "../gate.js";
 import { formatImport, publicReadingUrl, type Importer } from "../importer.js";
 import { errorText } from "../log.js";
 import type { ReadingLite } from "../readinglite.js";
 import type { Model } from "./providers.js";
 import { buildTools, INSTRUCTIONS, type ToolHandlers } from "./tools.js";
+
+// With the check set's limits these keep a day's use and the live check cheap.
+const MAX_STEPS = 4;
+export const MAX_OUTPUT_TOKENS = 1_500;
 
 export interface AgentDeps {
   client: ReadingLite;
@@ -36,7 +41,11 @@ function diagnosis(full: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-export function liveHandlers(deps: AgentDeps, outputs: string[], failures: string[]): ToolHandlers {
+const HOW_TO_DELETE = "To delete a reading, send: delete <its link>. One at a time.";
+
+export function liveHandlers(deps: AgentDeps, outputs: string[], failures: string[], text: string): ToolHandlers {
+  const target = deleteTarget(text);
+  let asked = false;
   // A tool that fails tells the model why, so it can say so.
   const guard = async (run: () => Promise<unknown>): Promise<unknown> => {
     try {
@@ -67,7 +76,13 @@ export function liveHandlers(deps: AgentDeps, outputs: string[], failures: strin
     get_diagnostics: ({ reading_id }) => guard(async () => diagnosis(await deps.client.getDiagnostics(reading_id))),
     ask_to_delete_reading: ({ reading_id }) =>
       guard(async () => {
+        if (reading_id !== target) {
+          if (!outputs.includes(HOW_TO_DELETE)) outputs.push(HOW_TO_DELETE);
+          return { error: "The person did not ask to delete this one reading by its link or id." };
+        }
+        if (asked) return { asked: true };
         const question = await deps.gate.ask(reading_id);
+        asked = true;
         outputs.push(question);
         return { asked: true, note: "The person has been asked. Nothing is deleted yet." };
       }),
@@ -89,9 +104,9 @@ export async function runTurn(model: Model, deps: AgentDeps, history: Exchange[]
       model: model.model,
       instructions: INSTRUCTIONS,
       messages,
-      tools: buildTools(liveHandlers(deps, outputs, failures)),
-      stopWhen: isStepCount(8),
-      maxOutputTokens: 16_000,
+      tools: buildTools(liveHandlers(deps, outputs, failures, text)),
+      stopWhen: isStepCount(MAX_STEPS),
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
       maxRetries: 2,
       abortSignal: AbortSignal.timeout(8 * 60_000),
       ...(model.reasoning ? { reasoning: model.reasoning } : {}),
