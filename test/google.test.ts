@@ -53,6 +53,16 @@ test("a sign-in with a permission unticked is refused", async () => {
   await assert.rejects(token, /allow both/);
 });
 
+// Intent: setup's own words, "Enter skips what you do not have": the sign-in step
+// can be left, as the Telegram step can, so the rest of setup still runs.
+test("typing s leaves the sign-in without one", async () => {
+  const input = new PassThrough();
+  const token = signIn(client, { input, prompt: new PassThrough(), send: (async () => Response.error()) as typeof fetch });
+  setTimeout(() => input.write("s\n"), 20);
+
+  await assert.rejects(token, /skipped/);
+});
+
 function api(answer: (url: URL, init: RequestInit) => Response) {
   const calls: string[] = [];
   const send = (async (url: string, init: RequestInit) => {

@@ -142,6 +142,8 @@ export async function signIn(client: GoogleClient, io: SignInIo): Promise<string
 
   const lines = createInterface({ input: io.input, terminal: false });
   lines.on("line", (line) => {
+    // Setup waits on this step, so it has to be possible to leave it.
+    if (line.trim() === "s") return refuse(new GoogleError(0, "skipped"));
     try {
       if (!take(new URL(line.trim()))) io.prompt.write("That address is not from this sign-in.\n");
     } catch {
@@ -164,7 +166,7 @@ export async function signIn(client: GoogleClient, io: SignInIo): Promise<string
   }).toString();
   io.prompt.write(
     `Open this address and sign in to the Google account whose mail Tuber reads:\n\n${url}\n\n` +
-      "If the last page does not load, copy its whole address and paste it here.\n",
+      "If the last page does not load, copy its whole address and paste it here. s skips.\n",
   );
 
   try {

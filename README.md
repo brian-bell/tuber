@@ -144,7 +144,8 @@ Make an OAuth client of your own in the Google Cloud console:
 Run setup with `--google-client-file <that file>`, or paste the client ID and
 secret when it asks. It then prints an address to sign in at. Google sends the
 browser to an address on the machine itself; if you signed in on another one,
-that page fails to load, and you paste its address into setup instead. The
+that page fails to load, and you paste its address into setup instead (`s`
+skips the sign-in). The
 sign-in lets Tuber read your mail and change its labels
 (`gmail.modify`) and manage your YouTube account (`youtube.force-ssl`, for saved
 videos). Tuber sends no mail. Delete the downloaded file afterwards.
