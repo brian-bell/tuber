@@ -46,6 +46,21 @@ test("a captioned video's words come from its frames, read by a model with no to
   for (const call of model.doGenerateCalls) assert.equal(call.tools, undefined);
 });
 
+// Two answers as the model gave them for this video, cut to where they meet.
+test("a caption read at the end of one request and again in the next is written once", async () => {
+  const first = "reinvented with AI as a pervasive piece of it.\n\nWe think the AWS business in the next 10 to 20 years is";
+  const second = "We think the AWS business in the next 10 to 20 years is going to end up being over a trillion dollars";
+  const elevenImages: Run = async (_command, args, { cwd }) => {
+    const last = args.at(-1)!;
+    const count = last.includes("%04d") ? 11 : 1;
+    for (let i = 1; i <= count; i++) await writeFile(join(cwd, last.replace("%04d", String(i).padStart(4, "0"))), "jpeg");
+    return "";
+  };
+  const { markdown } = await read(answers('{"captions":true,"top":0.78,"bottom":0.95}', first, second), elevenImages);
+
+  assert.ok(markdown.includes(`reinvented with AI as a pervasive piece of it.\n\n${second}\n`), markdown);
+});
+
 test("a video with no burned-in captions gets no transcript of any kind", async () => {
   const model = answers('{"captions":false}');
   const { markdown } = await read(model);

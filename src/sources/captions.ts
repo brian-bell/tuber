@@ -83,6 +83,27 @@ async function download(url: string, file: string, send: typeof fetch): Promise<
 // ffmpeg reads another person's file: only that file, never an address in it.
 const INPUT = ["-nostdin", "-loglevel", "error", "-protocol_whitelist", "file", "-i", "video.mp4"];
 
+// A caption still on screen where one request's strips end is read again by the
+// next: the words that both hold are kept once, in the later, fuller part.
+function joinParts(parts: string[]): string {
+  const plain = (word: string) => word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const joined: string[] = [];
+  for (const part of parts) {
+    const before = joined.pop();
+    if (before !== undefined) {
+      const ending = [...before.matchAll(/\S+/g)];
+      const opening = (part.match(/\S+/g) ?? []).map(plain);
+      let shared = Math.min(ending.length, opening.length, 60);
+      // Fewer than three words can repeat by chance.
+      while (shared >= 3 && !ending.slice(-shared).every((word, i) => plain(word[0]) === opening[i])) shared--;
+      const kept = shared >= 3 ? before.slice(0, ending.at(-shared)!.index).trimEnd() : before;
+      if (kept) joined.push(kept);
+    }
+    joined.push(part);
+  }
+  return joined.join("\n\n");
+}
+
 // null: the video has no burned-in captions.
 export async function readCaptions(url: string, seconds: number, deps: CaptionDeps): Promise<string | null> {
   const dir = await mkdtemp(join(tmpdir(), "tuber-video-"));
@@ -121,7 +142,7 @@ export async function readCaptions(url: string, seconds: number, deps: CaptionDe
       const answer = await look(deps.model, TRANSCRIBE, strips.slice(at, at + IMAGES), 4_000);
       if (answer !== "NONE") parts.push(answer);
     }
-    return parts.length ? parts.join("\n\n") : null;
+    return parts.length ? joinParts(parts) : null;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
