@@ -9,10 +9,12 @@
 # The committed HEAD of this checkout is installed now. --source is where later
 # versions come from; without it nothing updates by itself. --trial puts a paid
 # trial run's spending limit on model requests. Only --end-trial lifts it, and
-# that leaves the bot stopped. --reading-token-file takes the reading-lite token
-# from that file, over any kept one and its expiry day, and asks for neither.
-# With --trial, --check-settings reads that script before anything changes, runs
-# it once the keys are entered and starts nothing unless it succeeds. With --end-trial, each --forget removes that
+# that leaves the bot stopped. Each --trial stores a new TUBER_TRIAL_ID, or the
+# one its caller names, so the caller can tell its trial from a later one.
+# --reading-token-file takes the reading-lite token from that file, over any kept
+# one and its expiry day, and asks for neither. With --trial, --check-settings
+# reads that script before anything changes, runs it once the keys are entered and
+# starts nothing unless it succeeds. With --end-trial, each --forget removes that
 # setting, and changes nothing at all if it now holds another value.
 set -euo pipefail
 
@@ -125,7 +127,7 @@ if [ "$TRIAL" = off ]; then
   end_commands
   # Removed while the limit is still set, so a run cut short leaves it on.
   for entry in ${FORGET[@]+"${FORGET[@]}"}; do sed -i "/^${entry%:*}=/d" "$ENV_FILE"; done
-  sed -i '/^TUBER_TRIAL=/d' "$ENV_FILE"
+  sed -i -e '/^TUBER_TRIAL=/d' -e '/^TUBER_TRIAL_ID=/d' "$ENV_FILE"
   release_activation
   sudo -u tuber /usr/local/bin/tuber-run status || true
   echo "The trial limit is off and the bot is stopped. Run setup again without options to start it."
@@ -219,6 +221,9 @@ if [ "$TRIAL" = on ]; then
   systemctl stop tuber.service
   sudo -u tuber-build rm -f "$OPT/live/current"
   end_commands
+  # Before the switch: a run cut short between the two must not leave an earlier
+  # trial's name on this one.
+  store TUBER_TRIAL_ID "${TUBER_TRIAL_ID:-$(cat /proc/sys/kernel/random/uuid)}"
   store TUBER_TRIAL on
   release_activation
 fi
