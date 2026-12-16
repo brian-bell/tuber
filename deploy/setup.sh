@@ -37,6 +37,8 @@ CREW="${SUDO_USER:-}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Read as the checkout's owner: root must not run git on a repository it does not own.
 HEAD_SHA="$(sudo -u "$CREW" git -C "$HERE" rev-parse HEAD)" || die "$HERE is not a git checkout"
+# The other accounts cannot enter a home folder, and git stats where it starts.
+cd /
 
 say "Packages"
 export DEBIAN_FRONTEND=noninteractive
@@ -86,7 +88,7 @@ say "Install this checkout (${HEAD_SHA:0:12})"
 seed="$BUILD_HOME/seed.bundle"
 sudo -u "$CREW" git -C "$HERE" bundle create - HEAD 2>/dev/null >"$seed"
 chmod 0644 "$seed"
-(cd "$BUILD_HOME" && sudo -u tuber-build -H "$LIB/release.sh" "$seed" "$HEAD_SHA" </dev/null)
+sudo -u tuber-build -H "$LIB/release.sh" "$seed" "$HEAD_SHA" </dev/null
 rm -f "$seed" "$BUILD_HOME/restart"
 
 say "Secrets"
@@ -199,11 +201,11 @@ systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target 
 say "Start"
 systemctl daemon-reload
 if [ -n "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
-  (cd / && sudo -u tuber /usr/local/bin/tuber-run check) || echo "The model check did not pass; links still import."
+  sudo -u tuber /usr/local/bin/tuber-run check || echo "The model check did not pass; links still import."
   systemctl enable --quiet tuber.service
   systemctl restart tuber.service
 else
   echo "The chat bot starts once the Telegram token and account are set."
 fi
 systemctl enable --quiet --now tuber-update.timer
-(cd / && sudo -u tuber /usr/local/bin/tuber-run status) || true
+sudo -u tuber /usr/local/bin/tuber-run status || true
