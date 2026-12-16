@@ -58,7 +58,11 @@ export interface Thread {
   posts: Post[];
 }
 
-export async function fetchThread(id: string, send: typeof fetch = fetch): Promise<Thread> {
+// Each round may add a page of the thread; a thread longer than this is far past
+// what the inbox holds.
+const MAX_ROUNDS = 10;
+
+async function conversation(id: string, send: typeof fetch): Promise<Thread> {
   const res = await send(`https://api.fxtwitter.com/2/thread/${id}`, {
     headers: { "user-agent": USER_AGENT },
     signal: AbortSignal.timeout(60_000),
@@ -72,6 +76,24 @@ export async function fetchThread(id: string, send: typeof fetch = fetch): Promi
   }
   const posts = (body?.thread ?? []).filter((post) => post.type !== "tombstone" && post.author);
   return { status, posts: posts.some((post) => post.id === status.id) ? posts : [status] };
+}
+
+// Asked from a long thread's first post, FixTweet stops part way down it; asked
+// again from the last post it gave, it carries on.
+export async function fetchThread(id: string, send: typeof fetch = fetch): Promise<Thread> {
+  const { status, posts } = await conversation(id, send);
+  let asked = id;
+  for (let round = 1; round < MAX_ROUNDS; round++) {
+    const last = posts.at(-1)!;
+    if (posts.length < 2 || !last.id || last.id === asked) break;
+    asked = last.id;
+    const next = (await conversation(asked, send)).posts;
+    const at = next.findIndex((post) => post.id === asked);
+    const more = at < 0 ? [] : next.slice(at + 1).filter((post) => !posts.some((have) => have.id === post.id));
+    if (!more.length) break;
+    posts.push(...more);
+  }
+  return { status, posts };
 }
 
 // A video a post or its quote carries. GIFs hold no captions worth reading.

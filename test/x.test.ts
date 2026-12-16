@@ -8,17 +8,25 @@ import { fixture, web } from "./sources.js";
 // the full thread through FixTweet, then stage it". The recordings are
 // FixTweet's answers for public posts, cut to the parts that are read.
 
-function thread(recording: string, url: string) {
-  const { fetch, asked } = web({ "api.fxtwitter.com/2/thread/": fixture(recording) });
+function thread(recording: string, url: string, more: Record<string, string> = {}) {
+  const { fetch, asked } = web({ ...more, "api.fxtwitter.com/2/thread/": fixture(recording) });
   const fetchers = new Fetchers({ toolsDir: "/nonexistent", invidiousUrls: [], captionModel: () => "no model is set", fetch });
   return { document: fetchers.document(parseLink(url)!), asked };
 }
 
-test("a thread is every post in order, asked of FixTweet by its status id", async () => {
-  const { document, asked } = thread("x-thread.json", "https://twitter.com/naval/status/1002103360646823936?s=20");
+// Asked from the first post, FixTweet gave only the start of this thread.
+test("a thread is every post in order, asked on from the last one FixTweet gave", async () => {
+  const rest = fixture("x-thread-more.json");
+  const { document, asked } = thread("x-thread.json", "https://twitter.com/naval/status/1002103360646823936?s=20", {
+    "thread/1002103559276478464": rest,
+    "thread/1002103670400417792": rest,
+  });
   const { title, markdown, gist } = await document;
 
-  assert.deepEqual(asked, ["https://api.fxtwitter.com/2/thread/1002103360646823936"]);
+  assert.deepEqual(
+    asked,
+    ["1002103360646823936", "1002103559276478464", "1002103670400417792"].map((id) => `https://api.fxtwitter.com/2/thread/${id}`),
+  );
   assert.equal(title, "@naval: How to Get Rich (without getting lucky):");
   assert.equal(gist, "How to Get Rich (without getting lucky):");
   assert.equal(
@@ -35,6 +43,14 @@ Seek wealth, not money or status. Wealth is having assets that earn while you sl
 ---
 
 Understand that ethical wealth creation is possible. If you secretly despise wealth, it will elude you.
+
+---
+
+Ignore people playing status games. They gain status by attacking people playing wealth creation games.
+
+---
+
+You’re not going to get rich renting out your time. You must own equity - a piece of a business - to gain your financial freedom.
 `,
   );
 });
