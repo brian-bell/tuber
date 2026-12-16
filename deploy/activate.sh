@@ -62,10 +62,13 @@ fi
 
 previous="$(readlink "$opt/live/current" 2>/dev/null || true)"
 switched=""
-if [ -n "$candidate" ] && [ -d "$opt/releases/$candidate" ] && [ "$opt/releases/$candidate" != "$previous" ] &&
-  ! uncapped "$opt/releases/$candidate"; then
-  point "$opt/releases/$candidate"
-  switched=yes
+if [ -n "$candidate" ] && [ -d "$opt/releases/$candidate" ] && [ "$opt/releases/$candidate" != "$previous" ]; then
+  if uncapped "$opt/releases/$candidate"; then
+    echo "activate: $candidate has no spending limit, so a trial does not switch to it" >&2
+  else
+    point "$opt/releases/$candidate"
+    switched=yes
+  fi
 fi
 
 # The release before this one stays, to go back to.
