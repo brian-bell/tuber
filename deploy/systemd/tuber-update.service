@@ -1,0 +1,20 @@
+[Unit]
+Description=Install a new version of Tuber
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tuber-build
+ExecStart=/usr/local/lib/tuber/update.sh
+ExecStartPost=+/usr/local/lib/tuber/restart.sh
+TimeoutStartSec=15min
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/tuber/releases /opt/tuber/live /var/lib/tuber-build
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+# The updater has no business with the agent's state.
+InaccessiblePaths=/var/lib/tuber /etc/tuber/tuber.env

@@ -1,0 +1,110 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig, type Config } from "../src/config.js";
+import { Ledger } from "../src/ledger.js";
+import type { InboxItem, Reading, ReadingLite } from "../src/readinglite.js";
+import type { Chat, TelegramUpdate } from "../src/telegram.js";
+
+export const OWNER = 512004417;
+
+// A library that behaves as reading-lite does where the agent depends on it:
+// lookup matches the exact URL, and submitting a saved URL answers with it.
+export class Library implements ReadingLite {
+  readonly readings = new Map<string, Reading>();
+  readonly submitted: string[] = [];
+  readonly deleted: string[] = [];
+  inbox: InboxItem[] = [];
+  // Statuses a newly submitted reading passes through, one per read.
+  processing: Reading["status"][] = ["pending", "ready"];
+  private readonly steps = new Map<string, Reading["status"][]>();
+  private next = 1;
+
+  add(reading: Reading): Reading {
+    this.readings.set(reading.id, reading);
+    return reading;
+  }
+
+  async lookup(url: string): Promise<string | null> {
+    return [...this.readings.values()].find((reading) => reading.url === url)?.id ?? null;
+  }
+
+  async submitUrl(url: string): Promise<{ id: string; existing: boolean }> {
+    this.submitted.push(url);
+    const saved = await this.lookup(url);
+    const id = saved ?? `rd_new${this.next++}`;
+    if (!saved || this.readings.get(id)!.status === "failed") {
+      this.add({ id, url, status: "pending", title: "How to do great work", tldr: "Pick work you are curious about." });
+      this.steps.set(id, [...this.processing]);
+    }
+    return { id, existing: saved !== null };
+  }
+
+  async getReading(id: string): Promise<Reading | null> {
+    const reading = this.readings.get(id);
+    if (!reading) return null;
+    const status = this.steps.get(id)?.shift();
+    if (status) reading.status = status;
+    return { ...reading };
+  }
+
+  async importMarkdown(): Promise<Record<string, unknown>> {
+    throw new Error("not used by this piece");
+  }
+
+  async listInbox(): Promise<InboxItem[]> {
+    return this.inbox;
+  }
+
+  async getInboxItem(id: string): Promise<Record<string, unknown>> {
+    return { id, title: "The Sunday letter", url: "https://newsletter.example.com/p/sunday", markdown: "Dear reader, the body." };
+  }
+
+  async getDiagnostics(): Promise<Record<string, unknown>> {
+    return { manifest: { status: "failed", error: { message: "fetch failed: HTTP 403" } }, attempts: [] };
+  }
+
+  async deleteReading(id: string): Promise<void> {
+    this.deleted.push(id);
+    this.readings.delete(id);
+  }
+
+  async whoami(): Promise<{ email: string }> {
+    return { email: "reader@example.com" };
+  }
+}
+
+export class FakeChat implements Chat {
+  readonly sent: { chatId: number; text: string; messageId: number }[] = [];
+  // Telegram numbers both sides of a chat from one counter.
+  messageId = 100;
+
+  async getUpdates(): Promise<TelegramUpdate[]> {
+    return [];
+  }
+
+  async sendMessage(chatId: number, text: string): Promise<number> {
+    const messageId = ++this.messageId;
+    this.sent.push({ chatId, text, messageId });
+    return messageId;
+  }
+
+  async sendTyping(): Promise<void> {}
+
+  says(text: string, from = OWNER, type = "private"): TelegramUpdate {
+    const messageId = ++this.messageId;
+    return { update_id: messageId, message: { message_id: messageId, chat: { id: from, type }, from: { id: from }, text } };
+  }
+
+  get texts(): string[] {
+    return this.sent.map((message) => message.text);
+  }
+}
+
+export function ledger(): Ledger {
+  return Ledger.open(mkdtempSync(join(tmpdir(), "tuber-test-")));
+}
+
+export function config(env: NodeJS.ProcessEnv = {}): Config {
+  return loadConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000", ...env });
+}

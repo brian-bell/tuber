@@ -1,0 +1,208 @@
+#!/bin/bash
+# Installs Tuber on Linux Mint 22 (or Ubuntu 24.04). Run with sudo from a
+# checkout; safe to run again, and Enter keeps any value already entered.
+#
+#   sudo deploy/setup.sh [--source <git url or folder>] [--branch main]
+#
+# The committed HEAD of this checkout is installed now. --source is where later
+# versions come from; without it nothing updates by itself.
+set -euo pipefail
+
+ETC=/etc/tuber
+LIB=/usr/local/lib/tuber
+OPT=/opt/tuber
+BUILD_HOME=/var/lib/tuber-build
+STATE=/var/lib/tuber
+NODE_MAJOR=22
+
+say() { printf '\n== %s\n' "$*"; }
+die() { printf 'setup: %s\n' "$*" >&2; exit 1; }
+
+SOURCE=""
+BRANCH=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --source) SOURCE="${2:?--source needs a value}"; shift 2 ;;
+    --branch) BRANCH="${2:?--branch needs a value}"; shift 2 ;;
+    *) die "unknown option: $1" ;;
+  esac
+done
+
+[ "$(id -u)" = 0 ] || die "run with sudo"
+CREW="${SUDO_USER:-}"
+[ -n "$CREW" ] && [ "$CREW" != root ] || die "run with sudo from your own account, not as root"
+. /etc/os-release
+[ "${UBUNTU_CODENAME:-}" = noble ] || die "this script is for Linux Mint 22 or Ubuntu 24.04"
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Read as the checkout's owner: root must not run git on a repository it does not own.
+HEAD_SHA="$(sudo -u "$CREW" git -C "$HERE" rev-parse HEAD)" || die "$HERE is not a git checkout"
+
+say "Packages"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq </dev/null
+apt-get install -y -qq git curl ca-certificates xz-utils openssh-client sudo </dev/null >/dev/null
+
+say "Accounts"
+id tuber >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --shell /usr/sbin/nologin tuber
+id tuber-build >/dev/null 2>&1 || useradd --system --user-group --home-dir "$BUILD_HOME" --shell /usr/sbin/nologin tuber-build
+install -d -o tuber -g tuber -m 0700 "$STATE"
+install -d -o tuber-build -g tuber-build -m 0700 "$BUILD_HOME"
+install -d -o root -g root -m 0755 "$ETC" "$LIB" "$OPT"
+install -d -o tuber-build -g tuber-build -m 0755 "$OPT/releases" "$OPT/live"
+
+say "Node $NODE_MAJOR"
+case "$(uname -m)" in
+  x86_64) arch=x64 ;;
+  aarch64) arch=arm64 ;;
+  *) die "unsupported processor: $(uname -m)" ;;
+esac
+if [ "$("$OPT/node/bin/node" -p 'process.versions.node.split(".")[0]' 2>/dev/null || true)" != "$NODE_MAJOR" ]; then
+  tmp="$(mktemp -d)"
+  base="https://nodejs.org/dist/latest-v$NODE_MAJOR.x"
+  curl -fsSL "$base/SHASUMS256.txt" -o "$tmp/sums"
+  file="$(awk -v s="linux-$arch.tar.xz" 'index($2, s) { print $2; exit }' "$tmp/sums")"
+  [ -n "$file" ] || die "no Node download for linux-$arch"
+  curl -fsSL "$base/$file" -o "$tmp/$file"
+  (cd "$tmp" && grep -F " $file" sums | sha256sum -c --quiet) || die "the Node download does not match its checksum"
+  rm -rf "$OPT/node"
+  install -d -m 0755 "$OPT/node"
+  tar -xJf "$tmp/$file" -C "$OPT/node" --strip-components=1 --no-same-owner
+  rm -rf "$tmp"
+fi
+
+say "Scripts and services"
+install -o root -g root -m 0755 "$HERE/deploy/release.sh" "$HERE/deploy/update.sh" "$HERE/deploy/restart.sh" "$LIB/"
+install -o root -g root -m 0755 "$HERE/deploy/tuber-run" /usr/local/bin/tuber-run
+install -o root -g root -m 0644 "$HERE"/deploy/systemd/* /etc/systemd/system/
+
+rule="$(mktemp)"
+printf '%s ALL=(tuber) NOPASSWD: /usr/local/bin/tuber-run\n' "$CREW" >"$rule"
+visudo -cqf "$rule" || die "the sudo rule did not pass visudo"
+install -o root -g root -m 0440 "$rule" /etc/sudoers.d/tuber
+rm -f "$rule"
+
+say "Install this checkout (${HEAD_SHA:0:12})"
+seed="$BUILD_HOME/seed.bundle"
+sudo -u "$CREW" git -C "$HERE" bundle create - HEAD 2>/dev/null >"$seed"
+chmod 0644 "$seed"
+(cd "$BUILD_HOME" && sudo -u tuber-build -H "$LIB/release.sh" "$seed" "$HEAD_SHA" </dev/null)
+rm -f "$seed" "$BUILD_HOME/restart"
+
+say "Secrets"
+ENV_FILE="$ETC/tuber.env"
+[ -e "$ENV_FILE" ] || install -o root -g tuber -m 0640 /dev/null "$ENV_FILE"
+
+current() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+
+store() {
+  local name="$1" value="$2" tmp
+  tmp="$(mktemp "$ETC/.env.XXXXXX")"
+  grep -v "^$name=" "$ENV_FILE" >"$tmp" || true
+  printf '%s=%s\n' "$name" "$value" >>"$tmp"
+  chown root:tuber "$tmp"
+  chmod 0640 "$tmp"
+  mv "$tmp" "$ENV_FILE"
+}
+
+# ask NAME "label" secret|plain
+ask() {
+  local name="$1" label="$2" kind="$3" value="" hint=""
+  [ -n "$(current "$name")" ] && hint=" [Enter keeps the current one]"
+  while true; do
+    if [ "$kind" = secret ]; then
+      read -rsp "$label$hint: " value || true
+      echo
+    else
+      read -rp "$label$hint: " value || true
+    fi
+    [ -z "$value" ] && return 0
+    case "$value" in
+      *[[:space:]\"\'\#\\]*) echo "That has a space or a quote in it; paste only the value." ;;
+      *) store "$name" "$value"; return 0 ;;
+    esac
+  done
+}
+
+echo "Nothing you type here is shown or leaves this computer. Enter skips what you do not have."
+ask TUBER_READINGLITE_TOKEN "reading-lite API token (read, write, import and delete)" secret
+ask TUBER_READINGLITE_TOKEN_EXPIRES "The day that token expires, as YYYY-MM-DD" plain
+ask TUBER_TELEGRAM_TOKEN "Telegram bot token from @BotFather" secret
+ask ANTHROPIC_API_KEY "Anthropic API key" secret
+ask GEMINI_API_KEY "Google Gemini API key (optional)" secret
+ask OPENAI_API_KEY "OpenAI API key (optional)" secret
+ask XAI_API_KEY "xAI API key (optional)" secret
+
+# The bot's token goes to curl on standard input, so no command line shows it.
+telegram_owner() {
+  local token base
+  token="$(current TUBER_TELEGRAM_TOKEN)"
+  base="$(current TUBER_TELEGRAM_URL)"
+  printf 'url = "%s/bot%s/getUpdates"\n' "${base:-https://api.telegram.org}" "$token" |
+    curl -fsS -K - |
+    "$OPT/node/bin/node" -e '
+      let body = "";
+      process.stdin.on("data", (d) => (body += d)).on("end", () => {
+        const last = JSON.parse(body).result.filter((u) => u.message?.chat.type === "private").at(-1);
+        if (last) console.log(`${last.message.from.id} ${last.message.from.username ?? last.message.from.first_name}`);
+      });'
+}
+
+if [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -z "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
+  say "Your Telegram account"
+  systemctl stop tuber.service 2>/dev/null || true
+  read -rp "Send your bot any message from your phone, then press Enter: " _ || true
+  found="$(telegram_owner || true)"
+  if [ -z "$found" ]; then
+    echo "No message arrived. Run this script again after sending one."
+  else
+    read -rp "Answer only the account ${found#* } (${found%% *})? [y/N] " yes || true
+    [ "${yes:-}" = y ] && store TUBER_TELEGRAM_OWNER_ID "${found%% *}"
+  fi
+fi
+
+say "Updates"
+UPDATE_ENV="$ETC/update.env"
+if [ -n "$SOURCE" ]; then
+  case "$SOURCE$BRANCH" in *[[:space:]\"\'\$\`\\]*) die "--source and --branch take no spaces or quotes" ;; esac
+  printf 'TUBER_SOURCE=%s\nTUBER_BRANCH=%s\n' "$SOURCE" "${BRANCH:-main}" >"$UPDATE_ENV"
+  chmod 0644 "$UPDATE_ENV"
+  case "$SOURCE" in
+    ssh://* | *@*:*)
+      key="$BUILD_HOME/.ssh/id_ed25519"
+      if [ ! -e "$key" ]; then
+        install -d -o tuber-build -g tuber-build -m 0700 "$BUILD_HOME/.ssh"
+        sudo -u tuber-build ssh-keygen -q -t ed25519 -N "" -C "tuber-updates" -f "$key"
+      fi
+      echo "Give this key read access to the source, then press Enter:"
+      cat "$key.pub"
+      read -r _ || true
+      ;;
+    /*)
+      # The folder belongs to another account; git reads it only when told to.
+      for dir in "$SOURCE" "$SOURCE/.git"; do
+        sudo -u tuber-build -H git config --global --replace-all safe.directory "$dir" "^$dir\$"
+      done
+      ;;
+  esac
+fi
+if [ -e "$UPDATE_ENV" ]; then
+  cat "$UPDATE_ENV"
+else
+  echo "No update source yet. Run again with --source to have new versions installed."
+fi
+
+say "Never sleep"
+systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1
+
+say "Start"
+systemctl daemon-reload
+if [ -n "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
+  (cd / && sudo -u tuber /usr/local/bin/tuber-run check) || echo "The model check did not pass; links still import."
+  systemctl enable --quiet tuber.service
+  systemctl restart tuber.service
+else
+  echo "The chat bot starts once the Telegram token and account are set."
+fi
+systemctl enable --quiet --now tuber-update.timer
+(cd / && sudo -u tuber /usr/local/bin/tuber-run status) || true

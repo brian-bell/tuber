@@ -1,0 +1,100 @@
+import { errorText } from "./log.js";
+
+export interface TelegramMessage {
+  message_id: number;
+  chat: { id: number; type: string };
+  from?: { id: number; is_bot?: boolean };
+  text?: string;
+  caption?: string;
+  entities?: { type: string; url?: string }[];
+  caption_entities?: { type: string; url?: string }[];
+}
+
+export interface TelegramUpdate {
+  update_id: number;
+  message?: TelegramMessage;
+}
+
+export interface Chat {
+  getUpdates(offset: number, signal: AbortSignal): Promise<TelegramUpdate[]>;
+  // The sent message's number, which orders it against the owner's messages.
+  sendMessage(chatId: number, markdown: string): Promise<number>;
+  sendTyping(chatId: number): Promise<void>;
+}
+
+const POLL_SECONDS = 50;
+// Telegram refuses longer messages.
+const MESSAGE_LIMIT = 4096;
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// Only links are formatted; everything else, titles included, is shown as typed.
+export function toTelegramHtml(markdown: string): string {
+  return escapeHtml(markdown).replace(/\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>');
+}
+
+export function splitMessage(text: string, limit = MESSAGE_LIMIT): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > limit) {
+    // Break between lines so that no link is cut in half.
+    const cut = rest.lastIndexOf("\n", limit);
+    const at = cut > 0 ? cut : limit;
+    parts.push(rest.slice(0, at));
+    rest = rest.slice(at).replace(/^\n+/, "");
+  }
+  parts.push(rest);
+  return parts;
+}
+
+export class TelegramClient implements Chat {
+  constructor(
+    private readonly baseUrl: string,
+    private readonly token: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  private async call<T>(method: string, body: unknown, signal: AbortSignal): Promise<T> {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}/bot${this.token}/${method}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (err) {
+      throw new Error(`Telegram ${method}: ${errorText(err)}`);
+    }
+    const answer = (await res.json().catch(() => null)) as { ok?: boolean; result?: T; description?: string } | null;
+    if (!res.ok || !answer?.ok) throw new Error(`Telegram ${method}: ${answer?.description ?? `HTTP ${res.status}`}`);
+    return answer.result as T;
+  }
+
+  getUpdates(offset: number, signal: AbortSignal): Promise<TelegramUpdate[]> {
+    return this.call(
+      "getUpdates",
+      { offset, timeout: POLL_SECONDS, allowed_updates: ["message"] },
+      AbortSignal.any([signal, AbortSignal.timeout((POLL_SECONDS + 15) * 1000)]),
+    );
+  }
+
+  async sendMessage(chatId: number, markdown: string): Promise<number> {
+    let messageId = 0;
+    for (const part of splitMessage(markdown)) {
+      const sent = await this.call<{ message_id: number }>(
+        "sendMessage",
+        { chat_id: chatId, text: toTelegramHtml(part), parse_mode: "HTML", link_preview_options: { is_disabled: true } },
+        AbortSignal.timeout(30_000),
+      );
+      messageId = sent.message_id;
+    }
+    return messageId;
+  }
+
+  async sendTyping(chatId: number): Promise<void> {
+    await this.call("sendChatAction", { chat_id: chatId, action: "typing" }, AbortSignal.timeout(10_000));
+  }
+}

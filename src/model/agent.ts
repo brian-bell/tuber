@@ -1,0 +1,106 @@
+import { generateText, isStepCount, type ModelMessage } from "ai";
+import type { DeleteGate } from "../gate.js";
+import { formatImport, publicReadingUrl, type Importer } from "../importer.js";
+import { errorText } from "../log.js";
+import type { ReadingLite } from "../readinglite.js";
+import type { Model } from "./providers.js";
+import { buildTools, INSTRUCTIONS, type ToolHandlers } from "./tools.js";
+
+export interface AgentDeps {
+  client: ReadingLite;
+  importer: Importer;
+  gate: DeleteGate;
+  baseUrl: string;
+  status: () => Promise<string>;
+}
+
+export interface Exchange {
+  user: string;
+  reply: string;
+}
+
+// The model sees titles, sizes and results, never body text.
+function withoutText(item: Record<string, unknown>): Record<string, unknown> {
+  const { markdown: _markdown, ...rest } = item;
+  return rest;
+}
+
+function diagnosis(full: Record<string, unknown>): Record<string, unknown> {
+  const manifest = (full.manifest ?? {}) as Record<string, unknown>;
+  const attempts = Array.isArray(full.attempts) ? (full.attempts as Record<string, unknown>[]) : [];
+  return {
+    status: manifest.status,
+    url: manifest.url,
+    error: manifest.error,
+    attempts: attempts.slice(0, 5).map(({ status, stage, error, started_at }) => ({ status, stage, error, started_at })),
+  };
+}
+
+export function liveHandlers(deps: AgentDeps, outputs: string[], failures: string[]): ToolHandlers {
+  // A tool that fails tells the model why, so it can say so.
+  const guard = async (run: () => Promise<unknown>): Promise<unknown> => {
+    try {
+      return await run();
+    } catch (err) {
+      failures.push(errorText(err));
+      return { error: errorText(err) };
+    }
+  };
+  return {
+    import_url: ({ url }) =>
+      guard(async () => {
+        const result = await deps.importer.import(url);
+        outputs.push(formatImport(result));
+        const { id, status, title, existing } = result;
+        return { id, status, title, existing, link: result.publicUrl };
+      }),
+    get_reading: ({ reading_id }) =>
+      guard(async () => {
+        const reading = await deps.client.getReading(reading_id);
+        return reading ? { ...reading, link: publicReadingUrl(deps.baseUrl, reading_id) } : { error: "no such reading" };
+      }),
+    list_inbox: () =>
+      guard(async () =>
+        (await deps.client.listInbox()).map((item) => ({ ...item, link: `${deps.baseUrl}/inbox/${item.id}` })),
+      ),
+    get_inbox_item: ({ item_id }) => guard(async () => withoutText(await deps.client.getInboxItem(item_id))),
+    get_diagnostics: ({ reading_id }) => guard(async () => diagnosis(await deps.client.getDiagnostics(reading_id))),
+    ask_to_delete_reading: ({ reading_id }) =>
+      guard(async () => {
+        const question = await deps.gate.ask(reading_id);
+        outputs.push(question);
+        return { asked: true, note: "The person has been asked. Nothing is deleted yet." };
+      }),
+    status: () => guard(async () => ({ status: await deps.status() })),
+  };
+}
+
+export async function runTurn(model: Model, deps: AgentDeps, history: Exchange[], text: string): Promise<string> {
+  // What tools produced is sent as code wrote it, not as the model retells it.
+  const outputs: string[] = [];
+  const failures: string[] = [];
+  const messages: ModelMessage[] = history.flatMap((turn) => [
+    { role: "user" as const, content: turn.user },
+    { role: "assistant" as const, content: turn.reply },
+  ]);
+  messages.push({ role: "user", content: text });
+  try {
+    const result = await generateText({
+      model: model.model,
+      instructions: INSTRUCTIONS,
+      messages,
+      tools: buildTools(liveHandlers(deps, outputs, failures)),
+      stopWhen: isStepCount(8),
+      maxOutputTokens: 16_000,
+      maxRetries: 2,
+      abortSignal: AbortSignal.timeout(8 * 60_000),
+      ...(model.reasoning ? { reasoning: model.reasoning } : {}),
+    });
+    const said = result.text.trim();
+    if (outputs.length === 0) return said || "I have no tool for that.";
+    return failures.length > 0 && said ? [...outputs, said].join("\n\n") : outputs.join("\n\n");
+  } catch (err) {
+    // No other provider is tried: which company sees the titles is the captain's choice.
+    return [...outputs, `Model unavailable: ${errorText(err)}`].join("\n\n");
+  }
+}

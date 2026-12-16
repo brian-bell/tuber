@@ -1,0 +1,228 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { parseCommand, type Command } from "./command.js";
+import type { Config } from "./config.js";
+import { expiryWarning } from "./expiry.js";
+import type { DeleteGate } from "./gate.js";
+import { formatImport, type Importer } from "./importer.js";
+import type { Ledger } from "./ledger.js";
+import { errorText, log } from "./log.js";
+import { runTurn, type AgentDeps, type Exchange } from "./model/agent.js";
+import { hasPassed, runChecks } from "./model/checks.js";
+import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
+import type { ReadingLite } from "./readinglite.js";
+import { activeModel, modelLine, providerLine, statusReport } from "./status.js";
+import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
+
+const HELP = `Send a link to import it.
+delete <reading link>: delete a reading, after you confirm
+status: how I am doing
+model: which model reads your messages; model <provider:name> changes it
+Anything else goes to the model.`;
+
+const HISTORY = 6;
+
+export interface BotDeps {
+  config: Config;
+  chat: Chat;
+  client: ReadingLite;
+  importer: Importer;
+  gate: DeleteGate;
+  ledger: Ledger;
+  ownerId: number;
+  modelFor?: (spec: ModelSpec) => Model;
+  now?: () => number;
+}
+
+export class Bot {
+  private readonly history: Exchange[] = [];
+  // Everything but plain imports runs one at a time, so the delete question a
+  // "yes" answers is always the last one the owner was shown.
+  private queue: Promise<unknown> = Promise.resolve();
+  private readonly running = new Set<Promise<unknown>>();
+
+  constructor(private readonly deps: BotDeps) {}
+
+  private get now(): number {
+    return (this.deps.now ?? Date.now)();
+  }
+
+  private model(spec: ModelSpec): Model {
+    return this.deps.modelFor ? this.deps.modelFor(spec) : createModel(this.deps.config, spec);
+  }
+
+  private agentDeps(): AgentDeps {
+    const { client, importer, gate, config } = this.deps;
+    return { client, importer, gate, baseUrl: config.readingLiteUrl, status: () => this.status() };
+  }
+
+  private status(): Promise<string> {
+    return statusReport(this.deps.config, this.deps.ledger, this.deps.client, this.now);
+  }
+
+  // Resolves once the message is handled; the caller need not wait.
+  handle(update: TelegramUpdate): Promise<void> {
+    const message = update.message;
+    if (!message) return Promise.resolve();
+    // A stranger, or any group, gets no answer at all.
+    if (message.chat.type !== "private" || message.from?.id !== this.deps.ownerId) {
+      log(`ignored a message from ${message.from?.id ?? "nobody"} in a ${message.chat.type} chat`);
+      return Promise.resolve();
+    }
+    const command = parseCommand(textOf(message));
+    let done: Promise<void>;
+    if (command.kind === "import") {
+      // A new link closes an open delete question like any other message.
+      this.deps.gate.drop();
+      done = this.respond(message, command);
+    } else {
+      done = this.queue.then(() => this.respond(message, command));
+      this.queue = done;
+    }
+    this.running.add(done);
+    return done.finally(() => this.running.delete(done));
+  }
+
+  idle(): Promise<unknown> {
+    return Promise.allSettled([...this.running]);
+  }
+
+  private async respond(message: TelegramMessage, command: Command): Promise<void> {
+    const chatId = message.chat.id;
+    try {
+      if (command.kind !== "import") {
+        const answered = await this.deps.gate.answer(textOf(message), message.message_id);
+        if (answered !== null) return void (await this.deps.chat.sendMessage(chatId, answered));
+      }
+      this.deps.chat.sendTyping(chatId).catch(() => {});
+      await this.run(chatId, command);
+    } catch (err) {
+      log(`message failed: ${errorText(err)}`);
+      await this.deps.chat.sendMessage(chatId, `That failed: ${errorText(err)}`).catch((sendErr) => log(errorText(sendErr)));
+    }
+  }
+
+  private async run(chatId: number, command: Command): Promise<void> {
+    const send = (text: string) => this.deps.chat.sendMessage(chatId, text);
+    switch (command.kind) {
+      case "help":
+        await send(HELP);
+        return;
+      case "status":
+        await send(await this.status());
+        return;
+      case "model":
+        await send(await this.chooseModel(command.spec));
+        return;
+      case "delete": {
+        const question = await this.deps.gate.ask(command.id);
+        this.deps.gate.asked(await send(question));
+        return;
+      }
+      case "import":
+        for (const url of command.urls) {
+          try {
+            const reply = formatImport(await this.deps.importer.import(url));
+            this.remember(url, reply);
+            await send(reply);
+          } catch (err) {
+            await send(`Could not import ${url}: ${errorText(err)}`);
+          }
+        }
+        return;
+      case "free": {
+        const reply = await this.think(command.text);
+        const sent = await send(reply);
+        // Harmless when no question is open.
+        this.deps.gate.asked(sent);
+        return;
+      }
+    }
+  }
+
+  private async think(text: string): Promise<string> {
+    const { config, ledger } = this.deps;
+    const spec = parseSpec(activeModel(config, ledger));
+    if (!spec || !hasKey(config, spec.provider) || !hasPassed(ledger, spec)) {
+      return `Model unavailable: ${modelLine(config, ledger)}. Links still import.`;
+    }
+    const reply = await runTurn(this.model(spec), this.agentDeps(), this.history, text);
+    this.remember(text, reply);
+    return reply;
+  }
+
+  private remember(user: string, reply: string): void {
+    this.history.push({ user, reply });
+    while (this.history.length > HISTORY) this.history.shift();
+  }
+
+  private async chooseModel(wanted: string | undefined): Promise<string> {
+    const { config, ledger } = this.deps;
+    if (!wanted) return `Model: ${modelLine(config, ledger)}\nProviders with a key: ${providerLine(config)}`;
+    const spec = parseSpec(wanted);
+    if (!spec) return `I do not know the provider in ${wanted}.`;
+    if (!hasKey(config, spec.provider)) return `There is no key for ${spec.provider}, so ${spec.id} is not offered.`;
+    if (!hasPassed(ledger, spec)) {
+      const { passed, results } = await runChecks(this.model(spec), spec, ledger);
+      if (!passed) {
+        const failed = results.filter((result) => !result.passed);
+        return `${spec.id} failed its check, so the model stays ${activeModel(config, ledger)}.\n${failed
+          .map((result) => `"${result.message}": ${result.detail}`)
+          .join("\n")}`;
+      }
+    }
+    ledger.setSetting("model", spec.id);
+    return `Model: ${spec.id}`;
+  }
+
+  // An update can change the check set, which the active model must pass again
+  // before it reads another message.
+  async checkActiveModel(): Promise<void> {
+    const { config, ledger } = this.deps;
+    const spec = parseSpec(activeModel(config, ledger));
+    if (!spec || !hasKey(config, spec.provider) || hasPassed(ledger, spec)) return;
+    const { passed } = await runChecks(this.model(spec), spec, ledger);
+    log(`check of ${spec.id}: ${passed ? "passed" : "failed"}`);
+  }
+
+  async warnAboutExpiry(): Promise<void> {
+    const warning = expiryWarning(this.deps.config.readingLiteTokenExpires, this.now);
+    const today = new Date(this.now).toISOString().slice(0, 10);
+    if (!warning || this.deps.ledger.setting("expiry_warned") === today) return;
+    // A private chat's id is the person's own id.
+    await this.deps.chat.sendMessage(this.deps.ownerId, warning);
+    this.deps.ledger.setSetting("expiry_warned", today);
+  }
+
+  async listen(signal: AbortSignal): Promise<void> {
+    await this.checkActiveModel();
+    let offset = Number(this.deps.ledger.setting("telegram_offset") ?? 0);
+    let pause = 1_000;
+    while (!signal.aborted) {
+      try {
+        await this.warnAboutExpiry();
+        for (const update of await this.deps.chat.getUpdates(offset, signal)) {
+          offset = update.update_id + 1;
+          // Saved before handling: a crash must not replay a "yes" after restart.
+          this.deps.ledger.setSetting("telegram_offset", String(offset));
+          void this.handle(update);
+        }
+        pause = 1_000;
+      } catch (err) {
+        if (signal.aborted) break;
+        log(`polling failed: ${errorText(err)}`);
+        await delay(pause, undefined, { signal }).catch(() => {});
+        pause = Math.min(pause * 2, 60_000);
+      }
+    }
+    await this.idle();
+  }
+}
+
+// A forwarded post often hides its link behind a word.
+export function textOf(message: TelegramMessage): string {
+  const text = message.text ?? message.caption ?? "";
+  const hidden = (message.entities ?? message.caption_entities ?? [])
+    .flatMap((entity) => (entity.type === "text_link" && entity.url ? [entity.url] : []))
+    .filter((url) => !text.includes(url));
+  return [text, ...hidden].join("\n").trim();
+}

@@ -1,0 +1,61 @@
+import { registerSecret } from "./log.js";
+
+export const DEFAULT_MODEL = "anthropic:claude-opus-5-5";
+export const DEFAULT_READINGLITE_URL = "https://readinglite.ai";
+export const DEFAULT_TELEGRAM_URL = "https://api.telegram.org";
+
+export interface Config {
+  readingLiteUrl: string;
+  readingLiteToken: string | undefined;
+  // YYYY-MM-DD. reading-lite has no call that tells a bearer token its own
+  // expiry, so it is written down when the token is minted.
+  readingLiteTokenExpires: string | undefined;
+  telegramToken: string | undefined;
+  telegramOwnerId: number | undefined;
+  telegramUrl: string;
+  defaultModel: string;
+  keys: Partial<Record<"anthropic" | "openai" | "google" | "xai" | "compatible", string>>;
+  compatibleBaseUrl: string | undefined;
+  stateDir: string;
+}
+
+// A bearer token must not cross the network unencrypted.
+function secureUrl(name: string, raw: string): string {
+  const url = new URL(raw);
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !local) throw new Error(`${name} must be https`);
+  return raw.replace(/\/+$/, "");
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv): Config {
+  const read = (name: string) => env[name]?.trim() || undefined;
+  const expires = read("TUBER_READINGLITE_TOKEN_EXPIRES");
+  if (expires && !/^\d{4}-\d{2}-\d{2}$/.test(expires)) {
+    throw new Error("TUBER_READINGLITE_TOKEN_EXPIRES must be YYYY-MM-DD");
+  }
+  const owner = read("TUBER_TELEGRAM_OWNER_ID");
+  if (owner && !/^\d+$/.test(owner)) throw new Error("TUBER_TELEGRAM_OWNER_ID must be a number");
+
+  const config: Config = {
+    readingLiteUrl: secureUrl("TUBER_READINGLITE_URL", read("TUBER_READINGLITE_URL") ?? DEFAULT_READINGLITE_URL),
+    readingLiteToken: read("TUBER_READINGLITE_TOKEN"),
+    readingLiteTokenExpires: expires,
+    telegramToken: read("TUBER_TELEGRAM_TOKEN"),
+    telegramOwnerId: owner ? Number(owner) : undefined,
+    telegramUrl: secureUrl("TUBER_TELEGRAM_URL", read("TUBER_TELEGRAM_URL") ?? DEFAULT_TELEGRAM_URL),
+    defaultModel: read("TUBER_MODEL") ?? DEFAULT_MODEL,
+    keys: {
+      anthropic: read("ANTHROPIC_API_KEY"),
+      openai: read("OPENAI_API_KEY"),
+      google: read("GOOGLE_GENERATIVE_AI_API_KEY") ?? read("GEMINI_API_KEY"),
+      xai: read("XAI_API_KEY"),
+      compatible: read("TUBER_COMPATIBLE_API_KEY"),
+    },
+    compatibleBaseUrl: read("TUBER_COMPATIBLE_BASE_URL"),
+    stateDir: read("TUBER_STATE_DIR") ?? "/var/lib/tuber",
+  };
+  for (const value of [config.readingLiteToken, config.telegramToken, ...Object.values(config.keys)]) {
+    registerSecret(value);
+  }
+  return config;
+}
