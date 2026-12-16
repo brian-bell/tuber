@@ -19,12 +19,12 @@ export function publicReadingUrl(baseUrl: string, id: string): string {
   return `${baseUrl}/readings/${id}`;
 }
 
-// The id in a reading-lite reading link, or a bare id.
-export function readingIdIn(text: string): string | null {
-  return /(?:^|\/readings\/)(rd_[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/.exec(text.trim())?.[1] ?? null;
-}
-
 const OWN_HOSTS = new Set(["readinglite.ai", "www.readinglite.ai", "readinglite.app", "www.readinglite.app"]);
+
+// The id a reading-lite page address is about.
+function readingIdIn(path: string): string | null {
+  return /\/readings\/(rd_[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/.exec(path)?.[1] ?? null;
+}
 
 export class Importer {
   private readonly inFlight = new Map<string, Promise<ImportResult>>();

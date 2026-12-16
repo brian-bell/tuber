@@ -1,4 +1,3 @@
-import { readingIdIn } from "./importer.js";
 import { extractUrls } from "./links.js";
 
 export type Command =
@@ -9,6 +8,11 @@ export type Command =
   | { kind: "help" }
   | { kind: "free"; text: string };
 
+// One reading, by its id or its whole link. A host holds no "/" or ",", so no
+// second link can be run on in front of the one captured.
+const ONE_READING = /<?(?:https?:\/\/[^\s<>\/,]+\/readings\/)?(rd_[A-Za-z0-9_-]+)\/?>?/;
+const COMMAND_TARGET = new RegExp(`^${ONE_READING.source}[.!]*$`, "i");
+
 // The whole message has to be the request, so that "don't", "did you" or "if"
 // around the same words asks for nothing.
 const DELETE_REQUEST = new RegExp(
@@ -16,7 +20,7 @@ const DELETE_REQUEST = new RegExp(
     /^(?:(?:please|hey|ok|okay|can you|could you|would you|i want you to|i want to|i'd like to)[\s,]+)*/,
     /(?:delete|remove|erase|trash|discard|purge|get rid of)\s+/,
     /(?:(?:the|this|that|my)\s+)?(?:(?:reading|article|essay|post|video|page|link|item)\s+)?/,
-    /<?(?:https?:\/\/[^\s<>]+\/readings\/)?(rd_[A-Za-z0-9_-]+)\/?>?/,
+    ONE_READING,
     /(?:[\s,]+(?:please|for me|now|from (?:my |the )?(?:library|reading list)))*\s*[.!?]*$/,
   ]
     .map((part) => part.source)
@@ -40,7 +44,7 @@ export function parseCommand(text: string): Command {
   if (model) return { kind: "model", spec: model[1] };
 
   const deletion = /^\/?delete\s+(\S+)$/i.exec(trimmed);
-  const id = deletion ? readingIdIn(deletion[1]!) : null;
+  const id = deletion ? COMMAND_TARGET.exec(deletion[1]!)?.[1] : undefined;
   if (id) return { kind: "delete", id };
 
   // "Inter" is a common mistyping of "Import" on a phone.

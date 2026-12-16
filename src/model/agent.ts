@@ -7,8 +7,8 @@ import type { ReadingLite } from "../readinglite.js";
 import type { Model } from "./providers.js";
 import { buildTools, INSTRUCTIONS, type ToolHandlers } from "./tools.js";
 
-// A turn costs at most this many requests of this many tokens, none retried: with
-// the check set's limits that keeps a run of the live check under a dollar.
+// A turn is at most this many requests, none retried, each with at most this much
+// output, so what one message can cost has a ceiling.
 const MAX_STEPS = 4;
 export const MAX_OUTPUT_TOKENS = 1_000;
 

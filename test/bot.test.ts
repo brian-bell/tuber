@@ -332,6 +332,27 @@ test("words around a delete request that are not one arm nothing", async () => {
   }
 });
 
+// Intent: the spec, "delete is gated in code on your confirmation by name": a
+// message naming two readings names neither.
+test("a delete command naming two readings arms nothing", async () => {
+  const link = "https://readinglite.ai/readings/";
+  for (const message of [
+    "delete rd_essay,rd_other",
+    `delete ${link}rd_essay,rd_other`,
+    `delete ${link}rd_other,${link}rd_essay`,
+    `please delete ${link}rd_other,${link}rd_essay`,
+  ]) {
+    const model = callsThenSays("ask_to_delete_reading", { reading_id: "rd_essay" }, "Asked.");
+    const { bot, chat, library } = setup({ model, checked: true });
+
+    await bot.handle(chat.says(message));
+    await bot.handle(chat.says("yes"));
+
+    assert.equal(chat.texts[0], "To delete a reading, send: delete <its link>. One at a time.", message);
+    assert.deepEqual(library.deleted, [], message);
+  }
+});
+
 test("a plain request in the owner's own words arms the question", async () => {
   const model = callsThenSays("ask_to_delete_reading", { reading_id: "rd_essay" }, "Asked.");
   const { bot, chat, library } = setup({ model });

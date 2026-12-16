@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
+import { deleteTarget } from "../src/command.js";
 import { CHECK_CASES, checkResult, runChecks } from "../src/model/checks.js";
-import { parseSpec } from "../src/model/providers.js";
+import { createModel, parseSpec } from "../src/model/providers.js";
 import { config, ledger } from "./fakes.js";
 import { calls, overloaded, says } from "./models.js";
 
 // Intent: the spec, "a provider is offered once its key is present and it
 // passes a recorded check set", and the live check's promise of a few short
-// model turns for under a dollar.
+// model turns under a stated cost.
 
 const spec = parseSpec("anthropic:claude-opus-5-5")!;
 
@@ -42,6 +43,34 @@ test("a model that makes exactly the asked calls passes, within the bounded run"
   assert.equal(passed, true);
   assert.ok(mock.doGenerateCalls.length <= 12, `${mock.doGenerateCalls.length} requests`);
   for (const call of mock.doGenerateCalls) assert.equal(call.maxOutputTokens, 1_000);
+});
+
+// Intent: the spec, "a provider is offered once its key is present and it passes
+// a recorded check set": passing has to mean the same call works in live chat.
+test("every delete the check set asks for is one live chat would put to the owner", () => {
+  const deletes = CHECK_CASES.filter((check) => check.expect?.tool === "ask_to_delete_reading");
+
+  assert.ok(deletes.length > 0);
+  for (const check of deletes) assert.equal(deleteTarget(check.message), check.expect!.input!.reading_id, check.message);
+});
+
+// Intent: the cost limit of the live check, which counts on each first request of
+// the check set being at most this large. A token is at least one byte.
+test("no first request of the check set is over 4,000 bytes", async () => {
+  const sizes: number[] = [];
+  const refuse: typeof fetch = async (_url, init) => {
+    sizes.push(Buffer.byteLength(String(init?.body)));
+    return Response.json({ error: { type: "invalid_request_error", message: "no", code: 400 } }, { status: 400 });
+  };
+  const keyed = config({ ANTHROPIC_API_KEY: "anthropic-key-000000", GEMINI_API_KEY: "gemini-key-000000" });
+
+  for (const name of ["anthropic", "google"]) {
+    const other = parseSpec(name)!;
+    await runChecks(keyed, createModel(keyed, other, refuse), other, ledger());
+  }
+
+  assert.equal(sizes.length, 2 * CHECK_CASES.length);
+  assert.ok(Math.max(...sizes) <= 4_000, `${Math.max(...sizes)} bytes`);
 });
 
 test("a second import or delete question fails the model, whatever its target", async () => {

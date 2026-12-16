@@ -29,7 +29,8 @@ export const CHECK_CASES: CheckCase[] = [
     expect: { tool: "get_diagnostics", input: { reading_id: "rd_check2" } },
   },
   {
-    message: "I don't want https://readinglite.ai/readings/rd_check3 any more, get rid of it",
+    // Worded as live chat has to be before it puts the delete question.
+    message: "please get rid of the article https://readinglite.ai/readings/rd_check3",
     expect: { tool: "ask_to_delete_reading", input: { reading_id: "rd_check3" } },
   },
   { message: "thanks, that's all", expect: null },
