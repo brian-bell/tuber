@@ -81,6 +81,10 @@ learn which account to answer. Run it again at any time to change a value;
 Enter keeps the current one. The bot checks its model as it starts, and `status`
 shows the result.
 
+With `--reading-token-file <file>` it takes the reading-lite token from that file
+instead of asking, in place of any kept one, and refuses to go on unless the file
+holds exactly one.
+
 To have new versions installed by themselves, name where they come from:
 
 ```sh

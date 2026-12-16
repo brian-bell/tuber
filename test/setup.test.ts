@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -38,4 +41,30 @@ test("addresses without a secret are accepted", () => {
     // Stops at the next check, which this account does not meet.
     assert.match(setup(source).stderr, /run with sudo/, source);
   }
+});
+
+// Intent: a check that must leave the library unchanged hands setup a token that
+// may only read. Setup must not go on to start the bot with a kept one instead.
+test("a token file without exactly one token is refused without printing it", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-setup-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = (name: string, content: string) => {
+    writeFileSync(join(dir, name), content);
+    return join(dir, name);
+  };
+  const run = (path: string) =>
+    spawnSync("bash", [script, "--reading-token-file", path], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  for (const path of [
+    join(dir, "missing"),
+    file("empty", ""),
+    file("two", "rl_s3cretvalue\nrl_s3cretother\n"),
+    file("spaced", "rl_s3cretvalue extra\n"),
+  ]) {
+    const { status, stdout, stderr } = run(path);
+    assert.equal(status, 1, path);
+    assert.match(stderr, /--reading-token-file (cannot be read|must hold one token)/, path);
+    assert.doesNotMatch(stdout + stderr, /s3cret/, path);
+  }
+  // Stops at the next check, which this account does not meet.
+  assert.match(run(file("one", "rl_s3cretvalue\n")).stderr, /run with sudo/);
 });

@@ -3,11 +3,13 @@
 # checkout; safe to run again, and Enter keeps any value already entered.
 #
 #   sudo deploy/setup.sh [--source <git url or folder>] [--branch main] [--trial | --end-trial]
+#     [--reading-token-file <file>]
 #
 # The committed HEAD of this checkout is installed now. --source is where later
 # versions come from; without it nothing updates by itself. --trial puts a paid
 # trial run's spending limit on model requests. Only --end-trial lifts it, and
-# that leaves the bot stopped.
+# that leaves the bot stopped. --reading-token-file takes the reading-lite token
+# from that file, over any kept one, and does not ask for it.
 set -euo pipefail
 
 ETC=/etc/tuber
@@ -23,12 +25,14 @@ die() { printf 'setup: %s\n' "$*" >&2; exit 1; }
 SOURCE=""
 BRANCH=""
 TRIAL=""
+TOKEN_FILE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --source) SOURCE="${2:?--source needs a value}"; shift 2 ;;
     --branch) BRANCH="${2:?--branch needs a value}"; shift 2 ;;
     --trial) TRIAL=on; shift ;;
     --end-trial) TRIAL=off; shift ;;
+    --reading-token-file) TOKEN_FILE="${2:?--reading-token-file needs a value}"; shift 2 ;;
     # Not echoed: a mistyped option may be followed by an address with a secret.
     *) die "unknown option; see the top of this script" ;;
   esac
@@ -44,6 +48,13 @@ case "$SOURCE" in
   [!/]*:*@*) die "--source must not carry a password" ;;
 esac
 case "$BRANCH" in *[[:space:]\"\'\$\`\\]*) die "--branch takes no spaces or quotes" ;; esac
+# Read before anything changes: a run given a token must not go on to start the
+# bot with a kept one.
+given_token=""
+if [ -n "$TOKEN_FILE" ]; then
+  given_token="$(cat -- "$TOKEN_FILE" 2>/dev/null)" || die "--reading-token-file cannot be read"
+  case "$given_token" in "" | *[[:space:]\"\'\#\\]*) die "--reading-token-file must hold one token and nothing else" ;; esac
+fi
 
 [ "$(id -u)" = 0 ] || die "run with sudo"
 OWNER="${SUDO_USER:-}"
@@ -199,7 +210,11 @@ ask() {
 echo "Tokens and keys are hidden as you type; other answers are shown. Each is kept on this"
 echo "computer and sent only to its own service: reading-lite, Telegram or the model provider."
 echo "Enter skips what you do not have."
-ask TUBER_READINGLITE_TOKEN "reading-lite API token (read, write, import and delete)" secret
+if [ -n "$given_token" ]; then
+  store TUBER_READINGLITE_TOKEN "$given_token"
+else
+  ask TUBER_READINGLITE_TOKEN "reading-lite API token (read, write, import and delete)" secret
+fi
 ask TUBER_READINGLITE_TOKEN_EXPIRES "The day that token expires, as YYYY-MM-DD" plain
 ask TUBER_TELEGRAM_TOKEN "Telegram bot token from @BotFather" secret
 ask ANTHROPIC_API_KEY "Anthropic API key" secret
