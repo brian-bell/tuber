@@ -16,7 +16,8 @@ export interface TelegramUpdate {
 }
 
 export interface Chat {
-  getUpdates(offset: number, signal: AbortSignal): Promise<TelegramUpdate[]>;
+  // Waits up to that many seconds for a message when there is none.
+  getUpdates(offset: number, signal: AbortSignal, waitSeconds?: number): Promise<TelegramUpdate[]>;
   // The sent message's number, which orders it against the owner's messages.
   sendMessage(chatId: number, markdown: string): Promise<number>;
   sendTyping(chatId: number): Promise<void>;
@@ -73,11 +74,11 @@ export class TelegramClient implements Chat {
     return answer.result as T;
   }
 
-  getUpdates(offset: number, signal: AbortSignal): Promise<TelegramUpdate[]> {
+  getUpdates(offset: number, signal: AbortSignal, waitSeconds = POLL_SECONDS): Promise<TelegramUpdate[]> {
     return this.call(
       "getUpdates",
-      { offset, timeout: POLL_SECONDS, allowed_updates: ["message"] },
-      AbortSignal.any([signal, AbortSignal.timeout((POLL_SECONDS + 15) * 1000)]),
+      { offset, timeout: waitSeconds, allowed_updates: ["message"] },
+      AbortSignal.any([signal, AbortSignal.timeout((waitSeconds + 15) * 1000)]),
     );
   }
 

@@ -64,6 +64,8 @@ install -d -o tuber -g tuber -m 0700 "$STATE"
 install -d -o tuber-build -g tuber-build -m 0700 "$BUILD_HOME"
 install -d -o root -g root -m 0755 "$ETC" "$LIB" "$OPT"
 install -d -o tuber-build -g tuber-build -m 0755 "$OPT/releases" "$OPT/live"
+# Never replaced: a build or switch may be holding it.
+[ -e "$OPT/activate.lock" ] || install -o root -g root -m 0644 /dev/null "$OPT/activate.lock"
 
 say "Node $NODE_MAJOR"
 case "$(uname -m)" in
@@ -86,7 +88,7 @@ if [ "$("$OPT/node/bin/node" -p 'process.versions.node.split(".")[0]' 2>/dev/nul
 fi
 
 say "Scripts and services"
-install -o root -g root -m 0755 "$HERE/deploy/release.sh" "$HERE/deploy/update.sh" "$HERE/deploy/restart.sh" "$LIB/"
+install -o root -g root -m 0755 "$HERE/deploy/release.sh" "$HERE/deploy/update.sh" "$HERE/deploy/activate.sh" "$LIB/"
 install -o root -g root -m 0755 "$HERE/deploy/tuber-run" /usr/local/bin/tuber-run
 install -o root -g root -m 0644 "$HERE"/deploy/systemd/* /etc/systemd/system/
 
@@ -96,7 +98,9 @@ visudo -cqf "$rule" || die "the sudo rule did not pass visudo"
 install -o root -g root -m 0440 "$rule" /etc/sudoers.d/tuber
 rm -f "$rule"
 
-say "Install this checkout (${HEAD_SHA:0:12})"
+say "Build this checkout (${HEAD_SHA:0:12})"
+# Running this script again is asking for a version that did not come up once more.
+sudo -u tuber-build rm -f "$BUILD_HOME/failed"
 # In a folder only root writes: in the builder's own, a link could aim root's
 # write at any file.
 seeds="$(mktemp -d)"
@@ -105,7 +109,6 @@ sudo -u "$OWNER" git -C "$HERE" bundle create - HEAD 2>/dev/null >"$seeds/head.b
 chmod 0644 "$seeds/head.bundle"
 sudo -u tuber-build -H "$LIB/release.sh" "$seeds/head.bundle" "$HEAD_SHA" </dev/null
 rm -rf "$seeds"
-rm -f "$BUILD_HOME/restart"
 
 say "Secrets"
 ENV_FILE="$ETC/tuber.env"
@@ -155,7 +158,7 @@ ask XAI_API_KEY "xAI API key (optional)" secret
 # address the agent would send it to. As tuber, never as root.
 telegram_owner() {
   sudo -u tuber "$OPT/node/bin/node" --env-file="$ENV_FILE" --input-type=module -e '
-    const { loadConfig } = await import("/opt/tuber/live/current/dist/src/config.js");
+    const { loadConfig } = await import(process.argv[1]);
     let body;
     try {
       const { telegramUrl, telegramToken } = loadConfig(process.env);
@@ -164,7 +167,7 @@ telegram_owner() {
       process.exit(1);
     }
     const last = body.result?.filter((u) => u.message?.chat.type === "private").at(-1);
-    if (last) console.log(`${last.message.from.id} ${last.message.from.username ?? last.message.from.first_name}`);'
+    if (last) console.log(`${last.message.from.id} ${last.message.from.username ?? last.message.from.first_name}`);' "$OPT/releases/$HEAD_SHA/dist/src/config.js"
 }
 
 if [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -z "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
@@ -215,12 +218,15 @@ systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target 
 
 say "Start"
 systemctl daemon-reload
+failed=""
 if [ -n "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
   # The service checks its model itself as it starts, once; status shows the result.
   systemctl enable --quiet tuber.service
-  systemctl restart tuber.service
+  "$LIB/activate.sh" --start || failed=yes
 else
+  "$LIB/activate.sh"
   echo "The chat bot starts once the Telegram token and account are set."
 fi
 systemctl enable --quiet --now tuber-update.timer
 sudo -u tuber /usr/local/bin/tuber-run status || true
+[ -z "$failed" ] || die "the bot did not start; see journalctl -u tuber"

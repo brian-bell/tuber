@@ -7,8 +7,9 @@ Wants=network-online.target
 Type=oneshot
 User=tuber-build
 ExecStart=/usr/local/lib/tuber/update.sh
-ExecStartPost=+/usr/local/lib/tuber/restart.sh
-TimeoutStartSec=15min
+ExecStartPost=+/usr/local/lib/tuber/activate.sh
+# A build, then two restarts that each let an import finish.
+TimeoutStartSec=30min
 
 NoNewPrivileges=yes
 ProtectSystem=strict

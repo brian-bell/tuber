@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Bot } from "./bot.js";
 import { loadConfig, type Config } from "./config.js";
 import { DeleteGate } from "./gate.js";
@@ -58,7 +60,10 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     if (!config.telegramToken || !config.telegramOwnerId) {
       throw new Error("TUBER_TELEGRAM_TOKEN and TUBER_TELEGRAM_OWNER_ID must both be set");
     }
+    // The service's own folder, gone whenever it stops; an update waits for this file.
+    const runtime = env.RUNTIME_DIRECTORY;
     const bot = new Bot({
+      ...(runtime ? { ready: () => writeFileSync(join(runtime, "ready"), "") } : {}),
       config,
       chat: new TelegramClient(config.telegramUrl, config.telegramToken),
       client,

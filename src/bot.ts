@@ -30,11 +30,15 @@ export interface BotDeps {
   ledger: Ledger;
   ownerId: number;
   modelFor?: (spec: ModelSpec) => Model;
+  // Called once, when the bot first reads from the chat.
+  ready?: () => void;
   now?: () => number;
 }
 
 export class Bot {
   private readonly history: Exchange[] = [];
+  // Moves when the provider does, so a reply still on its way stays behind.
+  private conversation = 0;
   // Everything but plain imports runs one at a time, so the delete question a
   // "yes" answers is always the last one the owner was shown.
   private queue: Promise<unknown> = Promise.resolve();
@@ -121,17 +125,19 @@ export class Bot {
         this.deps.gate.asked(await send(question));
         return;
       }
-      case "import":
+      case "import": {
+        const conversation = this.conversation;
         for (const url of command.urls) {
           try {
             const reply = formatImport(await this.deps.importer.import(url));
-            this.remember(url, reply);
+            if (conversation === this.conversation) this.remember(url, reply);
             await send(reply);
           } catch (err) {
             await send(`Could not import ${url}: ${errorText(err)}`);
           }
         }
         return;
+      }
       case "free": {
         const reply = await this.think(command.text);
         const sent = await send(reply);
@@ -177,8 +183,14 @@ export class Bot {
           .join("\n")}`;
       }
     }
+    // What one company was told is not sent on to another.
+    const switched = parseSpec(activeModel(config, ledger))?.provider !== spec.provider;
+    if (switched) {
+      this.history.length = 0;
+      this.conversation += 1;
+    }
     ledger.setSetting("model", spec.id);
-    return `Model: ${spec.id}`;
+    return `Model: ${spec.id}${switched ? ". This starts a new conversation." : ""}`;
   }
 
   private qualify(spec: ModelSpec): ReturnType<typeof runChecks> {
@@ -220,11 +232,19 @@ export class Bot {
     const cursor = `telegram_offset:${this.deps.config.telegramToken?.split(":")[0] ?? ""}`;
     let offset = Number(this.deps.ledger.setting(cursor) ?? 0);
     let pause = 1_000;
+    let ready = false;
     while (!signal.aborted) {
       try {
         // A warning that cannot be sent must not stop the reading of messages.
         await this.warnAboutExpiry().catch((err) => log(`expiry warning failed: ${errorText(err)}`));
-        for (const update of await this.deps.chat.getUpdates(offset, signal)) {
+        // The first read does not wait for a message: the update that started this
+        // version is waiting to hear that it can read.
+        const updates = await this.deps.chat.getUpdates(offset, signal, ready ? undefined : 0);
+        if (!ready) {
+          this.deps.ready?.();
+          ready = true;
+        }
+        for (const update of updates) {
           offset = update.update_id + 1;
           // Saved before handling: a crash must not replay a "yes" after restart.
           this.deps.ledger.setSetting(cursor, String(offset));

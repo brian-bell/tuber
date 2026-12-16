@@ -7,13 +7,15 @@ import { Importer } from "../src/importer.js";
 import { suiteVersion } from "../src/model/checks.js";
 import type { ModelSpec } from "../src/model/providers.js";
 import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
-import { callsThenSays } from "./models.js";
+import { callsThenSays, says } from "./models.js";
 
 // Intent: the agent's spec, "a chat bridge that answers only your
 // account", "a plain link uses no model" and "free text gets a plain 'model
-// unavailable' reply"; the token warning a week before expiry.
+// unavailable' reply"; the token warning a week before expiry. The owner's
+// ruling of 2026-12: a change of provider starts a fresh conversation, and an
+// update waits for the bot to be reading before it keeps a new version.
 
-function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number } = {}) {
+function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number; ready?: () => void } = {}) {
   const library = new Library();
   const chat = new FakeChat();
   const store = ledger();
@@ -35,6 +37,7 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
       return { model, reasoning: "low" };
     },
     ...(options.now === undefined ? {} : { now: () => options.now! }),
+    ...(options.ready ? { ready: options.ready } : {}),
   });
   return { bot, chat, library, model, store, asked };
 }
@@ -243,4 +246,68 @@ test("a new bot token does not inherit the old bot's place in the updates", asyn
   await bot.listen(stop.signal);
 
   assert.deepEqual(offsets, [0]);
+});
+
+// What the last question sent to a model carried with it.
+const sent = (model: MockLanguageModelV4) => JSON.stringify(model.doGenerateCalls.at(-1)!.prompt);
+
+function answering() {
+  const model = new MockLanguageModelV4({ doGenerate: async () => says("Noted.") });
+  const made = setup({ model, env: { OPENAI_API_KEY: "sk-openai-test-000000" } });
+  for (const spec of ["anthropic:claude-sonnet-5-5", "openai:gpt-5.6-terra"]) {
+    made.store.recordCheck(spec, suiteVersion(), true, "2026-12-15T00:00:00Z");
+  }
+  return made;
+}
+
+test("a change of provider sends nothing said before it to the new one", async () => {
+  const { bot, chat, library, model } = answering();
+  await bot.handle(chat.says("my sister is called Ottoline"));
+  await bot.handle(chat.says("https://paulgraham.com/greatwork.html"));
+  // An import still on its way when the provider changes.
+  let finish = () => {};
+  const lookup = library.lookup.bind(library);
+  library.lookup = async (url) => {
+    await new Promise<void>((resolve) => (finish = resolve));
+    return lookup(url);
+  };
+  const late = bot.handle(chat.says("https://paulgraham.com/hwh.html"));
+
+  await bot.handle(chat.says("model openai:gpt-5.6-terra"));
+  library.lookup = lookup;
+  finish();
+  await late;
+  await bot.handle(chat.says("what did I tell you?"));
+
+  assert.match(chat.texts.find((text) => text.startsWith("Model:"))!, /new conversation/);
+  assert.match(sent(model), /what did I tell you/);
+  assert.doesNotMatch(sent(model), /Ottoline|greatwork|hwh\.html/);
+});
+
+test("another model of the same provider keeps the conversation", async () => {
+  const { bot, chat, model } = answering();
+  await bot.handle(chat.says("my sister is called Ottoline"));
+
+  await bot.handle(chat.says("model anthropic:claude-sonnet-5-5"));
+  await bot.handle(chat.says("what did I tell you?"));
+
+  assert.match(sent(model), /Ottoline/);
+});
+
+test("the bot says it is up once, and only after it has read from the chat", async () => {
+  const said: string[] = [];
+  const stop = new AbortController();
+  const { bot, chat } = setup({ ready: () => said.push("up") });
+  let reads = 0;
+  chat.getUpdates = async (_offset?: number, _signal?: AbortSignal, waitSeconds?: number) => {
+    reads += 1;
+    said.push(`read ${reads} waiting ${waitSeconds ?? "as usual"}`);
+    if (reads === 1) throw new Error("Unauthorized");
+    if (reads === 3) stop.abort();
+    return [];
+  };
+
+  await bot.listen(stop.signal);
+
+  assert.deepEqual(said, ["read 1 waiting 0", "read 2 waiting 0", "up", "read 3 waiting as usual"]);
 });

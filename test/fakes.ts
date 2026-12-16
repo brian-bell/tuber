@@ -83,7 +83,7 @@ export class FakeChat implements Chat {
   // Telegram numbers both sides of a chat from one counter.
   messageId = 100;
 
-  async getUpdates(_offset?: number): Promise<TelegramUpdate[]> {
+  async getUpdates(_offset?: number, _signal?: AbortSignal, _waitSeconds?: number): Promise<TelegramUpdate[]> {
     return [];
   }
 

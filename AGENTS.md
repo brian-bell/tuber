@@ -10,7 +10,8 @@ the tests; `npm run build` only builds.
   chat message can confirm.
 - Article text never passes through a model, and nothing invents it.
 - Inbox items are never promoted by the agent.
-- No automatic fallback between providers.
+- No automatic fallback between providers, and no conversation carried from one
+  provider to another.
 - Tokens and keys are never printed; register new ones with `registerSecret`.
 
 ## Tests

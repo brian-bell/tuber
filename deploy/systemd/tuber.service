@@ -7,6 +7,7 @@ StartLimitIntervalSec=0
 [Service]
 User=tuber
 WorkingDirectory=/var/lib/tuber
+RuntimeDirectory=tuber
 ExecStart=/opt/tuber/node/bin/node --disable-warning=ExperimentalWarning --env-file=/etc/tuber/tuber.env /opt/tuber/live/current/dist/src/cli.js bot
 Restart=always
 RestartSec=10

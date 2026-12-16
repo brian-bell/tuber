@@ -14,7 +14,9 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
 - `status` shows the version, the model, the connection and when the token ends.
   The bot also warns you a week before it ends.
 - `model` shows which model reads other messages; `model provider:name` changes
-  it. Anything that is not one of the commands above goes to that model.
+  it. Anything that is not one of the commands above goes to that model. Changing
+  the provider starts a new conversation, so what you told one company is not sent
+  to another.
 
 The bot answers only your Telegram account, in your private chat with it.
 
@@ -29,7 +31,8 @@ the bot says so, and links still import.
 
 The model has fixed tools only. It has no shell, cannot send mail and cannot
 promote inbox items. It sees titles, sizes and results, not article text. It can
-ask you to delete a reading, but only your `yes` deletes it.
+ask you to delete a reading only when your message says to delete it and names
+it by link or id, and only your `yes` deletes it.
 
 ## Install
 
@@ -47,7 +50,8 @@ sudo deploy/setup.sh
 
 It asks for the tokens and keys, then for one message to your bot so it can
 learn which account to answer. Run it again at any time to change a value;
-Enter keeps the current one.
+Enter keeps the current one. The bot checks its model as it starts, and `status`
+shows the result.
 
 To have new versions installed by themselves, name where they come from:
 
@@ -55,9 +59,13 @@ To have new versions installed by themselves, name where they come from:
 sudo deploy/setup.sh --source <git url or folder> --branch main
 ```
 
-A timer fetches that branch every five minutes, builds it beside the running
-version and switches only if it builds and starts. For an SSH address the script
-prints a key to give read access. Whoever can push to that branch decides what
+A timer fetches that branch every five minutes and builds it beside the running
+version. A version that builds is switched to and the bot restarted. If it has not
+read from Telegram within a minute, the previous version is restored and that
+commit is not tried again until the branch moves; running the setup script again
+retries it. For an SSH address the script
+prints a key to give read access. An address that carries a password or token is
+refused. Whoever can push to that branch decides what
 code runs with your tokens.
 
 ## What the setup script changes
