@@ -1,7 +1,7 @@
 const DAY = 24 * 60 * 60_000;
 const WARN_DAYS = 7;
 
-// reading-lite ends a token at a time of day the captain may not have noted, so
+// reading-lite ends a token at a time of day the owner may not have noted, so
 // the date itself counts as expired.
 export function daysLeft(expires: string, now: number): number {
   return Math.ceil((Date.parse(`${expires}T00:00:00Z`) - now) / DAY);

@@ -4,7 +4,7 @@ import { registerSecret } from "../src/log.js";
 import { TelegramClient, toTelegramHtml } from "../src/telegram.js";
 
 // Intent: the reply is "a readinglite.ai link and the reading's summary line",
-// and Tuber's rule "never print tokens".
+// and the remit's rule "never print tokens".
 
 test("a title's own markup is shown as typed and only the link is a link", () => {
   assert.equal(

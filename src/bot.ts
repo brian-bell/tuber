@@ -132,7 +132,7 @@ export class Bot {
       case "free": {
         const reply = await this.think(command.text);
         const sent = await send(reply);
-        // Harmless when no question is open.
+        // A tool in this reply may have asked the delete question.
         this.deps.gate.asked(sent);
         return;
       }

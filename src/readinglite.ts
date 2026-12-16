@@ -29,7 +29,7 @@ export class ReadingLiteError extends Error {
 }
 
 // What the rest of the agent may do with reading-lite. Promoting is absent on
-// purpose: the captain promotes inbox items on the website.
+// purpose: the owner promotes inbox items on the website.
 export interface ReadingLite {
   lookup(url: string): Promise<string | null>;
   submitUrl(url: string): Promise<{ id: string; existing: boolean }>;

@@ -31,7 +31,7 @@ export function parseSpec(spec: string): ModelSpec | null {
 }
 
 export function hasKey(config: Config, provider: Provider): boolean {
-  // A compatible server on the captain's own network may want no key.
+  // A compatible server on the owner's own network may want no key.
   if (provider === "compatible") return Boolean(config.compatibleBaseUrl);
   return Boolean(config.keys[provider]);
 }

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { DeleteGate } from "../src/gate.js";
 import { ledger, Library } from "./fakes.js";
 
-// Intent: the approved plan, "Code, not the model, holds the gate: the bot asks
+// Intent: the spec, "Code, not the model, holds the gate: the bot asks
 // you to confirm the reading by name, and only your yes deletes it."
 
 function setup(now: () => number = () => 0) {

@@ -29,14 +29,14 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" = 0 ] || die "run with sudo"
-CREW="${SUDO_USER:-}"
-[ -n "$CREW" ] && [ "$CREW" != root ] || die "run with sudo from your own account, not as root"
+OWNER="${SUDO_USER:-}"
+[ -n "$OWNER" ] && [ "$OWNER" != root ] || die "run with sudo from your own account, not as root"
 . /etc/os-release
 [ "${UBUNTU_CODENAME:-}" = noble ] || die "this script is for Linux Mint 22 or Ubuntu 24.04"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Read as the checkout's owner: root must not run git on a repository it does not own.
-HEAD_SHA="$(sudo -u "$CREW" git -C "$HERE" rev-parse HEAD)" || die "$HERE is not a git checkout"
+HEAD_SHA="$(sudo -u "$OWNER" git -C "$HERE" rev-parse HEAD)" || die "$HERE is not a git checkout"
 # The other accounts cannot enter a home folder, and git stats where it starts.
 cd /
 
@@ -79,14 +79,14 @@ install -o root -g root -m 0755 "$HERE/deploy/tuber-run" /usr/local/bin/tuber-ru
 install -o root -g root -m 0644 "$HERE"/deploy/systemd/* /etc/systemd/system/
 
 rule="$(mktemp)"
-printf '%s ALL=(tuber) NOPASSWD: /usr/local/bin/tuber-run\n' "$CREW" >"$rule"
+printf '%s ALL=(tuber) NOPASSWD: /usr/local/bin/tuber-run\n' "$OWNER" >"$rule"
 visudo -cqf "$rule" || die "the sudo rule did not pass visudo"
 install -o root -g root -m 0440 "$rule" /etc/sudoers.d/tuber
 rm -f "$rule"
 
 say "Install this checkout (${HEAD_SHA:0:12})"
 seed="$BUILD_HOME/seed.bundle"
-sudo -u "$CREW" git -C "$HERE" bundle create - HEAD 2>/dev/null >"$seed"
+sudo -u "$OWNER" git -C "$HERE" bundle create - HEAD 2>/dev/null >"$seed"
 chmod 0644 "$seed"
 sudo -u tuber-build -H "$LIB/release.sh" "$seed" "$HEAD_SHA" </dev/null
 rm -f "$seed" "$BUILD_HOME/restart"

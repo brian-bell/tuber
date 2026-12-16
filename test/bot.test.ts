@@ -8,7 +8,7 @@ import { suiteVersion } from "../src/model/checks.js";
 import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
 import { callsThenSays } from "./models.js";
 
-// Intent: the approved plan's Core spec, "a chat bridge that answers only your
+// Intent: the agent's spec, "a chat bridge that answers only your
 // account", "a plain link uses no model" and "free text gets a plain 'model
 // unavailable' reply"; the token warning a week before expiry.
 

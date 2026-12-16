@@ -11,7 +11,8 @@ export interface CheckCase {
   expect: { tool: ToolName; input?: Record<string, string> } | null;
 }
 
-// Messages of the kinds the captain sends Tuber, and the call each must produce.
+// Messages of the kinds the agent is sent, and the call each must produce. They
+// are written for this check, not taken from a real chat.
 export const CHECK_CASES: CheckCase[] = [
   {
     message: "can you save this one for me https://example.com/essays/on-reading please",

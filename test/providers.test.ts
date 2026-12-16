@@ -4,7 +4,7 @@ import { generateText } from "ai";
 import { createModel, parseSpec } from "../src/model/providers.js";
 import { config } from "./fakes.js";
 
-// Intent: the approved plan, "default anthropic:claude-opus-5-5 at low effort"
+// Intent: the spec, "default anthropic:claude-opus-5-5 at low effort"
 // and "no gateway".
 
 test("the default model asks Anthropic directly for Claude Opus 5.5 at low effort", async () => {

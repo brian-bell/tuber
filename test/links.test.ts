@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { extractUrls, parseLink } from "../src/links.js";
 
-// Intent: the captain's Tuber remit, "always dedup on source URL, X status id,
+// Intent: the Tuber agent's remit, "always dedup on source URL, X status id,
 // YouTube id".
 
 test("every spelling of one video is one source", () => {

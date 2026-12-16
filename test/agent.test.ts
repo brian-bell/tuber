@@ -6,8 +6,8 @@ import { runTurn, type AgentDeps } from "../src/model/agent.js";
 import { ledger, Library } from "./fakes.js";
 import { callsThenSays } from "./models.js";
 
-// Intent: the approved plan, the model gets "fixed tools only" (no shell, no
-// send, no promote), "text never passes through the model", and Tuber's rule
+// Intent: the spec, the model gets "fixed tools only" (no shell, no
+// send, no promote), "text never passes through the model", and the remit's rule
 // "never invent body text".
 
 function deps(library: Library): AgentDeps {

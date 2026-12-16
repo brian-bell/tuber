@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ReadingLiteClient } from "../src/readinglite.js";
 
-// Intent: the approved plan's "reading-lite client over /mcp".
+// Intent: the spec's "reading-lite client over /mcp".
 // Answers as reading-lite's stateless /mcp does: one JSON-RPC reply per POST,
 // a tool's result as JSON text, and a failed call as isError with http_status.
 function server(tool: (name: string, args: Record<string, unknown>) => { body: unknown; isError?: boolean }) {

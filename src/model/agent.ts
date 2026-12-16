@@ -100,7 +100,7 @@ export async function runTurn(model: Model, deps: AgentDeps, history: Exchange[]
     if (outputs.length === 0) return said || "I have no tool for that.";
     return failures.length > 0 && said ? [...outputs, said].join("\n\n") : outputs.join("\n\n");
   } catch (err) {
-    // No other provider is tried: which company sees the titles is the captain's choice.
+    // No other provider is tried: which company sees the titles is the owner's choice.
     return [...outputs, `Model unavailable: ${errorText(err)}`].join("\n\n");
   }
 }

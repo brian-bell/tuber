@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { formatImport, Importer } from "../src/importer.js";
 import { ledger, Library } from "./fakes.js";
 
-// Intent: the approved plan's Core spec, "dedup on URL, X status id or YouTube
+// Intent: the agent's spec, "dedup on URL, X status id or YouTube
 // id ..., submit, poll, reply with a readinglite.ai link and the reading's
 // summary line".
 

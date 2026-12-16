@@ -22,7 +22,7 @@ export function parseCommand(text: string): Command {
   const id = deletion ? readingIdIn(deletion[1]!) : null;
   if (id) return { kind: "delete", id };
 
-  // "Inter" is the typo for "Import" the captain makes.
+  // "Inter" is a common mistyping of "Import" on a phone.
   const urls = extractUrls(trimmed);
   let rest = trimmed.replace(/^(import|inter)\b:?/i, "");
   for (const url of urls) rest = rest.replace(url, "");
