@@ -150,7 +150,9 @@ apt-get update -qq </dev/null
 apt-get install -y -qq git curl ca-certificates xz-utils unzip ffmpeg openssh-client sudo procps </dev/null >/dev/null
 # repair opens blocked pages in the system's own browser, which the system keeps
 # updated. Ubuntu ships Chromium only as a snap, which the service cannot run.
-if apt-cache policy chromium | grep -q 'Candidate: [0-9]'; then
+# Read whole first: grep -q would close the pipe early, which pipefail counts as a
+# failure.
+if grep -q 'Candidate: [0-9]' <<<"$(apt-cache policy chromium)"; then
   apt-get install -y -qq chromium </dev/null >/dev/null
 else
   echo "No chromium package here, so repair cannot use a browser."
