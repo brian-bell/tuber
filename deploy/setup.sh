@@ -203,11 +203,18 @@ rm -rf "$seeds"
 say "Secrets"
 [ -e "$ENV_FILE" ] || install -o root -g tuber -m 0640 /dev/null "$ENV_FILE"
 
+# store NAME VALUE [NAME VALUE]...: the file changes once, so names given together
+# are never there one without the other.
 store() {
-  local name="$1" value="$2" tmp
+  local tmp drop=() lines=""
+  while [ $# -gt 0 ]; do
+    drop+=(-e "^$1=")
+    lines+="$1=$2"$'\n'
+    shift 2
+  done
   tmp="$(mktemp "$ETC/.env.XXXXXX")"
-  grep -v "^$name=" "$ENV_FILE" >"$tmp" || true
-  printf '%s=%s\n' "$name" "$value" >>"$tmp"
+  grep -v "${drop[@]}" "$ENV_FILE" >"$tmp" || true
+  printf '%s' "$lines" >>"$tmp"
   chown root:tuber "$tmp"
   chmod 0640 "$tmp"
   mv "$tmp" "$ENV_FILE"
@@ -221,10 +228,7 @@ if [ "$TRIAL" = on ]; then
   systemctl stop tuber.service
   sudo -u tuber-build rm -f "$OPT/live/current"
   end_commands
-  # Before the switch: a run cut short between the two must not leave an earlier
-  # trial's name on this one.
-  store TUBER_TRIAL_ID "${TUBER_TRIAL_ID:-$(cat /proc/sys/kernel/random/uuid)}"
-  store TUBER_TRIAL on
+  store TUBER_TRIAL_ID "${TUBER_TRIAL_ID:-$(cat /proc/sys/kernel/random/uuid)}" TUBER_TRIAL on
   release_activation
 fi
 
