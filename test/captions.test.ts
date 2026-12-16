@@ -3,9 +3,12 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
+import { loadConfig } from "../src/config.js";
 import { parseLink } from "../src/links.js";
 import { Fetchers } from "../src/sources/index.js";
+import { captionModel } from "../src/sources/model.js";
 import { runner, type Run } from "../src/sources/run.js";
+import { ledger } from "./fakes.js";
 import { says } from "./models.js";
 import { fixture, web } from "./sources.js";
 
@@ -68,6 +71,14 @@ test("captions that could not be read for now fail the import, so a resend reads
   });
 
   await assert.rejects(read(cut), /nothing was staged; send the link again later/);
+});
+
+// Intent: a trial's limit refuses a frame request, so the post must be kept
+// rather than fail each time it is sent.
+test("during a paid trial no model is asked to read frames", () => {
+  const config = loadConfig({ TUBER_TRIAL: "on", ANTHROPIC_API_KEY: "sk-ant-test-000000", TUBER_READINGLITE_TOKEN: "rl_test_000000" });
+
+  assert.equal(captionModel(config, ledger()), "captions are not read while a paid trial's spending limit is on");
 });
 
 // Intent: the remit's "never print tokens": these programs read strangers'

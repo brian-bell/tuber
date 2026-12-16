@@ -7,11 +7,12 @@ import { DeleteGate } from "./gate.js";
 import { formatImport, Importer } from "./importer.js";
 import { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
-import { checkResult, runChecks } from "./model/checks.js";
-import { createModel, hasKey, parseSpec, type Model } from "./model/providers.js";
+import { runChecks } from "./model/checks.js";
+import { createModel, parseSpec } from "./model/providers.js";
 import { ReadingLiteClient } from "./readinglite.js";
 import { Fetchers } from "./sources/index.js";
-import { activeModel, modelLine, statusReport } from "./status.js";
+import { captionModel } from "./sources/model.js";
+import { activeModel, statusReport } from "./status.js";
 import { TelegramClient } from "./telegram.js";
 import { trialFetch } from "./trial.js";
 import { COMMIT } from "./version.js";
@@ -25,16 +26,6 @@ const USAGE = `usage: tuber <command>
 function readingLite(config: Config): ReadingLiteClient {
   if (!config.readingLiteToken) throw new Error("TUBER_READINGLITE_TOKEN is not set");
   return new ReadingLiteClient(config.readingLiteUrl, config.readingLiteToken);
-}
-
-// The same rule chat follows: the chosen model, with its key, once checked.
-function captionModel(config: Config, ledger: Ledger): Model | string {
-  const id = activeModel(config, ledger);
-  const spec = parseSpec(id);
-  if (!spec || !hasKey(config, spec.provider) || !checkResult(config, ledger, spec)) {
-    return `no model is ready to read frames (${modelLine(config, ledger)})`;
-  }
-  return createModel(config, spec, trialFetch(ledger, config.trial, spec.id));
 }
 
 async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {

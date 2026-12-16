@@ -49,7 +49,8 @@ frames, with no tools, and its answer goes into the item under a note saying so.
 It reads at most 4 videos and 15 minutes per post, and needs a model that reads
 images and has passed its check. Without one, the post is staged and the reply
 says the captions were not read. A video that fails to download or be read for
-now stages nothing, so that sending the link again reads it.
+now stages nothing, so that sending the link again reads it. While a paid trial's
+spending limit is on, captions are not read and the reply says so.
 
 An item over reading-lite's 128,000-byte inbox limit is cut short, and says so at
 its top and end and in the reply.
