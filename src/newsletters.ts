@@ -60,9 +60,9 @@ export function classify(headers: MailHeaders, skipped: string[]): Verdict {
   if (post) return "newsletter";
   // Substack's other mail is notices, receipts and sign-in codes.
   if (/(^|\.)substack\.com$/.test(domain)) return "other";
-  if (headers.beehiivType || /(^|\.)beehiiv\.com$/.test(domain)) return "newsletter";
   // Mail that nobody can unsubscribe from is written to the owner, or about an account.
   if (!headers.unsubscribe && !headers.listId) return "other";
+  if (headers.beehiivType || /(^|\.)beehiiv\.com$/.test(domain)) return "newsletter";
   return "unclear";
 }
 

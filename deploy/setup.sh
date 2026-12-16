@@ -23,7 +23,8 @@
 # setting, and changes nothing at all if it now holds another value.
 # --google-client-file takes the Google OAuth client from the JSON file Google's
 # console offers for a desktop app, and asks for neither of its values. The
-# sign-in itself is asked for here when there is a client and no kept sign-in.
+# sign-in itself is asked for here when there is a client; a kept one is replaced
+# only on a yes.
 set -euo pipefail
 
 ETC=/etc/tuber
@@ -321,7 +322,9 @@ if [ -n "$google_client" ]; then
   [ "$(current TUBER_GOOGLE_CLIENT_ID)" = "${client%$'\n'*}" ] || store TUBER_GOOGLE_REFRESH_TOKEN ""
   store TUBER_GOOGLE_CLIENT_ID "${client%$'\n'*}" TUBER_GOOGLE_CLIENT_SECRET "${client#*$'\n'}"
 else
+  google_id="$(current TUBER_GOOGLE_CLIENT_ID)"
   ask TUBER_GOOGLE_CLIENT_ID "Google OAuth client ID, for Gmail (optional)" plain
+  [ "$(current TUBER_GOOGLE_CLIENT_ID)" = "$google_id" ] || store TUBER_GOOGLE_REFRESH_TOKEN ""
   [ -z "$(current TUBER_GOOGLE_CLIENT_ID)" ] || ask TUBER_GOOGLE_CLIENT_SECRET "Google OAuth client secret" secret
 fi
 ask ANTHROPIC_API_KEY "Anthropic API key" secret
@@ -392,13 +395,17 @@ elif [ "$code" != 0 ]; then
   echo "The chat model could not be read; status at the end shows it."
 fi
 
-if [ -n "$(current TUBER_GOOGLE_CLIENT_ID)" ] && [ -n "$(current TUBER_GOOGLE_CLIENT_SECRET)" ] &&
-  [ -z "$(current TUBER_GOOGLE_REFRESH_TOKEN)" ]; then
+if [ -n "$(current TUBER_GOOGLE_CLIENT_ID)" ] && [ -n "$(current TUBER_GOOGLE_CLIENT_SECRET)" ]; then
   say "Your Google sign-in"
-  read -rp "Sign in to Google now? [Y/n] " answer || answer=n
-  case "$answer" in
-    [nN] | [nN][oO]) ;;
-    *)
+  # A kept sign-in may have been revoked or have lapsed, which only a new one mends.
+  if [ -z "$(current TUBER_GOOGLE_REFRESH_TOKEN)" ]; then
+    question="Sign in to Google now? [Y/n]" default=y
+  else
+    question="A sign-in is kept. Sign in to Google again? [y/N]" default=n
+  fi
+  read -rp "$question " answer || answer=n
+  case "${answer:-$default}" in
+    [yY] | [yY][eE][sS])
       # As tuber, which holds the client; only the token comes back, on stdout.
       if token="$(sudo -u tuber "$OPT/node/bin/node" --disable-warning=ExperimentalWarning --env-file="$ENV_FILE" \
         "$OPT/releases/$HEAD_SHA/dist/src/cli.js" google sign-in)" && [ -n "$token" ]; then

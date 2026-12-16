@@ -31,6 +31,9 @@ test("rules settle what they can and leave the rest unclear", () => {
   assert.equal(classify(mailHeaders(newsletter()), []), "newsletter");
   assert.equal(verdict({ from: "Garden Notes <post@garden.example>", html: "" }), "newsletter");
   assert.equal(verdict({ from: "Morning Notes <notes@mail.beehiiv.com>", headers: bulk, html: "" }), "newsletter");
+  // A service's own mail that cannot be unsubscribed from: a confirmation or a sign-in code.
+  assert.equal(verdict({ from: "Morning Notes <notes@mail.beehiiv.com>", subject: "Confirm your subscription", html: "" }), "other");
+  assert.equal(verdict({ from: "Morning Notes <hello@morningnotes.example>", headers: { "X-Beehiiv-Type": "automation" }, html: "" }), "other");
   // Substack's own mail that is no post: a sign-in code.
   assert.equal(verdict({ from: "Substack <no-reply@substack.com>", html: "" }), "other");
   assert.equal(verdict({ from: "A Friend <friend@example.com>", html: "" }), "other");
