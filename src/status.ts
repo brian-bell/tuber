@@ -1,5 +1,6 @@
 import type { Config } from "./config.js";
 import { daysLeft } from "./expiry.js";
+import type { Mailbox } from "./gmail.js";
 import type { Ledger } from "./ledger.js";
 import { errorText } from "./log.js";
 import { checkResult } from "./model/checks.js";
@@ -37,6 +38,7 @@ export async function statusReport(
   ledger: Ledger,
   client: ReadingLite,
   now: number = Date.now(),
+  mailbox?: Mailbox,
 ): Promise<string> {
   let readingLite = "no token set";
   if (config.readingLiteToken) {
@@ -47,6 +49,14 @@ export async function statusReport(
       readingLite = errorText(err);
     }
   }
+  let gmail = "not set up";
+  if (mailbox) {
+    try {
+      gmail = await mailbox.address();
+    } catch (err) {
+      gmail = errorText(err);
+    }
+  }
   const expires = config.readingLiteTokenExpires;
   return [
     `tuber ${VERSION} (${COMMIT})`,
@@ -55,6 +65,7 @@ export async function statusReport(
     `model: ${modelLine(config, ledger)}`,
     `providers with a key: ${providerLine(config)}`,
     `telegram: ${config.telegramToken && config.telegramOwnerId ? "configured" : "not configured"}`,
+    `gmail: ${gmail}`,
     `links remembered: ${ledger.readingCount()}`,
     ...(config.trial ? [trialLine(ledger)] : []),
   ].join("\n");

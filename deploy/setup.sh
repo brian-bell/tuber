@@ -6,6 +6,7 @@
 #
 #   sudo deploy/setup.sh [--source <git url or folder>] [--branch main] [--trial | --end-trial]
 #     [--reading-token-file <file>] [--check-settings <shell script>]
+#     [--google-client-file <file>]
 #     [--forget <name>:<sha256 of its value>]...
 #
 # The committed HEAD of this checkout is installed now. --source is where later
@@ -20,6 +21,9 @@
 # sha256 kept as TUBER_TRIAL_GOOGLE_KEY, so the caller can tell it from a later
 # one. With --end-trial, each --forget removes that
 # setting, and changes nothing at all if it now holds another value.
+# --google-client-file takes the Google OAuth client from the JSON file Google's
+# console offers for a desktop app, and asks for neither of its values. The
+# sign-in itself is asked for here when there is a client and no kept sign-in.
 set -euo pipefail
 
 ETC=/etc/tuber
@@ -36,6 +40,7 @@ SOURCE=""
 BRANCH=""
 TRIAL=""
 TOKEN_FILE=""
+GOOGLE_FILE=""
 CHECK_SETTINGS=""
 FORGET=()
 while [ $# -gt 0 ]; do
@@ -46,6 +51,7 @@ while [ $# -gt 0 ]; do
     --end-trial) TRIAL=off; shift ;;
     --reading-token-file) TOKEN_FILE="${2:?--reading-token-file needs a value}"; shift 2 ;;
     --check-settings) CHECK_SETTINGS="${2:?--check-settings needs a value}"; shift 2 ;;
+    --google-client-file) GOOGLE_FILE="${2:?--google-client-file needs a value}"; shift 2 ;;
     --forget) FORGET+=("${2:?--forget needs a value}"); shift 2 ;;
     # Not echoed: a mistyped option may be followed by an address with a secret.
     *) die "unknown option; see the top of this script" ;;
@@ -77,6 +83,11 @@ given_token=""
 if [ -n "$TOKEN_FILE" ]; then
   given_token="$(cat -- "$TOKEN_FILE" 2>/dev/null)" || die "--reading-token-file cannot be read"
   case "$given_token" in "" | *[[:space:]\"\'\#\\]*) die "--reading-token-file must hold one token and nothing else" ;; esac
+fi
+
+google_client=""
+if [ -n "$GOOGLE_FILE" ]; then
+  google_client="$(cat -- "$GOOGLE_FILE" 2>/dev/null)" && [ -n "$google_client" ] || die "--google-client-file cannot be read"
 fi
 
 # Read now too: a path that turns out unusable must not do so after the keys are
@@ -130,6 +141,9 @@ if [ "$TRIAL" = off ]; then
       die "$name holds another value; nothing was changed"
   done
   systemctl disable --quiet --now tuber.service
+  # A sweep asks the model too.
+  systemctl disable --quiet --now tuber-sweep.timer 2>/dev/null || true
+  systemctl stop tuber-sweep.service 2>/dev/null || true
   # A bot left as failed would read to an activation as one to restart.
   systemctl reset-failed tuber.service 2>/dev/null || true
   end_commands
@@ -296,6 +310,20 @@ else
   ask TUBER_READINGLITE_TOKEN_EXPIRES "The day that token expires, as YYYY-MM-DD" plain
 fi
 ask TUBER_TELEGRAM_TOKEN "Telegram bot token from @BotFather" secret
+if [ -n "$google_client" ]; then
+  # The file goes to node on stdin, so its secret is on no command line.
+  client="$(printf %s "$google_client" | "$OPT/node/bin/node" -e '
+    const file = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    const { client_id, client_secret } = file.installed ?? file;
+    if (![client_id, client_secret].every((v) => typeof v === "string" && /^[^\s"\x27#\\]+$/.test(v))) process.exit(1);
+    console.log(client_id + "\n" + client_secret);' 2>/dev/null)" || die "--google-client-file does not hold a Google OAuth client"
+  # A kept sign-in belongs to the client it was made with.
+  [ "$(current TUBER_GOOGLE_CLIENT_ID)" = "${client%$'\n'*}" ] || store TUBER_GOOGLE_REFRESH_TOKEN ""
+  store TUBER_GOOGLE_CLIENT_ID "${client%$'\n'*}" TUBER_GOOGLE_CLIENT_SECRET "${client#*$'\n'}"
+else
+  ask TUBER_GOOGLE_CLIENT_ID "Google OAuth client ID, for Gmail (optional)" plain
+  [ -z "$(current TUBER_GOOGLE_CLIENT_ID)" ] || ask TUBER_GOOGLE_CLIENT_SECRET "Google OAuth client secret" secret
+fi
 ask ANTHROPIC_API_KEY "Anthropic API key" secret
 ask GEMINI_API_KEY "Google Gemini API key (optional)" secret
 ask OPENAI_API_KEY "OpenAI API key (optional)" secret
@@ -364,6 +392,25 @@ elif [ "$code" != 0 ]; then
   echo "The chat model could not be read; status at the end shows it."
 fi
 
+if [ -n "$(current TUBER_GOOGLE_CLIENT_ID)" ] && [ -n "$(current TUBER_GOOGLE_CLIENT_SECRET)" ] &&
+  [ -z "$(current TUBER_GOOGLE_REFRESH_TOKEN)" ]; then
+  say "Your Google sign-in"
+  read -rp "Sign in to Google now? [Y/n] " answer || answer=n
+  case "$answer" in
+    [nN] | [nN][oO]) ;;
+    *)
+      # As tuber, which holds the client; only the token comes back, on stdout.
+      if token="$(sudo -u tuber "$OPT/node/bin/node" --disable-warning=ExperimentalWarning --env-file="$ENV_FILE" \
+        "$OPT/releases/$HEAD_SHA/dist/src/cli.js" google sign-in)" && [ -n "$token" ]; then
+        store TUBER_GOOGLE_REFRESH_TOKEN "$token"
+        echo "Signed in."
+      else
+        echo "Not signed in. Run this script again to try once more."
+      fi
+      ;;
+  esac
+fi
+
 say "Updates"
 UPDATE_ENV="$ETC/update.env"
 if [ -n "$SOURCE" ]; then
@@ -414,5 +461,13 @@ systemctl enable --quiet --now tuber-browser.socket
 # page, because the service is kept from local addresses.
 sudo -u tuber "$OPT/node/bin/node" "$OPT/releases/$HEAD_SHA/dist/src/repair/browser-check.js" \
   /run/tuber-browser.sock https://example.com/ || true
+# A sweep reports to the chat, so it needs the account the bot answers.
+if [ -n "$(current TUBER_GOOGLE_REFRESH_TOKEN)" ] && [ -n "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
+  systemctl enable --quiet tuber-sweep.timer
+  systemctl restart tuber-sweep.timer
+else
+  systemctl disable --quiet --now tuber-sweep.timer 2>/dev/null || true
+  echo "Newsletter sweeps start once Google is signed in and the chat account is set."
+fi
 sudo -u tuber /usr/local/bin/tuber-run status || true
 [ -z "$failed" ] || die "the bot did not start; see journalctl -u tuber"

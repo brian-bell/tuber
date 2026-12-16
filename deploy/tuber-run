@@ -2,8 +2,8 @@
 # The only thing other accounts may run as tuber: see /etc/sudoers.d/tuber.
 # `bot` is left to the service, so a second one never polls the chat.
 case "${1:-}" in
-  import | repair | status | check) ;;
-  *) echo "usage: tuber-run import <url> | repair <reading link> | status | check [provider:model]" >&2; exit 2 ;;
+  import | repair | status | check | sweep | skip) ;;
+  *) echo "usage: tuber-run import <url> | repair <reading link> | status | check [provider:model] | sweep newsletters [--list] | skip [add|remove <sender>]" >&2; exit 2 ;;
 esac
 cd /var/lib/tuber || exit 1
 exec /opt/tuber/node/bin/node --disable-warning=ExperimentalWarning --env-file=/etc/tuber/tuber.env /opt/tuber/live/current/dist/src/cli.js "$@"

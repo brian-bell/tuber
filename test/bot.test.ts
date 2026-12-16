@@ -6,7 +6,8 @@ import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { suiteVersion } from "../src/model/checks.js";
 import type { ModelSpec } from "../src/model/providers.js";
-import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
+import { config, FakeChat, Gmail, ledger, Library, OWNER } from "./fakes.js";
+import { newsletter } from "./mail.js";
 import { calls, callsThenSays, overloaded, says } from "./models.js";
 import { addFailed, ARTICLE, DISCOURSE, MEDIUM, page } from "./recorded.js";
 
@@ -16,7 +17,7 @@ import { addFailed, ARTICLE, DISCOURSE, MEDIUM, page } from "./recorded.js";
 // ruling of 2026-12: a change of provider starts a fresh conversation, and an
 // update waits for the bot to be reading before it keeps a new version.
 
-function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number; ready?: () => void } = {}) {
+function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number; ready?: () => void; mailbox?: Gmail } = {}) {
   const opened: string[] = [];
   const library = new Library();
   const chat = new FakeChat();
@@ -44,6 +45,7 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
     },
     ...(options.now === undefined ? {} : { now: () => options.now! }),
     ...(options.ready ? { ready: options.ready } : {}),
+    ...(options.mailbox ? { mailbox: options.mailbox } : {}),
   });
   return { bot, chat, library, model, store, asked, opened };
 }
@@ -66,6 +68,26 @@ test("a bare link, with or without Import or its typo, imports without a model",
 
   assert.deepEqual(chat.texts, [
     "[How to do great work](https://readinglite.ai/readings/rd_new1)\nPick work you are curious about.",
+  ]);
+  assert.equal(model.doGenerateCalls.length, 0);
+});
+
+// Intent: the agent's spec, "Tuber's skip list, editable by chat or command",
+// and a fixed command uses no model.
+test("sweep and skip are commands that use no model", async () => {
+  const gmail = new Gmail().deliver(newsletter());
+  const { bot, chat, model } = setup({ mailbox: gmail });
+
+  await bot.handle(chat.says("skip add Ada Writes"));
+  await bot.handle(chat.says("sweep"));
+  await bot.handle(chat.says("skip remove Ada Writes"));
+  await bot.handle(chat.says("sweep"));
+
+  assert.deepEqual(chat.texts, [
+    "Left in your inbox: The Weekly Ledger, Nora Penrose, Ada Writes.",
+    "Nothing new in your inbox.",
+    "Left in your inbox: The Weekly Ledger, Nora Penrose.",
+    "[On keeping a notebook](https://readinglite.ai/inbox/in_1)",
   ]);
   assert.equal(model.doGenerateCalls.length, 0);
 });

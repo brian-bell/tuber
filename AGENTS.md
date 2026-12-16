@@ -18,11 +18,17 @@ the tests; `npm run build` only builds.
 - No automatic fallback between providers, and no conversation carried from one
   provider to another.
 - Tokens and keys are never printed; register new ones with `registerSecret`.
+  `google sign-in` is the one exception: its output is the token setup stores.
+- The agent never sends mail. It archives and marks read an email only when its
+  full text is staged or saved, and never trashes or deletes one.
+- A model asked about an email sees its sender and subject, nothing else.
+- Paywalled text comes only from the owner's own mail: no cookies, archive sites
+  or mirrors.
 
 ## Tests
 
 Each test file names the rule it tests. `test/fakes.ts` stands in for
-reading-lite and Telegram; keep its behaviour matching theirs.
+reading-lite, Telegram and Gmail; keep its behaviour matching theirs.
 
 A change to the check cases, the instructions or a tool definition changes the
 check set's version, so every model must pass it again.
@@ -30,7 +36,7 @@ check set's version, so every model must pass it again.
 ## On the installed machine
 
 Without a password you can run only `sudo -u tuber tuber-run` with `import`,
-`repair`, `status` or `check`. Everything else there needs the owner.
+`repair`, `status`, `check`, `sweep` or `skip`. Everything else there needs the owner.
 
 `deploy/` runs as root or installs the code that reads the secrets. The update
 timer installs `src/` from the source branch; the scripts and units change only

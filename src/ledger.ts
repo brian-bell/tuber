@@ -20,6 +20,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS readings (key TEXT PRIMARY KEY, reading_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS checks (model TEXT PRIMARY KEY, suite TEXT NOT NULL, passed INTEGER NOT NULL, at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS mail (id TEXT PRIMARY KEY, outcome TEXT NOT NULL);
     `);
   }
 
@@ -86,6 +87,19 @@ export class Ledger {
         "INSERT INTO checks (model, suite, passed, at) VALUES (?, ?, ?, ?) ON CONFLICT(model) DO UPDATE SET suite = excluded.suite, passed = excluded.passed, at = excluded.at",
       )
       .run(model, suite, passed ? 1 : 0, at);
+  }
+
+  // What a sweep last made of a message, so that it is not fetched, judged or
+  // reported again.
+  mail(id: string): string | undefined {
+    const row = this.db.prepare("SELECT outcome FROM mail WHERE id = ?").get(id);
+    return row ? String(row.outcome) : undefined;
+  }
+
+  recordMail(id: string, outcome: string): void {
+    this.db
+      .prepare("INSERT INTO mail (id, outcome) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET outcome = excluded.outcome")
+      .run(id, outcome);
   }
 
   close(): void {

@@ -6,6 +6,8 @@ export type Command =
   // A reading's id (rd_) or an inbox item's (in_).
   | { kind: "repair"; id: string }
   | { kind: "status" }
+  | { kind: "sweep" }
+  | { kind: "skip"; action?: "add" | "remove"; name?: string }
   | { kind: "model"; spec: string | undefined }
   | { kind: "help" }
   | { kind: "free"; text: string };
@@ -44,6 +46,13 @@ export function parseCommand(text: string): Command {
   const trimmed = text.trim();
   if (/^\/(start|help)$/i.test(trimmed)) return { kind: "help" };
   if (/^\/?status$/i.test(trimmed)) return { kind: "status" };
+
+  if (/^\/?sweep(\s+newsletters)?$/i.test(trimmed)) return { kind: "sweep" };
+  const skip = /^\/?skip(?:\s+list)?(?:\s+(add|remove)\s+(.+))?$/i.exec(trimmed);
+  if (skip) {
+    const action = skip[1]?.toLowerCase() as "add" | "remove" | undefined;
+    return action ? { kind: "skip", action, name: skip[2]!.trim() } : { kind: "skip" };
+  }
 
   const model = /^\/?model(?:\s+(\S+:\S+|anthropic|openai|google|xai))?$/i.exec(trimmed);
   if (model) return { kind: "model", spec: model[1] };

@@ -3,17 +3,20 @@ import { parseCommand, type Command } from "./command.js";
 import type { Config } from "./config.js";
 import { expiryWarning } from "./expiry.js";
 import type { DeleteGate } from "./gate.js";
+import type { Mailbox } from "./gmail.js";
 import { formatImport, type Importer } from "./importer.js";
 import type { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { runTurn, type AgentDeps, type Exchange } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
+import { editSkipList, judgeWith } from "./newsletters.js";
 import { browserFetch, type Fetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
 import type { ReadingLite } from "./readinglite.js";
 import { activeModel, modelLine, providerLine, statusReport, usableModel } from "./status.js";
+import { sweep } from "./sweep.js";
 import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
 import { trialFetch } from "./trial.js";
 
@@ -22,6 +25,8 @@ delete <reading link>: delete a reading, after you confirm
 repair <reading link>: fetch a failed reading's text again and stage it
 repair <inbox link>: read a staged X post or YouTube video again and replace its text
 status: how I am doing
+sweep: take the newsletters out of your Gmail inbox now
+skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
 model: which model reads your messages; model <provider:name> changes it
 Anything else goes to the model.`;
 
@@ -38,6 +43,8 @@ export interface BotDeps {
   ledger: Ledger;
   ownerId: number;
   modelFor?: (spec: ModelSpec) => Model;
+  // The owner's Gmail, when they have signed in to Google.
+  mailbox?: Mailbox | undefined;
   // Called once, when the bot first reads from the chat.
   ready?: () => void;
   now?: () => number;
@@ -71,7 +78,7 @@ export class Bot {
   }
 
   private status(): Promise<string> {
-    return statusReport(this.deps.config, this.deps.ledger, this.deps.client, this.now);
+    return statusReport(this.deps.config, this.deps.ledger, this.deps.client, this.now, this.deps.mailbox);
   }
 
   // Resolves once the message is handled; the caller need not wait.
@@ -126,6 +133,12 @@ export class Bot {
       case "status":
         await send(await this.status());
         return;
+      case "sweep":
+        await send(await this.sweepNow());
+        return;
+      case "skip":
+        await send(editSkipList(this.deps.ledger, command.action, command.name));
+        return;
       case "model":
         await send(await this.chooseModel(command.spec));
         return;
@@ -159,6 +172,14 @@ export class Bot {
         return;
       }
     }
+  }
+
+  private async sweepNow(): Promise<string> {
+    const { config, ledger, client, mailbox } = this.deps;
+    if (!mailbox) return "Gmail is not set up. Run the setup script again to sign in to Google.";
+    const judge = judgeWith(config, ledger, activeModel(config, ledger), (spec) => this.model(spec));
+    const lines = await sweep({ mailbox, client, ledger, baseUrl: config.readingLiteUrl, judge });
+    return lines.join("\n") || "Nothing new in your inbox.";
   }
 
   private async think(text: string): Promise<string> {
