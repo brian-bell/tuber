@@ -34,6 +34,17 @@ promote inbox items. It sees titles, sizes and results, not article text. It can
 ask you to delete a reading only when your whole message is a plain request to
 delete it, naming it by link or id, and only your `yes` deletes it.
 
+## A paid trial run
+
+`tuber-run trial <article url>` limits what trying the agent out can spend, to
+under 2 US dollars until `tuber-run trial off`. Each model request is counted at
+its highest price before it is sent, and one that could pass the limit is not
+sent. Only the named article, at most 20,000 bytes, is imported, once, with
+three summary attempts by reading-lite counted for it; what reading-lite repeats
+beyond those is outside the limit. Only the default Claude and Gemini models have
+a price, so other models are refused. With the limit off, nothing changes.
+`deploy/setup.sh --trial <article url>` switches it on before the bot first starts.
+
 ## Install
 
 You need Linux Mint 22 (or Ubuntu 24.04), and:

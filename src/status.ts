@@ -5,6 +5,7 @@ import { errorText } from "./log.js";
 import { checkResult } from "./model/checks.js";
 import { hasKey, parseSpec, PROVIDERS } from "./model/providers.js";
 import type { ReadingLite } from "./readinglite.js";
+import { trialLine } from "./trial.js";
 import { COMMIT, VERSION } from "./version.js";
 
 export function activeModel(config: Config, ledger: Ledger): string {
@@ -41,6 +42,7 @@ export async function statusReport(
     }
   }
   const expires = config.readingLiteTokenExpires;
+  const trial = trialLine(ledger);
   return [
     `tuber ${VERSION} (${COMMIT})`,
     `reading-lite: ${readingLite}`,
@@ -49,5 +51,6 @@ export async function statusReport(
     `providers with a key: ${providerLine(config)}`,
     `telegram: ${config.telegramToken && config.telegramOwnerId ? "configured" : "not configured"}`,
     `links remembered: ${ledger.readingCount()}`,
+    ...(trial ? [trial] : []),
   ].join("\n");
 }

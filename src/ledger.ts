@@ -58,6 +58,28 @@ export class Ledger {
       .run(name, value);
   }
 
+  // One statement, so the bot and a command beside it cannot both take the last
+  // of a trial's limit.
+  reserve(amount: number, limit: number): boolean {
+    this.db.prepare("INSERT OR IGNORE INTO settings (name, value) VALUES ('trial_reserved', '0')").run();
+    return (
+      this.db
+        .prepare(
+          "UPDATE settings SET value = CAST(value AS INTEGER) + ? WHERE name = 'trial_reserved' AND CAST(value AS INTEGER) + ? <= ?",
+        )
+        .run(amount, amount, limit).changes === 1
+    );
+  }
+
+  // True only for the first to ask.
+  claim(name: string): boolean {
+    return this.db.prepare("INSERT OR IGNORE INTO settings (name, value) VALUES (?, 'yes')").run(name).changes === 1;
+  }
+
+  endTrial(): void {
+    this.db.exec("DELETE FROM settings WHERE name IN ('trial_article', 'trial_reserved', 'trial_imported')");
+  }
+
   check(model: string): CheckRecord | undefined {
     const row = this.db.prepare("SELECT suite, passed, at FROM checks WHERE model = ?").get(model);
     return row ? { suite: String(row.suite), passed: row.passed === 1, at: String(row.at) } : undefined;

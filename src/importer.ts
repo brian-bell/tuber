@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Ledger } from "./ledger.js";
 import { parseLink, type Link } from "./links.js";
 import type { Reading, ReadingLite } from "./readinglite.js";
+import { reserveImport } from "./trial.js";
 
 export interface ImportResult extends Reading {
   publicUrl: string;
@@ -87,7 +88,9 @@ export class Importer {
     }
 
     // Submitting the exact URL a failed reading holds retries it under the same id.
-    const submitted = await this.client.submitUrl(failedUrl ?? link.submitUrl);
+    const address = failedUrl ?? link.submitUrl;
+    await reserveImport(this.ledger, address);
+    const submitted = await this.client.submitUrl(address);
     this.ledger.remember(link.key, submitted.id);
     return this.settle(submitted.id, submitted.existing);
   }

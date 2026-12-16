@@ -12,6 +12,7 @@ import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./mo
 import type { ReadingLite } from "./readinglite.js";
 import { activeModel, modelLine, providerLine, statusReport } from "./status.js";
 import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
+import { trialFetch } from "./trial.js";
 
 const HELP = `Send a link to import it.
 delete <reading link>: delete a reading, after you confirm
@@ -53,7 +54,8 @@ export class Bot {
   }
 
   private model(spec: ModelSpec): Model {
-    return this.deps.modelFor ? this.deps.modelFor(spec) : createModel(this.deps.config, spec);
+    if (this.deps.modelFor) return this.deps.modelFor(spec);
+    return createModel(this.deps.config, spec, trialFetch(this.deps.ledger, spec.id));
   }
 
   private agentDeps(): AgentDeps {

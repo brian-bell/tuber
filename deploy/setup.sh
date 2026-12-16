@@ -2,10 +2,11 @@
 # Installs Tuber on Linux Mint 22 (or Ubuntu 24.04). Run with sudo from a
 # checkout; safe to run again, and Enter keeps any value already entered.
 #
-#   sudo deploy/setup.sh [--source <git url or folder>] [--branch main]
+#   sudo deploy/setup.sh [--source <git url or folder>] [--branch main] [--trial <url>]
 #
 # The committed HEAD of this checkout is installed now. --source is where later
-# versions come from; without it nothing updates by itself.
+# versions come from; without it nothing updates by itself. --trial starts with
+# the spending limit of a paid trial run, for the one article it names.
 set -euo pipefail
 
 ETC=/etc/tuber
@@ -20,10 +21,12 @@ die() { printf 'setup: %s\n' "$*" >&2; exit 1; }
 
 SOURCE=""
 BRANCH=""
+TRIAL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --source) SOURCE="${2:?--source needs a value}"; shift 2 ;;
     --branch) BRANCH="${2:?--branch needs a value}"; shift 2 ;;
+    --trial) TRIAL="${2:?--trial needs a link}"; shift 2 ;;
     # Not echoed: a mistyped option may be followed by an address with a secret.
     *) die "unknown option; see the top of this script" ;;
   esac
@@ -217,6 +220,13 @@ fi
 
 say "Never sleep"
 systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1
+
+# On before the bot first starts, so that its own model check is counted.
+if [ -n "$TRIAL" ]; then
+  say "Trial spending limit"
+  sudo -u tuber "$OPT/node/bin/node" --disable-warning=ExperimentalWarning --env-file="$ENV_FILE" \
+    "$OPT/releases/$HEAD_SHA/dist/src/cli.js" trial "$TRIAL"
+fi
 
 say "Start"
 systemctl daemon-reload
