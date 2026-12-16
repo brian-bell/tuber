@@ -15,6 +15,8 @@ live="$(readlink "$opt/live/current" 2>/dev/null || true)"
 
 dir="$opt/releases/$sha"
 rm -rf "$dir" "$dir.tmp"
+# A failed build leaves nothing behind.
+trap 'rm -rf "$dir.tmp"' EXIT
 git clone --quiet --no-checkout "$repo" "$dir.tmp"
 cd "$dir.tmp"
 git checkout --quiet --detach "$sha"
