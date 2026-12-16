@@ -52,18 +52,15 @@ requests. It does not put a ceiling on a whole run.
 - Setup stops the bot and any running command while it starts the trial. The
   version it installs then stays until `--trial` or `--end-trial`; updates wait.
 
-To clean up after a trial:
+`sudo deploy/setup.sh --end-trial` ends a trial. It stops the bot and any running
+command, lifts the limit and clears its count, and sends no model request.
+`sudo deploy/setup.sh` then starts the bot again, without a limit. Only one run
+of setup can be open at a time, so finish or stop a waiting one first.
 
-1. Run `sudo deploy/setup.sh --end-trial`. It stops the bot and any running
-   command, lifts the limit and clears its count, and sends no model request.
-2. Delete only the readings an import says it added: `added to the library` in
-   `journalctl -u tuber`, or in what `import` printed. Leave everything else,
-   even a test link you did not have before. reading-lite refuses to delete a
-   reading it is still working on; try again after 15 minutes.
-3. If you lowered your cap, restore it 15 minutes after those are gone. Keep it
-   low while any test import is unaccounted for.
-
-`sudo deploy/setup.sh` then starts the bot again, without a limit.
+reading-lite answers a new reading and a retried failed one alike, so this
+program cannot tell which readings a trial created. Delete one only if you know
+that yourself, and leave the rest. If you lowered your cap, keep it low while a
+test import may still be processing.
 
 ## Install
 

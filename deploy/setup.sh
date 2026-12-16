@@ -51,6 +51,15 @@ OWNER="${SUDO_USER:-}"
 . /etc/os-release
 [ "${UBUNTU_CODENAME:-}" = noble ] || die "this script is for Linux Mint 22 or Ubuntu 24.04"
 
+# One run at a time: a run waiting at its questions would otherwise start the bot
+# after another had ended the trial, and so without its limit. Only root can open
+# the file, so no other account can hold a run off.
+mask="$(umask)"
+umask 077
+exec 8>>/run/tuber-setup.lock
+umask "$mask"
+flock -n 8 || die "another run of this script is still open; finish or stop it first"
+
 # Around a change of the trial switch. An activation in flight is waited out and
 # held off until release_activation: it could start the bot again. A command
 # already running as tuber keeps the settings it started with, so it is ended.
