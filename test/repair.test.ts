@@ -146,8 +146,14 @@ test("a ready, pending or missing reading is left as it is", async () => {
   library.add({ id: "rd_ready", status: "ready", url: "https://paulgraham.com/greatwork.html" });
   library.add({ id: "rd_pending", status: "pending", url: "https://paulgraham.com/words.html" });
 
-  for (const id of ["rd_ready", "rd_pending", "rd_gone"]) {
-    assert.equal((await repairer.repair(id)).repaired, false, id);
+  for (const [id, reply] of [
+    ["rd_ready", /^Nothing to repair: .* is ready/],
+    ["rd_pending", /^Still processing: /],
+    ["rd_gone", /^There is no reading rd_gone\.$/],
+  ] as const) {
+    const result = await repairer.repair(id);
+    assert.equal(result.repaired, false, id);
+    assert.match(result.reply, reply);
   }
   assert.deepEqual(opened, []);
   assert.deepEqual(library.inbox, []);

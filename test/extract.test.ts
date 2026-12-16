@@ -19,8 +19,9 @@ test("an article is read out of its page, with links that work away from the sit
   const article = extractArticle(ARTICLE, ADDRESS);
 
   assert.equal(article.title, "Tittle");
-  assert.match(article.markdown, /\]\(https:\/\/en\.wikipedia\.org\/wiki\/Lowercase/);
-  assert.doesNotMatch(article.markdown, /\]\(\/wiki\//);
+  // The page writes its footnote links as "#cite_note-1".
+  assert.match(article.markdown, /\]\(https:\/\/en\.wikipedia\.org\/wiki\/Tittle#cite_note-1\)/);
+  assert.doesNotMatch(article.markdown, /\]\(#/);
 });
 
 test("a page its publisher marks as paid is refused, preview and all", () => {

@@ -11,5 +11,7 @@ test("repair names one reading by link or id, with or without the colon", () => 
 });
 
 test("words around it go to the model instead", () => {
-  assert.equal(parseCommand("repair the last one that failed").kind, "free");
+  for (const text of ["don't repair rd_QSY7FCFSZ3", "repair rd_QSY7FCFSZ3 tomorrow, not now"]) {
+    assert.equal(parseCommand(text).kind, "free", text);
+  }
 });
