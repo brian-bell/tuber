@@ -147,3 +147,23 @@ test("the token warning reaches the owner once a day, from a week before", async
   assert.equal(late.chat.sent[0]!.chatId, OWNER);
   assert.match(late.chat.texts[0]!, /ends in 6 days \(2027-03-15\)/);
 });
+
+test("a token warning that cannot be sent does not stop the bot reading messages", async () => {
+  const { bot, chat, store } = setup({ env: { TUBER_READINGLITE_TOKEN_EXPIRES: "2027-03-15" }, now: Date.parse("2027-03-14T12:00:00Z") });
+  const stop = new AbortController();
+  const status = chat.says("status");
+  chat.sendMessage = async (_chatId, text) => {
+    if (/reading-lite token ends/.test(text)) throw new Error("Forbidden: bot was blocked");
+    chat.sent.push({ chatId: OWNER, text, messageId: 1 });
+    stop.abort();
+    return 1;
+  };
+  chat.getUpdates = async () => [status];
+  const timeout = setTimeout(() => stop.abort(), 1_000);
+
+  await bot.listen(stop.signal);
+  clearTimeout(timeout);
+
+  assert.match(chat.texts[0] ?? "nothing was answered", /^tuber /);
+  assert.equal(store.setting("telegram_offset"), String(status.update_id + 1));
+});

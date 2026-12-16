@@ -199,7 +199,8 @@ export class Bot {
     let pause = 1_000;
     while (!signal.aborted) {
       try {
-        await this.warnAboutExpiry();
+        // A warning that cannot be sent must not stop the reading of messages.
+        await this.warnAboutExpiry().catch((err) => log(`expiry warning failed: ${errorText(err)}`));
         for (const update of await this.deps.chat.getUpdates(offset, signal)) {
           offset = update.update_id + 1;
           // Saved before handling: a crash must not replay a "yes" after restart.

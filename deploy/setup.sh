@@ -168,7 +168,7 @@ say "Updates"
 UPDATE_ENV="$ETC/update.env"
 if [ -n "$SOURCE" ]; then
   case "$SOURCE$BRANCH" in *[[:space:]\"\'\$\`\\]*) die "--source and --branch take no spaces or quotes" ;; esac
-  printf 'TUBER_SOURCE=%s\nTUBER_BRANCH=%s\n' "$SOURCE" "${BRANCH:-main}" >"$UPDATE_ENV"
+  printf "TUBER_SOURCE='%s'\nTUBER_BRANCH='%s'\n" "$SOURCE" "${BRANCH:-main}" >"$UPDATE_ENV"
   chmod 0644 "$UPDATE_ENV"
   case "$SOURCE" in
     ssh://* | *@*:*)
