@@ -36,3 +36,6 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
