@@ -99,6 +99,8 @@ async function sweepAndTell(config: Config, ledger: Ledger, run: () => Promise<s
     await chat.sendMessage(telegramOwnerId, lines.join("\n"));
     return 0;
   } catch (err) {
+    // First, so the log keeps the cause when the message cannot be sent either.
+    log(`the sweep failed: ${errorText(err)}`);
     const trouble = `${new Date().toISOString().slice(0, 10)} ${errorText(err)}`;
     if (ledger.setting("sweep_trouble") !== trouble) {
       await chat.sendMessage(telegramOwnerId, `The newsletter sweep failed: ${errorText(err)}`);
