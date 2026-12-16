@@ -1,0 +1,113 @@
+{
+ "code": 200,
+ "status": {
+  "type": "status",
+  "id": "2133327439912976450",
+  "url": "https://x.com/rohanpaul_ai/status/2133327439912976450",
+  "text": "Amazon CEO Andy Jassy : AWS's AI business is growing about 440 times faster than AWS itself did at launch\n\nAnd Jassy predicts AWS will become a $1 trillion revenue a year business in future.\n\n\"The first 3 years of the business, we thought it was growing really fast and it was a $57 million annual revenue run rate business. \n\n\"And if you look at the first 3 years of this generative AI wave in just AWS AI revenue, just AI revenue is over $25 billion in annual revenue run rate. So about 440 times faster than what we thought was a pretty fast start in the beginning of AWS.\"\n\n----\nFull video on \"All-In Podcast\" YouTube channel, (link in comment)",
+  "created_at": "Wed Dec 16 22:24:31 +0000 2026",
+  "author": {
+   "screen_name": "rohanpaul_ai",
+   "name": "Rohan Paul"
+  },
+  "media": {
+   "videos": [
+    {
+     "type": "video",
+     "url": "https://video.twimg.com/amplify_video/2133326856128761856/vid/avc1/1920x1080/RoKHeJqy5JJKpLDT.mp4?tag=29",
+     "duration": 61.966,
+     "formats": [
+      {
+       "container": "m3u8",
+       "bitrate": null,
+       "url": "https://video.twimg.com/amplify_video/2133326856128761856/pl/5Xqgg_sdBobRrt-K.m3u8?tag=29"
+      },
+      {
+       "container": "mp4",
+       "bitrate": 256000,
+       "url": "https://video.twimg.com/amplify_video/2133326856128761856/vid/avc1/480x270/KuIIXjaWFUVqR91l.mp4?tag=29"
+      },
+      {
+       "container": "mp4",
+       "bitrate": 832000,
+       "url": "https://video.twimg.com/amplify_video/2133326856128761856/vid/avc1/640x360/xegogzE30l7en28k.mp4?tag=29"
+      },
+      {
+       "container": "mp4",
+       "bitrate": 2176000,
+       "url": "https://video.twimg.com/amplify_video/2133326856128761856/vid/avc1/1280x720/yOBVICVqVc4asNNG.mp4?tag=29"
+      },
+      {
+       "container": "mp4",
+       "bitrate": 10368000,
+       "url": "https://video.twimg.com/amplify_video/2133326856128761856/vid/avc1/1920x1080/RoKHeJqy5JJKpLDT.mp4?tag=29"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "thread": [
+  {
+   "type": "status",
+   "id": "2133327439912976450",
+   "url": "https://x.com/rohanpaul_ai/status/2133327439912976450",
+   "text": "Amazon CEO Andy Jassy : AWS's AI business is growing about 440 times faster than AWS itself did at launch\n\nAnd Jassy predicts AWS will become a $1 trillion revenue a year business in future.\n\n\"The first 3 years of the business, we thought it was growing really fast and it was a $57 million annual revenue run rate business. \n\n\"And if you look at the first 3 years of this generative AI wave in just AWS AI revenue, just AI revenue is over $25 billion in annual revenue run rate. So about 440 times faster than what we thought was a pretty fast start in the beginning of AWS.\"\n\n----\nFull video on \"All-In Podcast\" YouTube channel, (link in comment)",
+   "created_at": "Wed Dec 16 22:24:31 +0000 2026",
+   "author": {
+    "screen_name": "rohanpaul_ai",
+    "name": "Rohan Paul"
+   },
+   "media": {
+    "videos": [
+     {
+      "type": "video",
+      "url": "https://video.twimg.com/amplify_video/2133326856128761856/vid/avc1/1920x1080/RoKHeJqy5JJKpLDT.mp4?tag=29",
+      "duration": 61.966,
+      "formats": [
+       {
+        "container": "m3u8",
+        "bitrate": null,
+        "url": "https://video.twimg.com/amplify_video/2133326856128761856/pl/5Xqgg_sdBobRrt-K.m3u8?tag=29"
+       },
+       {
+        "container": "mp4",
+        "bitrate": 256000,
+        "url": "https://video.twimg.com/amplify_video/2133326856128761856/vid/avc1/480x270/KuIIXjaWFUVqR91l.mp4?tag=29"
+       },
+       {
+        "container": "mp4",
+        "bitrate": 832000,
+        "url": "https://video.twimg.com/amplify_video/2133326856128761856/vid/avc1/640x360/xegogzE30l7en28k.mp4?tag=29"
+       },
+       {
+        "container": "mp4",
+        "bitrate": 2176000,
+        "url": "https://video.twimg.com/amplify_video/2133326856128761856/vid/avc1/1280x720/yOBVICVqVc4asNNG.mp4?tag=29"
+       },
+       {
+        "container": "mp4",
+        "bitrate": 10368000,
+        "url": "https://video.twimg.com/amplify_video/2133326856128761856/vid/avc1/1920x1080/RoKHeJqy5JJKpLDT.mp4?tag=29"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "type": "status",
+   "id": "2133327443276750976",
+   "url": "https://x.com/rohanpaul_ai/status/2133327443276750976",
+   "text": "Full video on \"All-In Podcast\" YouTube channel\n\nhttps://www.youtube.com/watch?v=cvQpGNXe4kw",
+   "created_at": "Wed Dec 16 22:24:32 +0000 2026",
+   "author": {
+    "screen_name": "rohanpaul_ai",
+    "name": "Rohan Paul"
+   },
+   "replying_to": {
+    "status": "2133327439912976450"
+   }
+  }
+ ]
+}

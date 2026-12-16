@@ -13,7 +13,8 @@ TimeoutStartSec=30min
 
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/opt/tuber/releases /opt/tuber/live /var/lib/tuber-build
+# A "-": the folder is made by setup, and may be missing on an older install.
+ReadWritePaths=/opt/tuber/releases /opt/tuber/live /var/lib/tuber-build -/opt/tuber/tools
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes

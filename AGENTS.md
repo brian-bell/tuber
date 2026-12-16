@@ -8,7 +8,10 @@ the tests; `npm run build` only builds.
 - Plain links and fixed commands use no model.
 - `DeleteGate` is the only caller of `deleteReading`, and only the owner's next
   chat message can confirm.
-- Article text never passes through a model, and nothing invents it.
+- Article and transcript text never passes through a model, and nothing invents
+  it. The one exception is captions burned into a video, which a model reads from
+  frames, with no tools, and the staged item says so.
+- yt-dlp, Deno and ffmpeg run with no token or key in their environment.
 - Inbox items are never promoted by the agent.
 - No automatic fallback between providers, and no conversation carried from one
   provider to another.

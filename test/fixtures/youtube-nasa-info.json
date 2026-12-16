@@ -1,0 +1,124 @@
+{
+ "id": "9Hghkv-ti3w",
+ "title": "Astronaut Jessica Watkins Answers Kentucky Student Questions - Aug. 22, 2022",
+ "channel": "NASA Video",
+ "upload_date": "20220823",
+ "duration": 1302,
+ "language": "en",
+ "live_status": "not_live",
+ "chapters": [
+  {
+   "start_time": 0,
+   "title": "Opening and voice check",
+   "end_time": 70
+  },
+  {
+   "start_time": 70,
+   "title": "Governor's welcome",
+   "end_time": 105
+  },
+  {
+   "start_time": 105,
+   "title": "Unexpected space travel",
+   "end_time": 260
+  },
+  {
+   "start_time": 260,
+   "title": "Emergency procedures",
+   "end_time": 363
+  },
+  {
+   "start_time": 363,
+   "title": "Handling experiment failure",
+   "end_time": 439
+  },
+  {
+   "start_time": 439,
+   "title": "Space tourism advice",
+   "end_time": 523
+  },
+  {
+   "start_time": 523,
+   "title": "Microgravity physics",
+   "end_time": 591
+  },
+  {
+   "start_time": 591,
+   "title": "Managing space debris",
+   "end_time": 678
+  },
+  {
+   "start_time": 678,
+   "title": "Astronaut training",
+   "end_time": 778
+  },
+  {
+   "start_time": 778,
+   "title": "Glue in microgravity",
+   "end_time": 852
+  },
+  {
+   "start_time": 852,
+   "title": "Favorite space experiences",
+   "end_time": 899
+  },
+  {
+   "start_time": 899,
+   "title": "Daily challenges",
+   "end_time": 965
+  },
+  {
+   "start_time": 965,
+   "title": "Overcoming training challenges",
+   "end_time": 1041
+  },
+  {
+   "start_time": 1041,
+   "title": "Understanding inertia",
+   "end_time": 1098
+  },
+  {
+   "start_time": 1098,
+   "title": "Keeping time in space",
+   "end_time": 1133
+  },
+  {
+   "start_time": 1133,
+   "title": "Adapting to microgravity",
+   "end_time": 1237
+  },
+  {
+   "start_time": 1237,
+   "title": "Closing remarks",
+   "end_time": 1302
+  }
+ ],
+ "subtitles": {},
+ "automatic_captions": {
+  "en-orig": [
+   {
+    "ext": "vtt"
+   }
+  ],
+  "en": [
+   {
+    "ext": "vtt"
+   }
+  ],
+  "fr": [
+   {
+    "ext": "vtt"
+   }
+  ],
+  "de": [
+   {
+    "ext": "vtt"
+   }
+  ],
+  "es": [
+   {
+    "ext": "vtt"
+   }
+  ]
+ }
+}

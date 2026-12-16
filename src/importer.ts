@@ -1,15 +1,30 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Ledger } from "./ledger.js";
+import { errorText } from "./log.js";
 import { parseLink, type Link } from "./links.js";
 import type { Reading, ReadingLite } from "./readinglite.js";
+import { fitToInbox, NoTranscript } from "./sources/document.js";
+import type { Sources } from "./sources/index.js";
 
-export interface ImportResult extends Reading {
+export interface ImportResult extends Omit<Reading, "status"> {
+  // "staged": an inbox item, which is not in the library until it is promoted.
+  status: Reading["status"] | "staged";
   publicUrl: string;
   existing: boolean;
+  gist?: string;
+  notices?: string[];
 }
+
+// What a sweep may do with a saved video afterwards: only "saved" lets it go.
+export type TranscriptImport =
+  | { outcome: "saved"; result: ImportResult }
+  | { outcome: "no-transcript"; reason: string }
+  | { outcome: "temporary-failure"; reason: string };
 
 export interface ImporterOptions {
   baseUrl: string;
+  // Without these, every link is left to reading-lite to fetch.
+  sources?: Sources;
   timeoutMs?: number;
   sleep?: (ms: number) => Promise<unknown>;
   now?: () => number;
@@ -45,6 +60,20 @@ export class Importer {
       this.inFlight.set(link.key, running);
     }
     return running;
+  }
+
+  // For a sweep of saved videos.
+  async importYouTube(videoId: string): Promise<TranscriptImport> {
+    try {
+      const url = `https://www.youtube.com/watch?v=${videoId}`;
+      if (parseLink(url)?.key !== `youtube:${videoId}`) throw new Error(`not a YouTube video id: ${videoId}`);
+      const result = await this.import(url);
+      if (result.status === "staged" || result.status === "ready") return { outcome: "saved", result };
+      // A reading still processing may yet fail, and leave no transcript.
+      return { outcome: "temporary-failure", reason: result.error ?? `the reading is ${result.status}` };
+    } catch (err) {
+      return { outcome: err instanceof NoTranscript ? "no-transcript" : "temporary-failure", reason: errorText(err) };
+    }
   }
 
   private async run(raw: string, link: Link): Promise<ImportResult> {
@@ -88,9 +117,35 @@ export class Importer {
 
     // Submitting the exact URL a failed reading holds retries it under the same id.
     const address = failedUrl ?? link.submitUrl;
+    if (this.options.sources?.handles(link)) return this.stage(link, address, this.options.sources);
     const submitted = await this.client.submitUrl(address);
     this.ledger.remember(link.key, submitted.id);
     return this.settle(submitted.id, submitted.existing);
+  }
+
+  private async stage(link: Link, address: string, sources: Sources): Promise<ImportResult> {
+    const waiting = (await this.client.listInbox()).find((item) => parseLink(item.url)?.key === link.key);
+    if (waiting) return this.staged(waiting.id, waiting.title ?? undefined, true);
+
+    const document = fitToInbox(address, await sources.document(link));
+    const out = await this.client.importMarkdown(address, document.markdown, document.title);
+    // A reading took the address while the text was being gathered.
+    if (out.existing === true) {
+      const id = (out.reading as { id?: unknown } | undefined)?.id;
+      if (typeof id !== "string") throw new Error("import_markdown returned no reading id");
+      this.ledger.remember(link.key, id);
+      return this.settle(id, true);
+    }
+    if (typeof out.inbox_item_id !== "string") throw new Error("import_markdown returned no inbox item id");
+    return {
+      ...this.staged(out.inbox_item_id, document.title, false),
+      ...(document.gist ? { gist: document.gist } : {}),
+      notices: document.notices,
+    };
+  }
+
+  private staged(id: string, title: string | undefined, existing: boolean): ImportResult {
+    return { id, status: "staged", existing, publicUrl: `${this.options.baseUrl}/inbox/${id}`, ...(title ? { title } : {}) };
   }
 
   private async settle(id: string, existing: boolean): Promise<ImportResult> {
@@ -122,6 +177,10 @@ export function formatImport(result: ImportResult): string {
   const link = markdownLink(result.title, result.publicUrl);
   if (result.status === "failed") return `Failed: ${link}${result.error ? ` (${result.error})` : ""}`;
   if (result.status === "pending") return `Still processing: ${link}`;
+  if (result.status === "staged") {
+    const where = result.existing ? "already in your inbox" : "staged in your inbox; promote it on the website";
+    return [`${link} (${where})`, ...(result.gist ? [result.gist] : []), ...(result.notices ?? [])].join("\n");
+  }
   const lines = [result.existing ? `${link} (already in your library)` : link];
   if (result.tldr) lines.push(result.tldr.replace(/\s+/g, " ").trim());
   return lines.join("\n");

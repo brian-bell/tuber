@@ -54,8 +54,19 @@ export class Library implements ReadingLite {
     return { ...reading };
   }
 
-  async importMarkdown(): Promise<Record<string, unknown>> {
-    throw new Error("not used by this piece");
+  readonly staged = new Map<string, string>();
+
+  // As reading-lite does: a ready or pending reading owns its address and
+  // nothing is staged; otherwise the item for that address is made or replaced.
+  async importMarkdown(sourceUrl: string, markdown: string, title?: string): Promise<Record<string, unknown>> {
+    const owner = [...this.readings.values()].find((reading) => reading.url === sourceUrl);
+    if (owner && owner.status !== "failed") return { existing: true, reading: { id: owner.id } };
+    const before = this.inbox.find((item) => item.url === sourceUrl);
+    const id = before?.id ?? `in_new${this.inbox.length + 1}`;
+    this.inbox = this.inbox.filter((item) => item !== before);
+    this.inbox.unshift({ id, url: sourceUrl, title: title ?? null, markdown_bytes: Buffer.byteLength(markdown) });
+    this.staged.set(id, markdown);
+    return { inbox_item_id: id, replaced: Boolean(before) };
   }
 
   async listInbox(): Promise<InboxItem[]> {

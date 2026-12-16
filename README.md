@@ -7,6 +7,13 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
 
 - A link, on its own or after `Import`, is saved to reading-lite. The reply is
   the reading's link and its summary line. No model is involved.
+- An X post, thread or article is read through FixTweet (api.fxtwitter.com) and
+  staged in your reading-lite inbox, where you promote it. Captions burned into a
+  video are read from its frames by your model; speech-to-text is never used.
+- A YouTube video is staged in your inbox with its transcript: the video's own
+  captions, or YouTube's auto-generated ones in the spoken language, read by
+  yt-dlp or, when that fails, by an Invidious instance. A video with no captions
+  is not imported.
 - A link you already saved returns the existing reading, also when it is spelled
   differently (`youtu.be`, `twitter.com`, tracking parameters).
 - `delete <reading link>` names the reading and deletes it only if your next
@@ -33,6 +40,27 @@ The model has fixed tools only. It has no shell, cannot send mail and cannot
 promote inbox items. It sees titles, sizes and results, not article text. It can
 ask you to delete a reading only when your whole message is a plain request to
 delete it, naming it by link or id, and only your `yes` deletes it.
+
+## X and YouTube
+
+Code gathers the text and stages it, so the model cannot rewrite it. The one
+exception is burned-in captions: the model reads them from strips of the video's
+frames, with no tools, and its answer goes into the item under a note saying so.
+It reads at most 4 videos and 15 minutes per post, and needs a model that reads
+images and has passed its check. Without one, the post is staged and the reply
+says the captions were not read. A video that fails to download or be read for
+now stages nothing, so that sending the link again reads it.
+
+An item over reading-lite's 128,000-byte inbox limit is cut short, and says so at
+its top and end and in the reply.
+
+FixTweet and Invidious are other people's services: FixTweet learns which posts
+you import, and an Invidious instance which videos, when it is used.
+`TUBER_INVIDIOUS_URLS` names other instances, separated by commas.
+
+yt-dlp and Deno are kept in `/opt/tuber/tools` and refreshed daily by the update
+timer, each checked against the checksum its release publishes. That runs their
+newest release as `tuber`, without your tokens in its environment.
 
 ## A paid trial run
 
@@ -110,6 +138,7 @@ what code runs with your tokens.
 
 - Accounts `tuber` (runs the agent, state in `/var/lib/tuber`) and
   `tuber-build` (builds new versions, cannot read the secrets).
+- The `ffmpeg` package, and yt-dlp and Deno in `/opt/tuber/tools`.
 - Secrets in `/etc/tuber/tuber.env`, readable by root and `tuber`.
 - Node 22 in `/opt/tuber/node`, releases in `/opt/tuber/releases`.
 - `tuber.service`, `tuber-update.service` and `tuber-update.timer`.

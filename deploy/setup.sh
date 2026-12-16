@@ -147,7 +147,7 @@ cd /
 say "Packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq </dev/null
-apt-get install -y -qq git curl ca-certificates xz-utils openssh-client sudo procps </dev/null >/dev/null
+apt-get install -y -qq git curl ca-certificates xz-utils unzip ffmpeg openssh-client sudo procps </dev/null >/dev/null
 
 say "Accounts"
 id tuber >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --shell /usr/sbin/nologin tuber
@@ -155,7 +155,7 @@ id tuber-build >/dev/null 2>&1 || useradd --system --user-group --home-dir "$BUI
 install -d -o tuber -g tuber -m 0700 "$STATE"
 install -d -o tuber-build -g tuber-build -m 0700 "$BUILD_HOME"
 install -d -o root -g root -m 0755 "$ETC" "$LIB" "$OPT"
-install -d -o tuber-build -g tuber-build -m 0755 "$OPT/releases" "$OPT/live"
+install -d -o tuber-build -g tuber-build -m 0755 "$OPT/releases" "$OPT/live" "$OPT/tools"
 # Never replaced: a build or switch may be holding it.
 [ -e "$OPT/activate.lock" ] || install -o root -g root -m 0644 /dev/null "$OPT/activate.lock"
 
@@ -180,7 +180,7 @@ if [ "$("$OPT/node/bin/node" -p 'process.versions.node.split(".")[0]' 2>/dev/nul
 fi
 
 say "Scripts and services"
-install -o root -g root -m 0755 "$HERE/deploy/release.sh" "$HERE/deploy/update.sh" "$HERE/deploy/activate.sh" "$LIB/"
+install -o root -g root -m 0755 "$HERE/deploy/release.sh" "$HERE/deploy/update.sh" "$HERE/deploy/activate.sh" "$HERE/deploy/tools.sh" "$LIB/"
 install -o root -g root -m 0755 "$HERE/deploy/tuber-run" /usr/local/bin/tuber-run
 install -o root -g root -m 0644 "$HERE"/deploy/systemd/* /etc/systemd/system/
 
@@ -189,6 +189,11 @@ printf '%s ALL=(tuber) NOPASSWD: /usr/local/bin/tuber-run\n' "$OWNER" >"$rule"
 visudo -cqf "$rule" || die "the sudo rule did not pass visudo"
 install -o root -g root -m 0440 "$rule" /etc/sudoers.d/tuber
 rm -f "$rule"
+
+say "yt-dlp and Deno"
+# Only YouTube needs them, so a download that fails does not stop the install.
+sudo -u tuber-build -H "$LIB/tools.sh" --now </dev/null ||
+  echo "They could not be installed; the update timer tries again within a day."
 
 say "Build this checkout (${HEAD_SHA:0:12})"
 # Running this script again is asking for a version that did not come up once more.

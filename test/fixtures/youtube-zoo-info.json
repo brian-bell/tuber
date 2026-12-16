@@ -1,0 +1,50 @@
+{
+ "id": "jNQXAC9IVRw",
+ "title": "Me at the zoo",
+ "channel": "jawed",
+ "upload_date": "20050424",
+ "duration": 19,
+ "language": null,
+ "live_status": "not_live",
+ "chapters": [
+  {
+   "start_time": 0,
+   "title": "Intro",
+   "end_time": 5
+  },
+  {
+   "start_time": 5,
+   "title": "The cool thing",
+   "end_time": 17
+  },
+  {
+   "start_time": 17,
+   "title": "End",
+   "end_time": 19
+  }
+ ],
+ "subtitles": {
+  "en": [
+   {
+    "ext": "vtt"
+   }
+  ],
+  "de": [
+   {
+    "ext": "vtt"
+   }
+  ]
+ },
+ "automatic_captions": {
+  "en": [
+   {
+    "ext": "vtt"
+   }
+  ],
+  "de": [
+   {
+    "ext": "vtt"
+   }
+  ]
+ }
+}

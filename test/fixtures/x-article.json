@@ -1,0 +1,159 @@
+{
+ "code": 200,
+ "status": {
+  "type": "status",
+  "id": "2069465879696576844",
+  "url": "https://x.com/EngramLab/status/2069465879696576844",
+  "text": "",
+  "created_at": "Tue Jun 23 17:01:29 +0000 2026",
+  "author": {
+   "screen_name": "EngramLab",
+   "name": "Engram"
+  },
+  "article": {
+   "title": "Introducing Engram: Scaling compute on your context",
+   "preview_text": "We’re Engram. We’re building AI that learns from you and deeply understands your work.\nToday’s AI models don’t understand what you do. Not really. Everything models know comes from their training –",
+   "content": {
+    "blocks": [
+     {
+      "type": "unstyled",
+      "text": "We’re Engram. We’re building AI that learns from you and deeply understands your work.",
+      "entityRanges": []
+     },
+     {
+      "type": "unstyled",
+      "text": "But as we all know by now, this paradigm isn’t perfect: as our contexts grow, models become more expensive and more confused. Individual users already generate far too much data for a model to process. And reading is shallow and temporary; even when the model does see your context, it forgets everything the moment you close the chat. Right now, models do not learn from this data. This means they can’t automatically get better at the things you use them for.",
+      "entityRanges": [
+       {
+        "key": 0,
+        "length": 14,
+        "offset": 92
+       },
+       {
+        "key": 1,
+        "length": 13,
+        "offset": 111
+       }
+      ]
+     },
+     {
+      "type": "unordered-list-item",
+      "text": "With @NotionHQ, we're building Custom Agents that understand large Notion workspaces.",
+      "entityRanges": []
+     },
+     {
+      "type": "unordered-list-item",
+      "text": "With @harvey, we're developing models that internalize the knowledge of an entire firm and can search and find precedents across many client matters.",
+      "entityRanges": []
+     },
+     {
+      "type": "unordered-list-item",
+      "text": "With @Microsoft, we are piloting Engram models inside M365 to deliver cost-efficient, customized agents for their enterprise customers.",
+      "entityRanges": []
+     }
+    ],
+    "entityMap": [
+     {
+      "key": "1",
+      "value": {
+       "data": {
+        "url": "https://www.trychroma.com/research/context-rot"
+       },
+       "mutability": "Mutable",
+       "type": "LINK"
+      }
+     },
+     {
+      "key": "0",
+      "value": {
+       "data": {
+        "url": "https://www.derekthompson.org/p/the-great-ai-cost-panic-of-2026"
+       },
+       "mutability": "Mutable",
+       "type": "LINK"
+      }
+     }
+    ]
+   }
+  }
+ },
+ "thread": [
+  {
+   "type": "status",
+   "id": "2069465879696576844",
+   "url": "https://x.com/EngramLab/status/2069465879696576844",
+   "text": "",
+   "created_at": "Tue Jun 23 17:01:29 +0000 2026",
+   "author": {
+    "screen_name": "EngramLab",
+    "name": "Engram"
+   },
+   "article": {
+    "title": "Introducing Engram: Scaling compute on your context",
+    "preview_text": "We’re Engram. We’re building AI that learns from you and deeply understands your work.\nToday’s AI models don’t understand what you do. Not really. Everything models know comes from their training –",
+    "content": {
+     "blocks": [
+      {
+       "type": "unstyled",
+       "text": "We’re Engram. We’re building AI that learns from you and deeply understands your work.",
+       "entityRanges": []
+      },
+      {
+       "type": "unstyled",
+       "text": "But as we all know by now, this paradigm isn’t perfect: as our contexts grow, models become more expensive and more confused. Individual users already generate far too much data for a model to process. And reading is shallow and temporary; even when the model does see your context, it forgets everything the moment you close the chat. Right now, models do not learn from this data. This means they can’t automatically get better at the things you use them for.",
+       "entityRanges": [
+        {
+         "key": 0,
+         "length": 14,
+         "offset": 92
+        },
+        {
+         "key": 1,
+         "length": 13,
+         "offset": 111
+        }
+       ]
+      },
+      {
+       "type": "unordered-list-item",
+       "text": "With @NotionHQ, we're building Custom Agents that understand large Notion workspaces.",
+       "entityRanges": []
+      },
+      {
+       "type": "unordered-list-item",
+       "text": "With @harvey, we're developing models that internalize the knowledge of an entire firm and can search and find precedents across many client matters.",
+       "entityRanges": []
+      },
+      {
+       "type": "unordered-list-item",
+       "text": "With @Microsoft, we are piloting Engram models inside M365 to deliver cost-efficient, customized agents for their enterprise customers.",
+       "entityRanges": []
+      }
+     ],
+     "entityMap": [
+      {
+       "key": "1",
+       "value": {
+        "data": {
+         "url": "https://www.trychroma.com/research/context-rot"
+        },
+        "mutability": "Mutable",
+        "type": "LINK"
+       }
+      },
+      {
+       "key": "0",
+       "value": {
+        "data": {
+         "url": "https://www.derekthompson.org/p/the-great-ai-cost-panic-of-2026"
+        },
+        "mutability": "Mutable",
+        "type": "LINK"
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

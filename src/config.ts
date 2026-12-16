@@ -3,6 +3,8 @@ import { registerSecret } from "./log.js";
 export const DEFAULT_MODEL = "anthropic:claude-opus-5-5";
 export const DEFAULT_READINGLITE_URL = "https://readinglite.ai";
 export const DEFAULT_TELEGRAM_URL = "https://api.telegram.org";
+// Few public instances still answer their API; this one did in December 2026.
+export const DEFAULT_INVIDIOUS_URLS = "https://yt.chocolatemoo53.com";
 
 export interface Config {
   readingLiteUrl: string;
@@ -17,6 +19,9 @@ export interface Config {
   keys: Partial<Record<"anthropic" | "openai" | "google" | "xai" | "compatible", string>>;
   compatibleBaseUrl: string | undefined;
   stateDir: string;
+  // Where setup puts yt-dlp and Deno.
+  toolsDir: string;
+  invidiousUrls: string[];
   // A paid trial run's spending limit is on: see trial.ts.
   trial: boolean;
 }
@@ -63,6 +68,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     compatibleBaseUrl: read("TUBER_COMPATIBLE_BASE_URL"),
     stateDir: read("TUBER_STATE_DIR") ?? "/var/lib/tuber",
     trial: trial === "on",
+    toolsDir: read("TUBER_TOOLS_DIR") ?? "/opt/tuber/tools",
+    invidiousUrls: (read("TUBER_INVIDIOUS_URLS") ?? DEFAULT_INVIDIOUS_URLS)
+      .split(/[\s,]+/)
+      .map((url) => secureUrl("TUBER_INVIDIOUS_URLS", url)),
   };
   for (const value of [config.readingLiteToken, config.telegramToken, ...Object.values(config.keys)]) {
     registerSecret(value);

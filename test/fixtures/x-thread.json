@@ -1,0 +1,55 @@
+{
+ "code": 200,
+ "status": {
+  "type": "status",
+  "id": "1002103360646823936",
+  "url": "https://x.com/naval/status/1002103360646823936",
+  "text": "How to Get Rich (without getting lucky):",
+  "created_at": "Thu May 31 08:23:54 +0000 2018",
+  "author": {
+   "screen_name": "naval",
+   "name": "Naval"
+  }
+ },
+ "thread": [
+  {
+   "type": "status",
+   "id": "1002103360646823936",
+   "url": "https://x.com/naval/status/1002103360646823936",
+   "text": "How to Get Rich (without getting lucky):",
+   "created_at": "Thu May 31 08:23:54 +0000 2018",
+   "author": {
+    "screen_name": "naval",
+    "name": "Naval"
+   }
+  },
+  {
+   "type": "status",
+   "id": "1002103497725173760",
+   "url": "https://x.com/naval/status/1002103497725173760",
+   "text": "Seek wealth, not money or status. Wealth is having assets that earn while you sleep. Money is how we transfer time and wealth. Status is your place in the social hierarchy.",
+   "created_at": "Thu May 31 08:24:26 +0000 2018",
+   "author": {
+    "screen_name": "naval",
+    "name": "Naval"
+   },
+   "replying_to": {
+    "status": "1002103360646823936"
+   }
+  },
+  {
+   "type": "status",
+   "id": "1002103559276478464",
+   "url": "https://x.com/naval/status/1002103559276478464",
+   "text": "Understand that ethical wealth creation is possible. If you secretly despise wealth, it will elude you.",
+   "created_at": "Thu May 31 08:24:41 +0000 2018",
+   "author": {
+    "screen_name": "naval",
+    "name": "Naval"
+   },
+   "replying_to": {
+    "status": "1002103497725173760"
+   }
+  }
+ ]
+}

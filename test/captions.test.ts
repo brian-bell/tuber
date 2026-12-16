@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { MockLanguageModelV4 } from "ai/test";
+import { parseLink } from "../src/links.js";
+import { Fetchers } from "../src/sources/index.js";
+import { runner, type Run } from "../src/sources/run.js";
+import { says } from "./models.js";
+import { fixture, web } from "./sources.js";
+
+// Intent: the agent's spec, "X burned-in captions by yt-dlp, an ffmpeg crop and
+// the model reading frames, never speech-to-text", and the remit's "never
+// invent body text or transcripts".
+
+const VIDEO_POST = "https://x.com/rohanpaul_ai/status/2133327439912976450";
+const CAPTIONS = "the first three years of the business, we thought it was growing really fast";
+
+// ffmpeg writing one sample and one image of strips; their bytes stand for frames.
+const ffmpeg: Run = async (_command, args, { cwd }) => {
+  await writeFile(join(cwd, args.at(-1)!.replace("%04d", "0001")), "jpeg");
+  return "";
+};
+
+function read(model: MockLanguageModelV4 | string, run: Run = ffmpeg) {
+  const { fetch } = web({ "api.fxtwitter.com": fixture("x-video.json"), "video.twimg.com": "mp4" });
+  const captionModel = () => (typeof model === "string" ? model : { model, reasoning: "low" as const });
+  return new Fetchers({ toolsDir: "/nonexistent", invidiousUrls: [], captionModel, fetch, run }).document(parseLink(VIDEO_POST)!);
+}
+
+function answers(...texts: string[]) {
+  return new MockLanguageModelV4({ doGenerate: texts.map(says) });
+}
+
+test("a captioned video's words come from its frames, read by a model with no tools", async () => {
+  const model = answers('{"captions":true,"top":0.78,"bottom":0.95}', CAPTIONS);
+  const { markdown, notices } = await read(model);
+
+  assert.match(markdown, /### Video 1 \(1:01\): burned-in captions\n\n> Read from the video's frames by a model/);
+  assert.ok(markdown.includes(CAPTIONS));
+  assert.deepEqual(notices, []);
+  assert.equal(model.doGenerateCalls.length, 2);
+  for (const call of model.doGenerateCalls) assert.equal(call.tools, undefined);
+});
+
+test("a video with no burned-in captions gets no transcript of any kind", async () => {
+  const model = answers('{"captions":false}');
+  const { markdown } = await read(model);
+
+  assert.match(markdown, /Video 1 \(1:01\) has no burned-in captions, so there is no transcript of it\./);
+  assert.equal(model.doGenerateCalls.length, 1);
+});
+
+test("with no model to read frames, the post is kept and both it and the reply say what is missing", async () => {
+  const { markdown, notices } = await read("no model is ready to read frames");
+
+  assert.match(markdown, /AWS's AI business is growing/);
+  assert.match(markdown, /its captions were not read, because no model is ready to read frames\./);
+  assert.deepEqual(notices, ["Captions of video 1 (1:01) were not read: no model is ready to read frames."]);
+});
+
+test("captions that could not be read for now fail the import, so a resend reads them", async () => {
+  const cut = new MockLanguageModelV4({
+    doGenerate: [
+      says('{"captions":true,"top":0.78,"bottom":0.95}'),
+      { ...says("the first three years of the busi"), finishReason: { unified: "length", raw: "max_tokens" } },
+    ],
+  });
+
+  await assert.rejects(read(cut), /nothing was staged; send the link again later/);
+});
+
+// Intent: the remit's "never print tokens": these programs read strangers'
+// pages and videos.
+test("yt-dlp and ffmpeg are run with no token or key in their environment", async (t) => {
+  process.env.ANTHROPIC_API_KEY = "sk-ant-test-000000";
+  process.env.TUBER_READINGLITE_TOKEN = "rl_test_000000";
+  t.after(() => {
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.TUBER_READINGLITE_TOKEN;
+  });
+
+  const env = await runner("/opt/tuber/tools")("env", [], { cwd: "/", timeoutMs: 10_000 });
+
+  assert.deepEqual(env.trim().split("\n").map((line) => line.split("=")[0]).sort(), ["HOME", "LANG", "PATH"]);
+});

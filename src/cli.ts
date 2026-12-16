@@ -7,10 +7,11 @@ import { DeleteGate } from "./gate.js";
 import { formatImport, Importer } from "./importer.js";
 import { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
-import { runChecks } from "./model/checks.js";
-import { createModel, parseSpec } from "./model/providers.js";
+import { checkResult, runChecks } from "./model/checks.js";
+import { createModel, hasKey, parseSpec, type Model } from "./model/providers.js";
 import { ReadingLiteClient } from "./readinglite.js";
-import { activeModel, statusReport } from "./status.js";
+import { Fetchers } from "./sources/index.js";
+import { activeModel, modelLine, statusReport } from "./status.js";
 import { TelegramClient } from "./telegram.js";
 import { trialFetch } from "./trial.js";
 import { COMMIT } from "./version.js";
@@ -24,6 +25,16 @@ const USAGE = `usage: tuber <command>
 function readingLite(config: Config): ReadingLiteClient {
   if (!config.readingLiteToken) throw new Error("TUBER_READINGLITE_TOKEN is not set");
   return new ReadingLiteClient(config.readingLiteUrl, config.readingLiteToken);
+}
+
+// The same rule chat follows: the chosen model, with its key, once checked.
+function captionModel(config: Config, ledger: Ledger): Model | string {
+  const id = activeModel(config, ledger);
+  const spec = parseSpec(id);
+  if (!spec || !hasKey(config, spec.provider) || !checkResult(config, ledger, spec)) {
+    return `no model is ready to read frames (${modelLine(config, ledger)})`;
+  }
+  return createModel(config, spec, trialFetch(ledger, config.trial, spec.id));
 }
 
 async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
@@ -55,11 +66,16 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       return 0;
     }
     const client = readingLite(config);
-    const importer = new Importer(client, ledger, { baseUrl: config.readingLiteUrl });
+    const sources = new Fetchers({
+      toolsDir: config.toolsDir,
+      invidiousUrls: config.invidiousUrls,
+      captionModel: () => captionModel(config, ledger),
+    });
+    const importer = new Importer(client, ledger, { baseUrl: config.readingLiteUrl, sources });
     if (command === "import") {
       const result = await importer.import(argument!);
       console.log(formatImport(result));
-      return result.status === "ready" ? 0 : 1;
+      return result.status === "ready" || result.status === "staged" ? 0 : 1;
     }
 
     if (!config.telegramToken || !config.telegramOwnerId) {
