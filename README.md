@@ -56,8 +56,8 @@ requests. It does not put a ceiling on a whole run.
 command, lifts the limit and clears its count, and sends no model request. With
 `--forget <name>:<sha256 of its value>` it also removes that setting, and it
 changes nothing if the setting now holds another value. Setup with `--trial`
-and `--check-settings <script>` runs the script after the keys are entered and
-starts nothing unless it succeeds.
+and `--check-settings <script>` reads the script before anything changes, runs
+it after the keys are entered and starts nothing unless it succeeds.
 `sudo deploy/setup.sh` then starts the bot again, without a limit. Only one run
 of setup can be open at a time, so finish or stop a waiting one first.
 

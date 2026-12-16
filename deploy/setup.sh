@@ -11,8 +11,8 @@
 # trial run's spending limit on model requests. Only --end-trial lifts it, and
 # that leaves the bot stopped. --reading-token-file takes the reading-lite token
 # from that file, over any kept one and its expiry day, and asks for neither.
-# With --trial, --check-settings runs that script once the keys are entered and
-# starts nothing unless it succeeds. With --end-trial, each --forget removes that
+# With --trial, --check-settings reads that script before anything changes, runs
+# it once the keys are entered and starts nothing unless it succeeds. With --end-trial, each --forget removes that
 # setting, and changes nothing at all if it now holds another value.
 set -euo pipefail
 
@@ -69,6 +69,13 @@ if [ -n "$TOKEN_FILE" ]; then
   case "$given_token" in "" | *[[:space:]\"\'\#\\]*) die "--reading-token-file must hold one token and nothing else" ;; esac
 fi
 
+# Read now too: a path that turns out unusable must not do so after the keys are
+# stored, and an edit while the questions wait must not change what runs as root.
+check=""
+if [ -n "$CHECK_SETTINGS" ]; then
+  check="$(cat -- "$CHECK_SETTINGS" 2>/dev/null)" && [ -n "$check" ] || die "--check-settings cannot be read"
+fi
+
 [ "$(id -u)" = 0 ] || die "run with sudo"
 OWNER="${SUDO_USER:-}"
 [ -n "$OWNER" ] && [ "$OWNER" != root ] || die "run with sudo from your own account, not as root"
@@ -77,11 +84,14 @@ OWNER="${SUDO_USER:-}"
 
 # One run at a time: a run waiting at its questions would otherwise start the bot
 # after another had ended the trial, and so without its limit. Only root can open
-# the file, so no other account can hold a run off.
-mask="$(umask)"
-umask 077
-exec 8>>/run/tuber-setup.lock
-umask "$mask"
+# the file, so no other account can hold a run off. A caller that must keep other
+# runs out around this one holds the lock already and hands it down as fd 8.
+if ! [ /proc/self/fd/8 -ef /run/tuber-setup.lock ]; then
+  mask="$(umask)"
+  umask 077
+  exec 8>>/run/tuber-setup.lock
+  umask "$mask"
+fi
 flock -n 8 || die "another run of this script is still open; finish or stop it first"
 
 # Around a change of the trial switch. An activation in flight is waited out and
@@ -252,7 +262,7 @@ ask XAI_API_KEY "xAI API key (optional)" secret
 # it and before anything can use it: a trial has stopped the bot and unlinked the
 # release.
 if [ -n "$CHECK_SETTINGS" ]; then
-  bash "$CHECK_SETTINGS" || die "the settings were not accepted; nothing is started"
+  bash -c "$check" || die "the settings were not accepted; nothing is started"
 fi
 
 # Runs the installed program's own settings check, so the token goes only to an

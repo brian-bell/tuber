@@ -72,10 +72,14 @@ test("a token file without exactly one token is refused without printing it", (t
 // Intent: a trial checks the keys it was given before it starts anything, and
 // ending one removes only the values its caller names. Neither step may be
 // skipped without a word because it was asked for in the wrong mode or shape.
-test("the trial's check and removal steps are refused outside their mode", () => {
+test("the trial's check and removal steps are refused outside their mode", (t) => {
   const run = (...args: string[]) =>
     spawnSync("bash", [script, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } }).stderr;
   const entry = `GEMINI_API_KEY:${"0".repeat(64)}`;
+  const dir = mkdtempSync(join(tmpdir(), "tuber-check-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  writeFileSync(join(dir, "check.sh"), "true\n");
+  writeFileSync(join(dir, "empty.sh"), "");
 
   assert.match(run("--check-settings", "/check.sh"), /--check-settings goes with --trial/);
   assert.match(run("--trial", "--forget", entry), /--forget goes with --end-trial/);
@@ -83,6 +87,9 @@ test("the trial's check and removal steps are refused outside their mode", () =>
   assert.match(bare, /--forget takes <name>:<sha256 of its value>/);
   assert.doesNotMatch(bare, /s3cret/);
   // Stops at the next check, which this account does not meet.
-  assert.match(run("--trial", "--check-settings", "/check.sh"), /run with sudo/);
+  for (const path of [join(dir, "missing.sh"), join(dir, "empty.sh"), dir]) {
+    assert.match(run("--trial", "--check-settings", path), /--check-settings cannot be read/, path);
+  }
+  assert.match(run("--trial", "--check-settings", join(dir, "check.sh")), /run with sudo/);
   assert.match(run("--end-trial", "--forget", entry), /run with sudo/);
 });
