@@ -14,7 +14,9 @@
 # --reading-token-file takes the reading-lite token from that file, over any kept
 # one and its expiry day, and asks for neither. With --trial, --check-settings
 # reads that script before anything changes, runs it once the keys are entered and
-# starts nothing unless it succeeds. With --end-trial, each --forget removes that
+# starts nothing unless it succeeds. A Google key typed during --trial has its
+# sha256 kept as TUBER_TRIAL_GOOGLE_KEY, so the caller can tell it from a later
+# one. With --end-trial, each --forget removes that
 # setting, and changes nothing at all if it now holds another value.
 set -euo pipefail
 
@@ -127,7 +129,7 @@ if [ "$TRIAL" = off ]; then
   end_commands
   # Removed while the limit is still set, so a run cut short leaves it on.
   for entry in ${FORGET[@]+"${FORGET[@]}"}; do sed -i "/^${entry%:*}=/d" "$ENV_FILE"; done
-  sed -i -e '/^TUBER_TRIAL=/d' -e '/^TUBER_TRIAL_ID=/d' "$ENV_FILE"
+  sed -i -e '/^TUBER_TRIAL=/d' -e '/^TUBER_TRIAL_ID=/d' -e '/^TUBER_TRIAL_GOOGLE_KEY=/d' "$ENV_FILE"
   release_activation
   sudo -u tuber /usr/local/bin/tuber-run status || true
   echo "The trial limit is off and the bot is stopped. Run setup again without options to start it."
@@ -228,7 +230,8 @@ if [ "$TRIAL" = on ]; then
   systemctl stop tuber.service
   sudo -u tuber-build rm -f "$OPT/live/current"
   end_commands
-  store TUBER_TRIAL_ID "${TUBER_TRIAL_ID:-$(cat /proc/sys/kernel/random/uuid)}" TUBER_TRIAL on
+  # An earlier trial's note of its Google key does not carry into this one.
+  store TUBER_TRIAL_ID "${TUBER_TRIAL_ID:-$(cat /proc/sys/kernel/random/uuid)}" TUBER_TRIAL on TUBER_TRIAL_GOOGLE_KEY ""
   release_activation
 fi
 
@@ -246,7 +249,16 @@ ask() {
     [ -z "$value" ] && return 0
     case "$value" in
       *[[:space:]\"\'\#\\]*) echo "That has a space or a quote in it; paste only the value." ;;
-      *) store "$name" "$value"; return 0 ;;
+      *)
+        # One write: a run cut short at a later question must not leave a trial's
+        # key that nothing can tell was typed for it.
+        if [ "$TRIAL:$name" = on:GEMINI_API_KEY ]; then
+          store "$name" "$value" TUBER_TRIAL_GOOGLE_KEY "$(printf %s "$value" | sha256sum | cut -d' ' -f1)"
+        else
+          store "$name" "$value"
+        fi
+        return 0
+        ;;
     esac
   done
 }
