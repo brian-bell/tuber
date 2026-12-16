@@ -6,4 +6,4 @@ case "${1:-}" in
   *) echo "usage: tuber-run import <url> | status | check [provider:model]" >&2; exit 2 ;;
 esac
 cd /var/lib/tuber || exit 1
-exec /opt/tuber/node/bin/node --env-file=/etc/tuber/tuber.env /opt/tuber/live/current/dist/src/cli.js "$@"
+exec /opt/tuber/node/bin/node --disable-warning=ExperimentalWarning --env-file=/etc/tuber/tuber.env /opt/tuber/live/current/dist/src/cli.js "$@"

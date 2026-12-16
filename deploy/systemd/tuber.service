@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 [Service]
 User=tuber
 WorkingDirectory=/var/lib/tuber
-ExecStart=/opt/tuber/node/bin/node --env-file=/etc/tuber/tuber.env /opt/tuber/live/current/dist/src/cli.js bot
+ExecStart=/opt/tuber/node/bin/node --disable-warning=ExperimentalWarning --env-file=/etc/tuber/tuber.env /opt/tuber/live/current/dist/src/cli.js bot
 Restart=always
 RestartSec=10
 # An import in progress finishes before a restart.

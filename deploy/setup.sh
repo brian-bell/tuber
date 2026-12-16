@@ -138,8 +138,9 @@ telegram_owner() {
   local token base
   token="$(current TUBER_TELEGRAM_TOKEN)"
   base="$(current TUBER_TELEGRAM_URL)"
-  printf 'url = "%s/bot%s/getUpdates"\n' "${base:-https://api.telegram.org}" "$token" |
-    curl -fsS -K - |
+  local updates
+  updates="$(printf 'url = "%s/bot%s/getUpdates"\n' "${base:-https://api.telegram.org}" "$token" | curl -fsS -K -)" || return 1
+  printf '%s' "$updates" |
     "$OPT/node/bin/node" -e '
       let body = "";
       process.stdin.on("data", (d) => (body += d)).on("end", () => {
@@ -154,7 +155,7 @@ if [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -z "$(current TUBER_TELEGRAM_OW
   read -rp "Send your bot any message from your phone, then press Enter: " _ || true
   found="$(telegram_owner || true)"
   if [ -z "$found" ]; then
-    echo "No message arrived. Run this script again after sending one."
+    echo "No message was found. Send the bot one, then run this script again."
   else
     read -rp "Answer only the account ${found#* } (${found%% *})? [y/N] " yes || true
     [ "${yes:-}" = y ] && store TUBER_TELEGRAM_OWNER_ID "${found%% *}"

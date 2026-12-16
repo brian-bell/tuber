@@ -8,6 +8,7 @@ repo="$1"
 sha="$2"
 opt=/opt/tuber
 export PATH="$opt/node/bin:$PATH"
+export npm_config_update_notifier=false
 
 live="$(readlink "$opt/live/current" 2>/dev/null || true)"
 [ "$live" != "$opt/releases/$sha" ] || exit 0
