@@ -83,7 +83,7 @@ shows the result.
 
 With `--reading-token-file <file>` it takes the reading-lite token from that file
 instead of asking, in place of any kept one, and refuses to go on unless the file
-holds exactly one.
+holds exactly one. It drops a kept expiry day with it and does not ask for one.
 
 To have new versions installed by themselves, name where they come from:
 

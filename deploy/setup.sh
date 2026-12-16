@@ -9,7 +9,7 @@
 # versions come from; without it nothing updates by itself. --trial puts a paid
 # trial run's spending limit on model requests. Only --end-trial lifts it, and
 # that leaves the bot stopped. --reading-token-file takes the reading-lite token
-# from that file, over any kept one, and does not ask for it.
+# from that file, over any kept one and its expiry day, and asks for neither.
 set -euo pipefail
 
 ETC=/etc/tuber
@@ -212,10 +212,12 @@ echo "computer and sent only to its own service: reading-lite, Telegram or the m
 echo "Enter skips what you do not have."
 if [ -n "$given_token" ]; then
   store TUBER_READINGLITE_TOKEN "$given_token"
+  # A kept expiry day belongs to the token this one replaces.
+  store TUBER_READINGLITE_TOKEN_EXPIRES ""
 else
   ask TUBER_READINGLITE_TOKEN "reading-lite API token (read, write, import and delete)" secret
+  ask TUBER_READINGLITE_TOKEN_EXPIRES "The day that token expires, as YYYY-MM-DD" plain
 fi
-ask TUBER_READINGLITE_TOKEN_EXPIRES "The day that token expires, as YYYY-MM-DD" plain
 ask TUBER_TELEGRAM_TOKEN "Telegram bot token from @BotFather" secret
 ask ANTHROPIC_API_KEY "Anthropic API key" secret
 ask GEMINI_API_KEY "Google Gemini API key (optional)" secret
