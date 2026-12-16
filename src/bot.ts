@@ -10,8 +10,7 @@ import { runTurn, type AgentDeps, type Exchange } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
 import { browserFetch, type Fetch } from "./repair/browser.js";
-import { modelPick } from "./repair/model-pick.js";
-import type { Failure, Fix } from "./repair/pick.js";
+import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
 import type { ReadingLite } from "./readinglite.js";
 import { activeModel, modelLine, providerLine, statusReport, usableModel } from "./status.js";
@@ -183,15 +182,11 @@ export class Bot {
       importer,
       baseUrl: config.readingLiteUrl,
       fetchPage: fetchPage ?? browserFetch(config.browserSocket),
-      pickUnknown: (failure) => this.pickUnknown(failure),
+      pickUnknown: unknownPicker(
+        () => usableModel(config, this.deps.ledger),
+        (spec) => this.model(spec),
+      ),
     });
-  }
-
-  // The same model, and on the same terms, as one that reads free text.
-  private pickUnknown(failure: Failure): Promise<Fix | null> {
-    const spec = usableModel(this.deps.config, this.deps.ledger);
-    if (!spec) throw new Error(`${failure.code} has no rule, and the model is unavailable`);
-    return modelPick(this.model(spec), failure);
   }
 
   private remember(user: string, reply: string): void {

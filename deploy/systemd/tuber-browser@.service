@@ -12,8 +12,8 @@ StandardError=journal
 RuntimeMaxSec=120
 MemoryMax=1500M
 
-# A page chooses what it loads, so the browser reaches the internet and not this
-# machine or the network around it. 127.0.0.53 is the system's name resolver.
+# A page chooses what it loads, so the browser is kept from loopback and private
+# addresses. 127.0.0.53 is the system's name resolver.
 IPAddressAllow=127.0.0.53
 IPAddressDeny=localhost link-local multicast 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 fc00::/7
 

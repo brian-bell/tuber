@@ -12,7 +12,7 @@ import { createModel, parseSpec } from "./model/providers.js";
 import { parseCommand } from "./command.js";
 import { ReadingLiteClient, type ReadingLite } from "./readinglite.js";
 import { browserFetch } from "./repair/browser.js";
-import { modelPick } from "./repair/model-pick.js";
+import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
 import { Fetchers } from "./sources/index.js";
 import { captionModel } from "./sources/model.js";
@@ -40,11 +40,10 @@ function repairer(config: Config, client: ReadingLite, importer: Importer, ledge
     importer,
     baseUrl: config.readingLiteUrl,
     fetchPage: browserFetch(config.browserSocket),
-    pickUnknown: async (failure) => {
-      const spec = usableModel(config, ledger);
-      if (!spec) throw new Error(`${failure.code} has no rule, and the model is unavailable`);
-      return modelPick(createModel(config, spec, trialFetch(ledger, config.trial, spec.id)), failure);
-    },
+    pickUnknown: unknownPicker(
+      () => usableModel(config, ledger),
+      (spec) => createModel(config, spec, trialFetch(ledger, config.trial, spec.id)),
+    ),
   });
 }
 

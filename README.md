@@ -51,7 +51,7 @@ inbox's size limit with a note saying so.
 
 The browser runs in a service of its own, under an account that cannot read your
 tokens, started for one page at a time. It reaches the internet but not this
-machine or your home network.
+machine's own loopback or private network addresses.
 
 ## The model
 
