@@ -81,7 +81,8 @@ sudo deploy/setup.sh
 ```
 
 It asks for the tokens and keys, then for one message to your bot so it can
-learn which account to answer. Run it again at any time to change a value;
+learn which account to answer. It asks again until you confirm an account; `s`
+skips, which leaves the bot off. Run it again at any time to change a value;
 Enter keeps the current one. The bot checks its model as it starts, and `status`
 shows the result.
 

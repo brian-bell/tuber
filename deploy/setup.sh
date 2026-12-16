@@ -305,14 +305,24 @@ telegram_owner() {
 if [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -z "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
   say "Your Telegram account"
   systemctl stop tuber.service 2>/dev/null || true
-  read -rp "Send your bot any message from your phone, then press Enter: " _ || true
-  found="$(telegram_owner || true)"
-  if [ -z "$found" ]; then
-    echo "No message was found. Send the bot one, then run this script again."
-  else
-    read -rp "Answer only the account ${found#* } (${found%% *})? [y/N] " yes || true
-    [ "${yes:-}" = y ] && store TUBER_TELEGRAM_OWNER_ID "${found%% *}"
-  fi
+  # Asked again rather than given up: a message that has not arrived yet, or
+  # another person's, would otherwise cost a whole new run.
+  ask_message="Send your bot any message from your phone, then press Enter"
+  while read -rp "$ask_message (s skips): " answer && [ "$answer" != s ]; do
+    found="$(telegram_owner || true)"
+    if [ -z "$found" ]; then
+      ask_message="No message was found. Send the bot one, then press Enter"
+      continue
+    fi
+    read -rp "Answer only the account ${found#* } (${found%% *})? [y/N] " yes || break
+    case "$yes" in
+      [yY] | [yY][eE][sS])
+        store TUBER_TELEGRAM_OWNER_ID "${found%% *}"
+        break
+        ;;
+    esac
+    ask_message="Send the bot a message from your own account, then press Enter"
+  done
 fi
 
 say "Updates"
