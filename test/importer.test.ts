@@ -105,3 +105,27 @@ test("a video or post saved under an unguessed address is found by its id", asyn
   await tuber.import("https://x.com/paulg/status/1700000000000000001");
   assert.deepEqual(library.submitted, ["https://x.com/paulg/status/1700000000000000001"]);
 });
+
+// Intent: the review's ruling on the paid trial's cleanup: it deletes only
+// readings an import is confirmed to have created.
+test("only a reading the import added is named as added", async (t) => {
+  const written: string[] = [];
+  t.mock.method(console, "error", (line: string) => written.push(line));
+  const library = new Library();
+  library.add({ id: "rd_saved", status: "ready", url: "https://paulgraham.com/greatwork.html" });
+  library.add({ id: "rd_old", status: "failed", url: "https://paulgraham.com/think.html" });
+  // Saved on the website between the agent's look for it and its submission.
+  const submit = library.submitUrl.bind(library);
+  t.mock.method(library, "submitUrl", (url: string) => {
+    if (url.endsWith("/nerds.html")) library.add({ id: "rd_meanwhile", status: "ready", url });
+    return submit(url);
+  });
+  const imports = importer(library);
+
+  await imports.import("https://paulgraham.com/greatwork.html");
+  await imports.import("https://paulgraham.com/nerds.html");
+  await imports.import("https://paulgraham.com/think.html");
+  const added = await imports.import("https://paulgraham.com/kids.html");
+
+  assert.deepEqual(written, [`added to the library: ${added.id}`]);
+});

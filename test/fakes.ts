@@ -37,11 +37,13 @@ export class Library implements ReadingLite {
     this.submitted.push(url);
     const saved = await this.lookup(url);
     const id = saved ?? `rd_new${this.next++}`;
-    if (!saved || this.readings.get(id)!.status === "failed") {
+    const retried = saved !== null && this.readings.get(id)!.status === "failed";
+    if (!saved || retried) {
       this.add({ id, url, status: "pending", title: "How to do great work", tldr: "Pick work you are curious about." });
       this.steps.set(id, [...this.processing]);
     }
-    return { id, existing: saved !== null };
+    // reading-lite answers a retried failed reading as accepted, not as existing.
+    return { id, existing: saved !== null && !retried };
   }
 
   async getReading(id: string): Promise<Reading | null> {

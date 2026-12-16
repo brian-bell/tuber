@@ -51,11 +51,26 @@ OWNER="${SUDO_USER:-}"
 . /etc/os-release
 [ "${UBUNTU_CODENAME:-}" = noble ] || die "this script is for Linux Mint 22 or Ubuntu 24.04"
 
+# Around a change of the trial switch. An activation in flight is waited out and
+# held off until release_activation: it could start the bot again. A command
+# already running as tuber keeps the settings it started with, so it is ended.
+hold_activation() {
+  exec 9<"$OPT/activate.lock"
+  flock 9
+}
+end_commands() { pkill -KILL -u tuber || [ $? = 1 ]; }
+release_activation() { exec 9<&-; }
+
 # Ending a trial only tidies up: it starts nothing, so after a failed run it
 # cannot pay for anything more. status clears the trial's count.
 if [ "$TRIAL" = off ]; then
+  hold_activation
   systemctl disable --quiet --now tuber.service
+  # A bot left as failed would read to an activation as one to restart.
+  systemctl reset-failed tuber.service 2>/dev/null || true
+  end_commands
   sed -i '/^TUBER_TRIAL=/d' "$ETC/tuber.env"
+  release_activation
   sudo -u tuber /usr/local/bin/tuber-run status || true
   echo "The trial limit is off and the bot is stopped. Run setup again without options to start it."
   exit 0
@@ -70,7 +85,7 @@ cd /
 say "Packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq </dev/null
-apt-get install -y -qq git curl ca-certificates xz-utils openssh-client sudo </dev/null >/dev/null
+apt-get install -y -qq git curl ca-certificates xz-utils openssh-client sudo procps </dev/null >/dev/null
 
 say "Accounts"
 id tuber >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --shell /usr/sbin/nologin tuber
@@ -141,13 +156,16 @@ store() {
   mv "$tmp" "$ENV_FILE"
 }
 
-# Entering a trial stops what could spend without the limit: the running bot
-# still holds its old settings, and a release from before the limit knows none,
-# so tuber-run must not reach one either. An interrupted run leaves the bot off.
+# Entering a trial leaves nothing that could spend outside it: the bot stops, and
+# the release is unlinked so only the one built above can take its place, and
+# tuber-run has none until it does. An interrupted run leaves the bot off.
 if [ "$TRIAL" = on ]; then
-  systemctl stop tuber-update.timer tuber-update.service tuber.service
-  grep -qs TUBER_TRIAL "$OPT/live/current/dist/src/config.js" || sudo -u tuber-build rm -f "$OPT/live/current"
+  hold_activation
+  systemctl stop tuber.service
+  sudo -u tuber-build rm -f "$OPT/live/current"
+  end_commands
   store TUBER_TRIAL on
+  release_activation
 fi
 
 # ask NAME "label" secret|plain

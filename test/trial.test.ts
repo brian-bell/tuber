@@ -17,7 +17,7 @@ import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
 
 // Intent: the owner's ruling of 2026-12 on the live check: it is prepared with an
 // enforced limit on what it can spend and leaves everyday messages as they were.
-// The limit on model requests is this agent's; imports are held by reading-lite.
+// The limit on model requests is this agent's; reading-lite caps imports by the day.
 
 const spec = parseSpec("anthropic:claude-opus-5-5")!;
 const reserved = (store: Ledger) => Number(store.setting("trial_reserved") ?? 0);
@@ -45,15 +45,15 @@ const refused = () =>
 
 // Microdollars for a request of so many bytes that may answer with 1,000 tokens,
 // every byte counted as a token and 1,024 more.
-const HIGHEST_PRICE = {
+const TRIAL_COUNT = {
   // $4.40 a million in, $22 out.
   anthropic: (bytes: number) => Math.ceil((bytes + 1_024) * 4.4 + 1_000 * 22),
   // $1.50 a million in, $7.50 out, for twice the 1,000 tokens.
   google: (bytes: number) => Math.ceil((bytes + 1_024) * 1.5 + 2 * 1_000 * 7.5),
 };
 
-for (const [name, highestPrice] of Object.entries(HIGHEST_PRICE)) {
-  test(`a request to ${name} is counted at its highest price and not sent past the limit`, async () => {
+for (const [name, count] of Object.entries(TRIAL_COUNT)) {
+  test(`a request to ${name} is counted before it is sent and not sent past the limit`, async () => {
     const other = parseSpec(name)!;
     const sizes: number[] = [];
     const send: typeof fetch = async (_url, init) => {
@@ -68,7 +68,7 @@ for (const [name, highestPrice] of Object.entries(HIGHEST_PRICE)) {
     const open = spent(0);
 
     await assert.rejects(ask(open), /no/);
-    const cost = highestPrice(sizes[0]!);
+    const cost = count(sizes[0]!);
     assert.equal(reserved(open), cost);
 
     await assert.rejects(ask(spent(TRIAL_LIMIT - cost)), /no/);

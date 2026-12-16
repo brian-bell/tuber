@@ -35,12 +35,7 @@ restart() {
   return 1
 }
 
-# Under a trial's spending limit, a release from before the limit would spend
-# without one, so it is never switched to. Setup unlinks one that is current as a
-# trial starts, so going back cannot reach one either.
-uncapped() {
-  grep -qx 'TUBER_TRIAL=on' /etc/tuber/tuber.env 2>/dev/null && ! grep -qs TUBER_TRIAL "$1/dist/src/config.js"
-}
+trial() { grep -qx 'TUBER_TRIAL=on' /etc/tuber/tuber.env 2>/dev/null; }
 
 commit="${1:-}"
 start="${2:-}"
@@ -53,6 +48,13 @@ else
 fi
 case "$candidate" in *[!0-9a-f]*) echo "activate: not a commit id" >&2; exit 1 ;; esac
 
+# A trial keeps the release it started with: another one, from before the limit
+# or counting cost differently, could spend past it. So the timer does nothing,
+# and setup links its build only where it has unlinked the old one first.
+if [ -z "$commit" ] && trial; then
+  exit 0
+fi
+
 state="$(systemctl is-active tuber.service || true)"
 # Stopped by hand: the switch waits until the bot runs again and can be checked.
 if [ -z "$commit" ] && [ "$state" = inactive ] && systemctl is-enabled --quiet tuber.service; then
@@ -64,8 +66,8 @@ fi
 previous="$(readlink "$opt/live/current" 2>/dev/null || true)"
 switched=""
 if [ -n "$candidate" ] && [ -d "$opt/releases/$candidate" ] && [ "$opt/releases/$candidate" != "$previous" ]; then
-  if uncapped "$opt/releases/$candidate"; then
-    echo "activate: $candidate has no spending limit, so a trial does not switch to it" >&2
+  if [ -n "$previous" ] && trial; then
+    echo "activate: a trial is on, so the version stays; setup with --trial changes it" >&2
   else
     point "$opt/releases/$candidate"
     switched=yes

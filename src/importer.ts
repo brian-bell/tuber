@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Ledger } from "./ledger.js";
 import { parseLink, type Link } from "./links.js";
+import { log } from "./log.js";
 import type { Reading, ReadingLite } from "./readinglite.js";
 
 export interface ImportResult extends Reading {
@@ -90,6 +91,9 @@ export class Importer {
     const address = failedUrl ?? link.submitUrl;
     const submitted = await this.client.submitUrl(address);
     this.ledger.remember(link.key, submitted.id);
+    // The record of what an import added, for a cleanup that deletes nothing
+    // else. A retried reading was there before, though it is not reported so.
+    if (!submitted.existing && !failedUrl) log(`added to the library: ${submitted.id}`);
     return this.settle(submitted.id, submitted.existing);
   }
 

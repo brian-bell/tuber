@@ -36,33 +36,32 @@ delete it, naming it by link or id, and only your `yes` deletes it.
 
 ## A paid trial run
 
-To limit what trying the agent out can spend, set a daily spend cap on your
-reading-lite account and run setup with `--trial`.
+Setup with `--trial` limits what trying the agent out can spend on model
+requests. It does not put a ceiling on a whole run.
 
-- `--trial` covers model requests. Each is counted at the most it can cost before
-  it is sent, and one that could pass 1.20 US dollars is not sent. Only the
-  default Claude and Gemini models have a price, so other models are refused.
-  Setup stops the bot while it works, and while the trial is on, no update or
-  rollback switches to a version without the limit.
-- The reading-lite cap covers imports, which reading-lite pays for. Note the cap
-  you have, set the lower one on your account's provider page, and never raise a
-  stricter one. It holds for each UTC day, for everything on your account, so
-  your other imports that pass it wait, and fail if they wait a day.
+- Each model request is counted before it is sent, and one that could take the
+  count past 1.20 US dollars is not sent. Only the default Claude and Gemini
+  models have a price, so other models are refused. The Claude count is the most
+  a request can cost. The Gemini count is not: that model has been reported to
+  pass its output limit, so use a key from a Google project with billing off,
+  which is not charged. Google may use what free requests carry to improve its
+  products.
+- Imports are paid by reading-lite. Its daily spend cap, on your account's
+  provider page, holds for each UTC day and for everything on your account.
+  It has no total across days, so work still waiting can spend again each day.
+- Setup stops the bot and any running command while it starts the trial. The
+  version it installs then stays until `--trial` or `--end-trial`; updates wait.
 
-With a cap of 0.25 dollars, and this cleanup done by the end of the trial's third
-UTC day, both limits together stay under 2 dollars:
+To clean up after a trial:
 
-1. Run `sudo deploy/setup.sh --end-trial`. It stops the bot, lifts the limit and
-   clears its count, and sends no model request.
-2. Delete every test link your library did not have before the trial, including
-   one whose import seemed to fail. reading-lite refuses to delete a reading it
-   is still working on; try again after 15 minutes. A deleted reading is not
-   paid for again.
-3. Fifteen minutes after they are all gone, restore your cap and check that it
-   was saved.
-
-If you cannot confirm they are gone by the end of the third day, set the cap to
-0.01 dollars until you can: no summary fits under it.
+1. Run `sudo deploy/setup.sh --end-trial`. It stops the bot and any running
+   command, lifts the limit and clears its count, and sends no model request.
+2. Delete only the readings an import says it added: `added to the library` in
+   `journalctl -u tuber`, or in what `import` printed. Leave everything else,
+   even a test link you did not have before. reading-lite refuses to delete a
+   reading it is still working on; try again after 15 minutes.
+3. If you lowered your cap, restore it 15 minutes after those are gone. Keep it
+   low while any test import is unaccounted for.
 
 `sudo deploy/setup.sh` then starts the bot again, without a limit.
 
