@@ -63,7 +63,8 @@ A timer fetches that branch every five minutes and builds it beside the running
 version. A version that builds is switched to and the bot restarted. If it has not
 read from Telegram within a minute, the previous version is restored and that
 commit is not tried again until the branch moves; running the setup script again
-retries it. For an SSH address the script
+retries it.
+While you have the bot stopped, it stays on the version it has. For an SSH address the script
 prints a key to give read access. An address that carries a password or token is
 refused. Whoever can push to that branch decides what
 code runs with your tokens.

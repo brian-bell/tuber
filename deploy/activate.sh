@@ -33,6 +33,12 @@ candidate="$(builder cat "$build/candidate" 2>/dev/null || true)"
 builder rm -f "$build/candidate"
 case "$candidate" in *[!0-9a-f]*) echo "activate: not a commit id" >&2; exit 1 ;; esac
 
+state="$(systemctl is-active tuber.service || true)"
+# Stopped by hand: the switch waits until the bot runs again and can be checked.
+if [ "${1:-}" != --start ] && [ "$state" = inactive ] && systemctl is-enabled --quiet tuber.service; then
+  exit 0
+fi
+
 previous="$(readlink "$opt/live/current" 2>/dev/null || true)"
 switched=""
 if [ -n "$candidate" ] && [ -d "$opt/releases/$candidate" ] && [ "$opt/releases/$candidate" != "$previous" ]; then
@@ -50,8 +56,8 @@ prune() {
 
 if [ "${1:-}" != --start ]; then
   [ -n "$switched" ] || exit 0
-  # Stopped by hand, or not set up yet: it stays stopped.
-  if [ "$(systemctl is-active tuber.service || true)" = inactive ]; then
+  # Never set up: there is no bot to check.
+  if [ "$state" = inactive ]; then
     prune
     exit 0
   fi
