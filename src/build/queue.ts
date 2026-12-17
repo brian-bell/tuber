@@ -1,0 +1,205 @@
+import { createHash, randomBytes } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { BUILD_LIMITS } from "./limits.js";
+
+export type JobState = "queued" | "running" | "checked" | "failed" | "stopped" | "cancelled";
+
+export interface Job {
+  id: string;
+  ownerId: number;
+  chatId: number;
+  ask: string;
+  state: JobState;
+  reason: string;
+  calls: number;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  // sha256 of the checked patch, once there is one.
+  digest: string | null;
+}
+
+export const JOB_ID = /^bj_[0-9a-f]{12}$/;
+
+const COLUMNS =
+  "id, owner_id, chat_id, ask, state, reason, calls, created_at, started_at, finished_at, digest";
+
+function toJob(row: Record<string, unknown>): Job {
+  return {
+    id: String(row.id),
+    ownerId: Number(row.owner_id),
+    chatId: Number(row.chat_id),
+    ask: String(row.ask),
+    state: String(row.state) as JobState,
+    reason: String(row.reason),
+    calls: Number(row.calls),
+    createdAt: Number(row.created_at),
+    startedAt: row.started_at === null ? null : Number(row.started_at),
+    finishedAt: row.finished_at === null ? null : Number(row.finished_at),
+    digest: row.digest === null ? null : String(row.digest),
+  };
+}
+
+export type Enqueued =
+  | { kind: "queued"; job: Job }
+  // The same Telegram update, or the same ask while its job is still live.
+  | { kind: "existing"; job: Job }
+  | { kind: "full" };
+
+export type Claimed =
+  | { kind: "job"; job: Job }
+  | { kind: "none" }
+  | { kind: "busy" }
+  // The day's starts are used; the next one is possible at this time.
+  | { kind: "limit"; at: number };
+
+// Jobs live in the ledger's own file so that a restart finds them: the update
+// that asked for one is saved before it is acknowledged, and an update replayed
+// after a crash finds its job instead of making another.
+export class BuildQueue {
+  constructor(private readonly db: DatabaseSync) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS build_jobs (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL UNIQUE,
+        owner_id INTEGER NOT NULL,
+        chat_id INTEGER NOT NULL,
+        ask TEXT NOT NULL,
+        ask_hash TEXT NOT NULL,
+        state TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        calls INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        started_at INTEGER,
+        finished_at INTEGER,
+        digest TEXT
+      );
+    `);
+  }
+
+  // One write lock around a read and the write that depends on it, so that a
+  // command and the runner cannot both take the same slot.
+  private atomic<T>(work: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = work();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  // source names the Telegram update, such as telegram:<bot>:<update id>.
+  enqueue(input: { source: string; ownerId: number; chatId: number; ask: string }, now: number): Enqueued {
+    const hash = createHash("sha256").update(input.ask.toLowerCase()).digest("hex");
+    return this.atomic<Enqueued>(() => {
+      const same = this.db.prepare(`SELECT ${COLUMNS} FROM build_jobs WHERE source = ?`).get(input.source);
+      if (same) return { kind: "existing", job: toJob(same) };
+      const live = this.db
+        .prepare(`SELECT ${COLUMNS} FROM build_jobs WHERE owner_id = ? AND ask_hash = ? AND state IN ('queued','running')`)
+        .get(input.ownerId, hash);
+      if (live) return { kind: "existing", job: toJob(live) };
+      const waiting = Number(this.db.prepare("SELECT COUNT(*) AS n FROM build_jobs WHERE state = 'queued'").get()!.n);
+      if (waiting >= BUILD_LIMITS.waiting) return { kind: "full" };
+      const id = `bj_${randomBytes(6).toString("hex")}`;
+      this.db
+        .prepare(
+          "INSERT INTO build_jobs (id, source, owner_id, chat_id, ask, ask_hash, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
+        )
+        .run(id, input.source, input.ownerId, input.chatId, input.ask, hash, now);
+      return { kind: "queued", job: this.read(id)! };
+    });
+  }
+
+  private read(id: string): Job | undefined {
+    const row = this.db.prepare(`SELECT ${COLUMNS} FROM build_jobs WHERE id = ?`).get(id);
+    return row ? toJob(row) : undefined;
+  }
+
+  // A job is only ever read by the owner who asked for it.
+  get(id: string, ownerId: number): Job | undefined {
+    const job = this.read(id);
+    return job && job.ownerId === ownerId ? job : undefined;
+  }
+
+  // Starts the oldest waiting job if nothing runs and a start is left in the
+  // rolling day. A start counts from here on, whatever the job comes to.
+  claim(now: number): Claimed {
+    return this.atomic<Claimed>(() => {
+      const next = this.db.prepare(`SELECT ${COLUMNS} FROM build_jobs WHERE state = 'queued' ORDER BY created_at, rowid LIMIT 1`).get();
+      if (!next) return { kind: "none" };
+      if (this.db.prepare("SELECT 1 FROM build_jobs WHERE state = 'running'").get()) return { kind: "busy" };
+      const starts = this.db
+        .prepare("SELECT started_at FROM build_jobs WHERE started_at > ? ORDER BY started_at")
+        .all(now - BUILD_LIMITS.dayMs)
+        .map((row) => Number(row.started_at));
+      if (starts.length >= BUILD_LIMITS.startsPerDay) {
+        // The start that frees a place is the one that put the count at its limit.
+        const frees = starts[starts.length - BUILD_LIMITS.startsPerDay]!;
+        return { kind: "limit", at: frees + BUILD_LIMITS.dayMs };
+      }
+      this.db.prepare("UPDATE build_jobs SET state = 'running', started_at = ? WHERE id = ?").run(now, String(next.id));
+      return { kind: "job", job: this.read(String(next.id))! };
+    });
+  }
+
+  // When the next start is possible, for a waiting job's status.
+  nextStart(now: number): number {
+    const starts = this.db
+      .prepare("SELECT started_at FROM build_jobs WHERE started_at > ? ORDER BY started_at")
+      .all(now - BUILD_LIMITS.dayMs)
+      .map((row) => Number(row.started_at));
+    return starts.length < BUILD_LIMITS.startsPerDay ? now : starts[starts.length - BUILD_LIMITS.startsPerDay]! + BUILD_LIMITS.dayMs;
+  }
+
+  // Takes one of the job's launcher calls, only while it is running. False when
+  // the calls are used or the job was cancelled, and then no call is made.
+  takeCall(id: string): boolean {
+    return (
+      this.db
+        .prepare("UPDATE build_jobs SET calls = calls + 1 WHERE id = ? AND state = 'running' AND calls < ?")
+        .run(id, BUILD_LIMITS.calls).changes === 1
+    );
+  }
+
+  // Only a running job ends this way: a cancelled one stays cancelled.
+  finish(id: string, state: Exclude<JobState, "queued" | "running">, reason: string, now: number, digest?: string): boolean {
+    return (
+      this.db
+        .prepare("UPDATE build_jobs SET state = ?, reason = ?, finished_at = ?, digest = ? WHERE id = ? AND state = 'running'")
+        .run(state, reason.slice(0, 300), now, digest ?? null, id).changes === 1
+    );
+  }
+
+  cancel(id: string, ownerId: number, now: number): { kind: "cancelled"; wasRunning: boolean } | { kind: "finished"; job: Job } | { kind: "unknown" } {
+    return this.atomic(() => {
+      const job = this.get(id, ownerId);
+      if (!job) return { kind: "unknown" } as const;
+      if (job.state !== "queued" && job.state !== "running") return { kind: "finished", job } as const;
+      this.db.prepare("UPDATE build_jobs SET state = 'cancelled', reason = 'cancelled by the owner', finished_at = ? WHERE id = ?").run(now, id);
+      return { kind: "cancelled", wasRunning: job.state === "running" } as const;
+    });
+  }
+
+  // A job running when the service stopped has an unknown result, and a paid
+  // run is never started again to find out.
+  interrupted(now: number): Job[] {
+    return this.atomic(() => {
+      const rows = this.db.prepare(`SELECT ${COLUMNS} FROM build_jobs WHERE state = 'running'`).all().map(toJob);
+      this.db
+        .prepare("UPDATE build_jobs SET state = 'stopped', reason = 'interrupted by a restart; not run again', finished_at = ? WHERE state = 'running'")
+        .run(now);
+      return rows;
+    });
+  }
+
+  // Ids of jobs whose private patch is past its keeping time.
+  expired(now: number): string[] {
+    return this.db
+      .prepare("SELECT id FROM build_jobs WHERE digest IS NOT NULL AND finished_at < ?")
+      .all(now - BUILD_LIMITS.patchKeepMs)
+      .map((row) => String(row.id));
+  }
+}

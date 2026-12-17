@@ -1,0 +1,14 @@
+[Unit]
+Description=Where Tuber asks Claude Code to write a skill
+
+[Socket]
+ListenStream=/run/tuber-claude.sock
+SocketUser=root
+SocketGroup=tuber
+SocketMode=0660
+# One call at a time: a second connection waits for the first.
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

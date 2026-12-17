@@ -32,6 +32,11 @@ export interface Config {
   // Where the service that opens web pages listens.
   browserSocket: string;
   skillSocket: string;
+  // The build route: off unless TUBER_BUILD=on. The launcher holds the Claude
+  // sign-in and the check runs the generated files; neither is Tuber.
+  build: boolean;
+  claudeSocket: string;
+  buildCheck: string;
   // A paid trial run's spending limit is on: see trial.ts.
   trial: boolean;
 }
@@ -59,6 +64,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const trial = read("TUBER_TRIAL");
   // Refused rather than read as off: a mistyped value must not spend freely.
   if (trial && trial !== "on") throw new Error("TUBER_TRIAL must be on, or not set");
+
+  const build = read("TUBER_BUILD");
+  // Refused rather than read as off: a mistyped value must not leave a build route
+  // the owner believes is on, or off.
+  if (build && build !== "on") throw new Error("TUBER_BUILD must be on, or not set");
 
   const config: Config = {
     readingLiteUrl: secureUrl("TUBER_READINGLITE_URL", read("TUBER_READINGLITE_URL") ?? DEFAULT_READINGLITE_URL),
@@ -91,6 +101,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     youtubePlaylist: read("TUBER_YOUTUBE_PLAYLIST") ?? PLAYLIST_TITLE,
     browserSocket: read("TUBER_BROWSER_SOCKET") ?? "/run/tuber-browser.sock",
     skillSocket: read("TUBER_SKILL_SOCKET") ?? "/run/tuber-skill.sock",
+    build: build === "on",
+    claudeSocket: read("TUBER_CLAUDE_SOCKET") ?? "/run/tuber-claude.sock",
+    buildCheck: read("TUBER_BUILD_CHECK") ?? "/usr/local/lib/tuber/build-vm-check",
   };
   const { clientSecret, refreshToken } = config.google;
   for (const value of [config.readingLiteToken, config.telegramToken, ...Object.values(config.keys), clientSecret, refreshToken]) {

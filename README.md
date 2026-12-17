@@ -64,6 +64,26 @@ as not available. Each time a skill runs, its output is checked: at most 50 line
 of at most 1000 plain characters, or nothing is shown. A skill exists only once a
 version carrying it is installed, and the tests run every skill's examples.
 
+## Asking for a new skill (off until you turn it on)
+
+`/build <what you want>` asks Claude Code to write a new skill. It works only
+from your own typed command in the private chat, never from a forwarded message
+or ordinary words, and does nothing unless `TUBER_BUILD=on` is set. The request
+is saved before it is acknowledged, a repeat is one job, and `/build status <id>`
+and `/build cancel <id>` follow it. One build runs at a time; a build has at most
+five Claude calls and 15 minutes, and two may start in any 24 hours.
+
+Claude Code runs only in `tuber-claude@.service`, as an account of its own that
+holds your Claude subscription sign-in: pinned to one version, in restricted print
+mode with tools, settings, plugins and sessions off, and never with an API key.
+It stops at the plan limit, at a sign-in that has lapsed, or if a call would use
+paid overage, and no other provider is tried. What it returns is only the files of
+one new skill, which are checked and sent to an offline test VM
+(`deploy/build-vm-check`) with no network and no shared folder. A job ends as a
+checked patch kept privately under the state folder for seven days; nothing is
+published, and you apply it yourself. Setup copies the service files but does not
+enable them, create the account or turn the route on.
+
 ## Repairing a failed reading
 
 The reason reading-lite recorded picks the fix:

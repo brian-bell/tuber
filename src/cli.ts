@@ -2,6 +2,9 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Bot } from "./bot.js";
+import { commandChecker, socketLauncher } from "./build/clients.js";
+import { BuildQueue } from "./build/queue.js";
+import { BuildService } from "./build/service.js";
 import { loadConfig, type Config } from "./config.js";
 import { DeleteGate } from "./gate.js";
 import { GmailClient } from "./gmail.js";
@@ -19,7 +22,7 @@ import { recordRun, SetupFault, type Job, type SweepResult, type Tally } from ".
 import { browserFetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
-import { loadSkills } from "./skills/registry.js";
+import { loadSkills, SKILLS_DIR } from "./skills/registry.js";
 import { socketTransform } from "./skills/sandbox.js";
 import { Fetchers } from "./sources/index.js";
 import { captionModel } from "./sources/model.js";
@@ -252,10 +255,24 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     // The service's own folder, gone whenever it stops. An update waits for this
     // file to name the version it switched to.
     const runtime = env.RUNTIME_DIRECTORY;
+    const chat = new TelegramClient(config.telegramUrl, config.telegramToken);
+    // Only when the owner has turned the route on, with the launcher and the
+    // offline check installed beside it.
+    const build = config.build
+      ? new BuildService({
+          queue: new BuildQueue(ledger.database),
+          launcher: socketLauncher(config.claudeSocket),
+          checker: commandChecker(config.buildCheck, 12 * 60_000),
+          chat,
+          stateDir: config.stateDir,
+          skillsDir: SKILLS_DIR,
+        })
+      : undefined;
     const bot = new Bot({
+      ...(build ? { build } : {}),
       ...(runtime ? { ready: () => writeFileSync(join(runtime, "ready"), COMMIT) } : {}),
       config,
-      chat: new TelegramClient(config.telegramUrl, config.telegramToken),
+      chat,
       client,
       importer,
       mailbox,
@@ -267,7 +284,9 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     const stop = new AbortController();
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => stop.abort());
     log("tuber is listening");
+    const building = build?.drain(stop.signal);
     await bot.listen(stop.signal);
+    await building;
     return 0;
   } finally {
     ledger.close();

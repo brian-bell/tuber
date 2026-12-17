@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
+import type { BuildService } from "./build/service.js";
 import { parseCommand, type Command } from "./command.js";
+import { BUILD_LIMITS } from "./build/limits.js";
 import type { Config } from "./config.js";
 import { expiryWarning } from "./expiry.js";
 import type { DeleteGate } from "./gate.js";
@@ -33,6 +35,7 @@ skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
 keep: whose mail is always imported; keep add <sender>, keep remove <sender>
 model: which model reads your messages; model <provider:name> changes it
 /skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
+/build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>
 Anything else goes to the model.`;
 
 const HISTORY = 6;
@@ -52,6 +55,8 @@ export interface BotDeps {
   mailbox?: Mailbox | undefined;
   // The skills installed with this version; none when absent.
   skills?: Library;
+  // The build route; absent when it is off.
+  build?: BuildService;
   // Called once, when the bot first reads from the chat.
   ready?: () => void;
   now?: () => number;
@@ -109,14 +114,19 @@ export class Bot {
     if (command.kind === "skill" && (message.forward_origin !== undefined || message.forward_date !== undefined)) {
       command = { kind: "skill", action: "forwarded" };
     }
+    // A build starts only from a command the owner types, never a forwarded one.
+    if (command.kind === "build" && command.action === "start" && (message.forward_origin !== undefined || message.forward_date !== undefined)) {
+      command = { kind: "build", action: "forwarded" };
+    }
+    const updateId = update.update_id;
     let done: Promise<void>;
     if (command.kind === "import" || command.kind === "repair") {
       // These close an open delete question like any other message, in their
       // turn: a "yes" sent before one is answered first. The fetching does not wait.
       this.queue = this.queue.then(() => this.deps.gate.drop());
-      done = this.respond(message, command);
+      done = this.respond(message, command, updateId);
     } else {
-      done = this.queue.then(() => this.respond(message, command));
+      done = this.queue.then(() => this.respond(message, command, updateId));
       this.queue = done;
     }
     this.running.add(done);
@@ -127,7 +137,7 @@ export class Bot {
     return Promise.allSettled([...this.running]);
   }
 
-  private async respond(message: TelegramMessage, command: Command): Promise<void> {
+  private async respond(message: TelegramMessage, command: Command, updateId: number): Promise<void> {
     const chatId = message.chat.id;
     try {
       if (command.kind !== "import" && command.kind !== "repair") {
@@ -135,14 +145,14 @@ export class Bot {
         if (answered !== null) return void (await this.deps.chat.sendMessage(chatId, answered));
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
-      await this.run(chatId, command);
+      await this.run(chatId, command, updateId);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
       await this.deps.chat.sendMessage(chatId, `That failed: ${errorText(err)}`).catch((sendErr) => log(errorText(sendErr)));
     }
   }
 
-  private async run(chatId: number, command: Command): Promise<void> {
+  private async run(chatId: number, command: Command, updateId: number): Promise<void> {
     const send = (text: string) => this.deps.chat.sendMessage(chatId, text);
     switch (command.kind) {
       case "help":
@@ -162,6 +172,9 @@ export class Bot {
         return;
       case "skill":
         await this.deps.chat.sendMessage(chatId, await this.skill(command), { plain: true });
+        return;
+      case "build":
+        await this.deps.chat.sendMessage(chatId, this.build(chatId, command, updateId), { plain: true });
         return;
       case "delete": {
         const question = await this.deps.gate.ask(command.id);
@@ -192,6 +205,26 @@ export class Bot {
         this.deps.gate.asked(sent);
         return;
       }
+    }
+  }
+
+  private build(chatId: number, command: Extract<Command, { kind: "build" }>, updateId: number): string {
+    const service = this.deps.build;
+    if (!service) return "Building is off on this install.";
+    switch (command.action) {
+      case "forwarded":
+        return "A build starts only from a /build command you type yourself, not from a forwarded message.";
+      case "long":
+        return `Keep the request to ${BUILD_LIMITS.askChars} characters.`;
+      case "usage":
+        return "/build <what the skill should do> queues one; /build status <id> and /build cancel <id> follow it.";
+      case "status":
+        return service.status(command.id, this.deps.ownerId);
+      case "cancel":
+        return service.cancel(command.id, this.deps.ownerId);
+      case "start":
+        // The update's number names the job, so a replay finds it.
+        return service.submit({ source: `telegram:${this.deps.config.telegramToken?.split(":")[0] ?? ""}:${updateId}`, ownerId: this.deps.ownerId, chatId, ask: command.ask });
     }
   }
 

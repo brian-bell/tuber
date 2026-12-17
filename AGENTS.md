@@ -29,6 +29,13 @@ the tests; `npm run build` only builds.
   only in `tuber-skill@.service`, which has no network and none of the agent's
   files or sockets, never in the process that holds the tokens; skills come only
   from the installed release, read as regular files without following links.
+- `/build` starts only from the owner's own typed command in the private chat,
+  is off unless `TUBER_BUILD=on`, and a job is saved before it is acknowledged.
+  Claude Code runs only in the launcher's own account, pinned, restricted, with an
+  environment that holds no API key, and never falls back to one or to another
+  provider; quota, paid overage and sign-in errors stop the job. Tuber and the
+  offline check never hold its sign-in, and generated files go only to the
+  offline check. A build ends as a private local patch, never a publication.
 - Paywalled text comes only from the owner's own mail: no cookies, archive sites
   or mirrors.
 

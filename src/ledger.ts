@@ -25,6 +25,11 @@ export class Ledger {
     `);
   }
 
+  // The build queue keeps its jobs in this same file.
+  get database(): DatabaseSync {
+    return this.db;
+  }
+
   static open(stateDir: string): Ledger {
     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     return new Ledger(join(stateDir, "ledger.sqlite"));
