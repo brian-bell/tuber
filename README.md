@@ -133,6 +133,25 @@ address ends in `#from-email`.
 
 `sweep newsletters --list` shows what a sweep would do and changes nothing.
 
+## Saved videos
+
+With a Google sign-in, Tuber looks at a YouTube playlist of yours at noon New
+York time. YouTube's API no longer shows Watch Later, so you save videos to the
+playlist named `Tuber` instead, which Tuber makes, private, the first time it
+looks and finds none. `TUBER_YOUTUBE_PLAYLIST` names another one.
+
+- A video with a transcript is staged in your reading-lite **inbox**, in the same
+  way as a link you send, and removed from the playlist. A video already in your
+  library or inbox is only removed.
+- A video with no captions, or one that could not be read for now, stays in the
+  playlist, and you are told once. The next noon tries it again.
+- A removal that fails leaves the video in place and is retried without staging
+  it twice.
+- A sweep that changes nothing sends nothing, and one that fails tells the chat
+  once a day.
+
+`sweep videos` runs it now, from the machine.
+
 ### The Google sign-in
 
 Make an OAuth client of your own in the Google Cloud console:
@@ -246,8 +265,9 @@ what code runs with your tokens.
 - Secrets in `/etc/tuber/tuber.env`, readable by root and `tuber`.
 - Node 22 in `/opt/tuber/node`, releases in `/opt/tuber/releases`.
 - `tuber.service`, `tuber-update.service`, `tuber-update.timer`,
-  `tuber-sweep.service` and `tuber-sweep.timer`. The sweep timer is on once
-  Google is signed in and your Telegram account is set.
+  `tuber-sweep.service`, `tuber-sweep.timer`, `tuber-videos.service` and
+  `tuber-videos.timer`. The sweep timers are on once Google is signed in and
+  your Telegram account is set.
 - `/etc/sudoers.d/tuber`, which lets your account run `tuber-run` as `tuber`
   without a password, and nothing else.
 - Sleep, suspend and hibernation are turned off.
@@ -263,8 +283,10 @@ sudo -u tuber tuber-run repair https://readinglite.ai/readings/rd_...
 sudo -u tuber tuber-run repair https://readinglite.ai/inbox/in_...
 sudo -u tuber tuber-run check [provider:model]
 sudo -u tuber tuber-run sweep newsletters [--list]
+sudo -u tuber tuber-run sweep videos
 sudo -u tuber tuber-run skip [add|remove <sender>]
 sudo -u tuber tuber-run keep [add|remove <sender>]
 journalctl -u tuber          # the service's log
-journalctl -u tuber-sweep    # the sweeps
+journalctl -u tuber-sweep    # the newsletter sweeps
+journalctl -u tuber-videos   # the saved-video sweeps
 ```

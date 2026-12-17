@@ -1,0 +1,11 @@
+[Unit]
+Description=Sweep the YouTube playlist of saved videos
+
+[Timer]
+# New York time, whatever zone the machine is set to.
+OnCalendar=*-*-* 12:00:00 America/New_York
+# A sweep missed while the machine was off runs when it is back.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

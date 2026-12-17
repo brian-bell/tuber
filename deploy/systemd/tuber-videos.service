@@ -1,0 +1,35 @@
+[Unit]
+Description=Take the videos saved to the YouTube playlist into reading-lite
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tuber
+WorkingDirectory=/var/lib/tuber
+ExecStart=/opt/tuber/node/bin/node --disable-warning=ExperimentalWarning --env-file=/etc/tuber/tuber.env /opt/tuber/live/current/dist/src/cli.js sweep videos --notify
+TimeoutStartSec=30min
+MemoryMax=1G
+UMask=0077
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tuber
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

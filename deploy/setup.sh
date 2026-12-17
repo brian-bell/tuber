@@ -470,11 +470,11 @@ sudo -u tuber "$OPT/node/bin/node" "$OPT/releases/$HEAD_SHA/dist/src/repair/brow
   /run/tuber-browser.sock https://example.com/ || true
 # A sweep reports to the chat, so it needs the account the bot answers.
 if [ -n "$(current TUBER_GOOGLE_REFRESH_TOKEN)" ] && [ -n "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
-  systemctl enable --quiet tuber-sweep.timer
-  systemctl restart tuber-sweep.timer
+  systemctl enable --quiet tuber-sweep.timer tuber-videos.timer
+  systemctl restart tuber-sweep.timer tuber-videos.timer
 else
-  systemctl disable --quiet --now tuber-sweep.timer 2>/dev/null || true
-  echo "Newsletter sweeps start once Google is signed in and the chat account is set."
+  systemctl disable --quiet --now tuber-sweep.timer tuber-videos.timer 2>/dev/null || true
+  echo "Newsletter and saved-video sweeps start once Google is signed in and the chat account is set."
 fi
 sudo -u tuber /usr/local/bin/tuber-run status || true
 [ -z "$failed" ] || die "the bot did not start; see journalctl -u tuber"

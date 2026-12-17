@@ -24,6 +24,7 @@ import { activeModel, statusReport, usableModel } from "./status.js";
 import { listSweep, sweep } from "./sweep.js";
 import { TelegramClient } from "./telegram.js";
 import { trialFetch } from "./trial.js";
+import { sweepVideos } from "./videos.js";
 import { COMMIT } from "./version.js";
 
 const USAGE = `usage: tuber <command>
@@ -35,6 +36,8 @@ const USAGE = `usage: tuber <command>
   sweep newsletters       import the newsletters in your Gmail inbox
       [--list]            only say what it would do, changing nothing
       [--notify]          also send what changed to the Telegram chat
+  sweep videos            import the videos in your YouTube playlist and
+      [--notify]          remove those saved; --notify also tells the chat
   skip [add|remove <sender>]
                           whose mail sweeps leave in your inbox
   keep [add|remove <sender>]
@@ -72,6 +75,7 @@ function known(command: string | undefined, args: string[]): boolean {
     case "check":
       return args.length <= 1;
     case "sweep":
+      if (args[0] === "videos") return args.length === 1 || (args.length === 2 && args[1] === "--notify");
       return args[0] === "newsletters" && (args.length === 1 || (args.length === 2 && ["--list", "--notify"].includes(args[1]!)));
     case "skip":
     case "keep":
@@ -90,13 +94,15 @@ function judgeFor(config: Config, ledger: Ledger) {
 
 // A sweep run by the timer: nobody is watching its log, so what changed, and what
 // stops it, go to the chat. The same trouble is told once a day.
-async function sweepAndTell(config: Config, ledger: Ledger, run: () => Promise<string[]>): Promise<number> {
+async function sweepAndTell(config: Config, ledger: Ledger, kind: "newsletter" | "video", run: () => Promise<string[]>): Promise<number> {
+  // Each kind keeps its own, so one sweep's success does not hide the other's trouble.
+  const key = kind === "video" ? "video_sweep_trouble" : "sweep_trouble";
   const { telegramToken, telegramOwnerId } = config;
   if (!telegramToken || !telegramOwnerId) throw new Error("--notify needs the Telegram token and account");
   const chat = new TelegramClient(config.telegramUrl, telegramToken);
   try {
     const lines = await run();
-    ledger.setSetting("sweep_trouble", "");
+    ledger.setSetting(key, "");
     if (lines.length === 0) return 0;
     console.log(lines.join("\n"));
     await chat.sendMessage(telegramOwnerId, lines.join("\n"));
@@ -105,9 +111,9 @@ async function sweepAndTell(config: Config, ledger: Ledger, run: () => Promise<s
     // First, so the log keeps the cause when the message cannot be sent either.
     log(`the sweep failed: ${errorText(err)}`);
     const trouble = `${new Date().toISOString().slice(0, 10)} ${errorText(err)}`;
-    if (ledger.setting("sweep_trouble") !== trouble) {
-      await chat.sendMessage(telegramOwnerId, `The newsletter sweep failed: ${errorText(err)}`);
-      ledger.setSetting("sweep_trouble", trouble);
+    if (ledger.setting(key) !== trouble) {
+      await chat.sendMessage(telegramOwnerId, `The ${kind} sweep failed: ${errorText(err)}`);
+      ledger.setSetting(key, trouble);
     }
     throw err;
   }
@@ -154,7 +160,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       console.log(editSenders(ledger, command, action, name.join(" ")));
       return 0;
     }
-    if (command === "sweep") {
+    if (command === "sweep" && rest[0] === "newsletters") {
       if (!mailbox) throw new Error("Gmail is not set up: run the setup script to sign in to Google");
       const judge = judgeFor(config, ledger);
       const baseUrl = config.readingLiteUrl;
@@ -165,7 +171,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       }
       const client = readingLite(config);
       const run = () => sweep({ mailbox, client, ledger, baseUrl, judge });
-      if (rest[1] === "--notify") return await sweepAndTell(config, ledger, run);
+      if (rest[1] === "--notify") return await sweepAndTell(config, ledger, "newsletter", run);
       const lines = await run();
       console.log(lines.join("\n") || "Nothing changed.");
       return 0;
@@ -182,6 +188,13 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       sources,
       recover: mailbox && ((raw, result) => recover({ mailbox, client, ledger, baseUrl }, raw, result)),
     });
+    if (command === "sweep") {
+      if (!auth) throw new Error("Google is not set up: run the setup script to sign in to Google");
+      const run = () => sweepVideos({ google: auth, importer, ledger, playlistTitle: config.youtubePlaylist });
+      if (rest[1] === "--notify") return await sweepAndTell(config, ledger, "video", run);
+      console.log((await run()).join("\n") || "Nothing changed.");
+      return 0;
+    }
     if (command === "import") {
       const result = await importer.import(argument!);
       console.log(formatImport(result));

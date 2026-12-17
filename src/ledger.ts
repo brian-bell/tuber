@@ -21,6 +21,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS checks (model TEXT PRIMARY KEY, suite TEXT NOT NULL, passed INTEGER NOT NULL, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mail (id TEXT PRIMARY KEY, outcome TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, outcome TEXT NOT NULL);
     `);
   }
 
@@ -99,6 +100,19 @@ export class Ledger {
   recordMail(id: string, outcome: string): void {
     this.db
       .prepare("INSERT INTO mail (id, outcome) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET outcome = excluded.outcome")
+      .run(id, outcome);
+  }
+
+  // What the last sweep made of a saved video, so that the same trouble is
+  // reported once.
+  video(id: string): string | undefined {
+    const row = this.db.prepare("SELECT outcome FROM videos WHERE id = ?").get(id);
+    return row ? String(row.outcome) : undefined;
+  }
+
+  recordVideo(id: string, outcome: string): void {
+    this.db
+      .prepare("INSERT INTO videos (id, outcome) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET outcome = excluded.outcome")
       .run(id, outcome);
   }
 
