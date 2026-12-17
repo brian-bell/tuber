@@ -2,10 +2,10 @@
 // its timer and service, joined with the record its last run left. It reads no
 // token and no article text: the account it runs as cannot open them.
 import { execFile } from "node:child_process";
-import { lstatSync, readlinkSync } from "node:fs";
-import { basename } from "node:path";
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { basename, join } from "node:path";
 import { promisify } from "node:util";
-import { JOBS, readLast, readOutcomes, type Job, type RunRecord, type RunSummary } from "../record.js";
+import { JOBS, readJob, type Job, type RunRecord, type RunSummary } from "../record.js";
 
 const run = promisify(execFile);
 
@@ -32,7 +32,7 @@ if (!JOBS.every((job) => UNITS.some((units) => units.record === job))) throw new
 
 const PROPERTIES = [
   "Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "Result", "ExecMainStatus",
-  "ExecMainStartTimestamp", "ExecMainExitTimestamp", "LastTriggerUSec", "LastTriggerUSecMonotonic",
+  "ExecMainStartTimestamp", "ExecMainExitTimestamp", "ActiveEnterTimestamp", "ActiveEnterTimestampMonotonic", "LastTriggerUSec", "LastTriggerUSecMonotonic",
   "NextElapseUSecRealtime", "NextElapseUSecMonotonic", "TimersCalendar", "TimersMonotonic",
 ];
 
@@ -105,24 +105,54 @@ export interface JobAnswer {
   schedule: string[];
   lastTrigger: string | null;
   nextRun: string | null;
-  // The timer is loaded and waiting.
+  // False when systemd could not be asked about the timer or its service.
+  systemd: "ok" | "unavailable";
   timer: { loaded: boolean; active: string | null; enabled: string | null };
-  unit: { result: string | null; exitStatus: number | null; state: string | null; lastStart: string | null; lastExit: string | null };
+  // ran is false for a unit that never started, whose Result is still "success".
+  unit: { ran: boolean; result: string | null; exitStatus: number | null; state: string | null; lastStart: string | null; lastExit: string | null };
+  // A slot that was due over 30 minutes ago with no trigger since. Null when
+  // what it is judged from is not known.
   late: boolean | null;
+  // "none": it has not run. "unreadable": the file is there and is not whole.
+  record: "ok" | "none" | "unreadable" | "not-kept";
   last: RunRecord | null;
   outcomes: RunSummary[];
   release?: { commit: string; switched: string } | null;
+  // The update the last switch went back from, until a later one comes up.
+  failedInstall?: { commit: string; at: string } | null;
 }
 
 export interface Sources {
   systemctl: Systemctl;
+  // The times an OnCalendar expression is due from `from` on, in order, as ISO times.
+  calendar: Calendar;
   statusDir: string;
   liveLink: string;
   now: () => Date;
 }
 
+export type Calendar = (expression: string, from: string) => Promise<string[]>;
+
+// An hourly timer would pass this many slots before now, and its latest would be
+// missed; these are daily and four-a-day timers.
+const SLOTS = 100;
+const WINDOW_MS = 3 * 86_400_000;
+
+export function parseSlots(text: string): string[] {
+  return [...text.matchAll(/(?:Next elapse|Iteration #\d+): (\w{3} \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC)/g)].map((match) => parseTime(match[1])!);
+}
+
+export const calendar: Calendar = async (expression, from) => {
+  const { stdout } = await run("systemd-analyze", ["calendar", `--base-time=${from.slice(0, 19).replace("T", " ")} UTC`, `--iterations=${SLOTS}`, expression], {
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", TZ: "UTC", LC_ALL: "C" },
+    timeout: 10_000,
+  });
+  return parseSlots(stdout);
+};
+
 export const DEFAULTS: Sources = {
   systemctl,
+  calendar,
   statusDir: "/var/lib/tuber-status",
   liveLink: "/opt/tuber/live/current",
   now: () => new Date(),
@@ -137,43 +167,117 @@ function release(link: string): { commit: string; switched: string } | null {
   }
 }
 
-async function show(source: Systemctl, unit: string): Promise<Show> {
+// Left by activate.sh in the status folder, which the builder's own state is not.
+export const FAILED_INSTALL_FILE = "updater-failed.json";
+
+function failedInstall(dir: string): { commit: string; at: string } | null {
   try {
-    return parseShow(await source(unit));
+    const value = JSON.parse(readFileSync(join(dir, FAILED_INSTALL_FILE), "utf8")) as { commit?: unknown; at?: unknown };
+    return typeof value.commit === "string" && typeof value.at === "string" ? { commit: value.commit.slice(0, 40), at: value.at } : null;
   } catch {
-    return new Map();
+    return null;
   }
 }
 
-export async function sweepsAnswer(sources: Sources = DEFAULTS): Promise<{ jobs: JobAnswer[] }> {
+async function show(source: Systemctl, unit: string): Promise<Show | undefined> {
+  try {
+    return parseShow(await source(unit));
+  } catch {
+    return undefined;
+  }
+}
+
+// The latest time the timer was due, from its schedules, or undefined when that
+// cannot be told. Systemd's own next time is no help: it moves on when a slot is
+// missed, or is empty when the timer is stopped.
+// Null when nothing has been due since the timer started; undefined when it has
+// no schedule to judge from.
+async function lastDue(timer: Show, sources: Sources, now: Date): Promise<string | null | undefined> {
+  const dues: string[] = [];
+  const all = schedules(timer);
+  if (all.length === 0) return undefined;
+  const last = parseTime(one(timer, "LastTriggerUSec"));
+  const entered = parseTime(one(timer, "ActiveEnterTimestamp"));
+  const enteredMono = Number(one(timer, "ActiveEnterTimestampMonotonic"));
+  const since = new Date(Math.max(entered ? Date.parse(entered) : 0, now.getTime() - WINDOW_MS)).toISOString();
+  for (const entry of all) {
+    const [name, value] = entry.split(/=(.*)/s, 2) as [string, string];
+    if (name === "OnCalendar") {
+      const slots = (await sources.calendar(value, since)).filter((slot) => Date.parse(slot) <= now.getTime());
+      if (slots.length > 0) dues.push(slots[slots.length - 1]!);
+      continue;
+    }
+    const span = parseSpan(value);
+    if (span === undefined) continue;
+    if ((name === "OnUnitActiveUSec" || name === "OnUnitInactiveUSec") && last) dues.push(new Date(Date.parse(last) + span * 1000).toISOString());
+    if ((name === "OnBootUSec" || name === "OnStartupUSec") && entered && enteredMono > 0) {
+      dues.push(new Date(Date.parse(entered) - enteredMono / 1000 + span * 1000).toISOString());
+    }
+  }
+  return dues.sort().at(-1) ?? null;
+}
+
+function directoryState(dir: string): "ok" | "unreadable" {
+  try {
+    readdirSync(dir);
+    return "ok";
+  } catch {
+    return "unreadable";
+  }
+}
+
+export async function sweepsAnswer(sources: Sources = DEFAULTS): Promise<{ statusDirectory: "ok" | "unreadable"; jobs: JobAnswer[] }> {
+  const now = sources.now();
   const jobs = await Promise.all(
-    UNITS.map(async (units): Promise<JobAnswer> => {
-      const [timer, service] = await Promise.all([show(sources.systemctl, units.timer), show(sources.systemctl, units.service)]);
-      const next = nextRun(timer);
-      const status = one(service, "ExecMainStatus");
+    UNITS.map(async (job): Promise<JobAnswer> => {
+      const [timer, service] = await Promise.all([show(sources.systemctl, job.timer), show(sources.systemctl, job.service)]);
+      const asked = timer !== undefined && service !== undefined;
+      const t = timer ?? new Map<string, string[]>();
+      const u = service ?? new Map<string, string[]>();
+      const next = nextRun(t);
+      const start = parseTime(one(u, "ExecMainStartTimestamp"));
+      const result = one(u, "Result");
+      const status = one(u, "ExecMainStatus");
+      let due: string | null | undefined;
+      try {
+        due = asked ? await lastDue(t, sources, now) : undefined;
+      } catch {
+        due = undefined;
+      }
+      const lastTrigger = parseTime(one(t, "LastTriggerUSec"));
+      const read = job.record ? readJob(sources.statusDir, job.record) : undefined;
       return {
-        name: units.name,
-        schedule: schedules(timer),
-        lastTrigger: parseTime(one(timer, "LastTriggerUSec")) ?? null,
+        name: job.name,
+        schedule: schedules(t),
+        lastTrigger: lastTrigger ?? null,
         nextRun: next ?? null,
+        systemd: asked ? "ok" : "unavailable",
         timer: {
-          loaded: one(timer, "LoadState") === "loaded",
-          active: one(timer, "ActiveState") ?? null,
-          enabled: one(timer, "UnitFileState") ?? null,
+          loaded: one(t, "LoadState") === "loaded",
+          active: one(t, "ActiveState") ?? null,
+          enabled: one(t, "UnitFileState") ?? null,
         },
         unit: {
-          result: one(service, "Result") ?? null,
-          exitStatus: status === undefined ? null : Number(status),
-          state: one(service, "ActiveState") ? `${one(service, "ActiveState")} (${one(service, "SubState")})` : null,
-          lastStart: parseTime(one(service, "ExecMainStartTimestamp")) ?? null,
-          lastExit: parseTime(one(service, "ExecMainExitTimestamp")) ?? null,
+          ran: start !== undefined,
+          // A unit that never started reports success, which says nothing.
+          result: start === undefined && result === "success" ? null : (result ?? null),
+          exitStatus: start === undefined || status === undefined ? null : Number(status),
+          state: one(u, "ActiveState") ? `${one(u, "ActiveState")} (${one(u, "SubState")})` : null,
+          lastStart: start ?? null,
+          lastExit: parseTime(one(u, "ExecMainExitTimestamp")) ?? null,
         },
-        late: next ? sources.now().getTime() - Date.parse(next) > LATE_AFTER_MS : null,
-        last: units.record ? (readLast(sources.statusDir, units.record) ?? null) : null,
-        outcomes: units.record ? readOutcomes(sources.statusDir, units.record) : [],
-        ...(units.release ? { release: release(sources.liveLink) } : {}),
+        late:
+          due === undefined
+            ? null
+            : due === null
+              ? false
+              : now.getTime() - Date.parse(due) > LATE_AFTER_MS && !(lastTrigger && Date.parse(lastTrigger) >= Date.parse(due)),
+        record: read ? read.state : "not-kept",
+        last: read?.state === "ok" ? read.file.last : null,
+        outcomes: read?.state === "ok" ? read.file.outcomes : [],
+        ...(job.release ? { release: release(sources.liveLink), failedInstall: failedInstall(sources.statusDir) } : {}),
       };
     }),
   );
-  return { jobs };
+  return { statusDirectory: directoryState(sources.statusDir), jobs };
 }

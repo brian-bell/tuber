@@ -17,10 +17,15 @@ refuse() {
 
 [ $# = 1 ] || refuse
 key="$1"
-# An ed25519 key is always the same length. Its comment is dropped, and so is
-# anything that could be an option: a value that is not exactly a key is refused.
-pattern='^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}( [A-Za-z0-9@._-]+)?$'
+# An ed25519 key is always the same length. Its comment, which ssh-keygen lets a
+# person write with spaces, is dropped and never used: only the type and the
+# 68-character key are passed on. Anything that could be an option, a second key
+# or a command is refused, so is a comment that holds a key type.
+pattern='^ssh-ed25519 (AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})( [A-Za-z0-9@._ -]*)?$'
 case "$key" in *$'\n'* | *$'\r'*) refuse ;; esac
 [[ $key =~ $pattern ]] || refuse
-read -r type blob _ <<<"$key"
+blob="${BASH_REMATCH[1]}"
+comment="${BASH_REMATCH[2]:-}"
+case "$comment" in *ssh-* | *ecdsa-* | *sk-*) refuse ;; esac
+type=ssh-ed25519
 printf 'restrict,from="%s",command="%s" %s %s tuber-sweeps\n' "$FROM" "$READER" "$type" "$blob"

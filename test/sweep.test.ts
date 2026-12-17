@@ -137,6 +137,10 @@ test("a run counts its emails by what happened to each", async () => {
 
   const first = await sweep(deps);
   assert.deepEqual(first.counts, { "cut-off": 1, exists: 1 });
+  assert.deepEqual([...first.status].sort(), [
+    "Already in the library: [On keeping a notebook](https://readinglite.ai/readings/rd_old)",
+    'Stops at a paywall, left in the Gmail inbox: "A closed one" from Ada Writes',
+  ]);
   assert.deepEqual((await sweep(deps)).counts, {});
 
 
@@ -145,10 +149,12 @@ test("a run counts its emails by what happened to each", async () => {
   trouble.library.importMarkdown = async () => {
     throw new ReadingLiteError(429, "inbox_full");
   };
-  assert.deepEqual((await sweep(trouble.deps)).counts, { problem: 1 });
-  // The same trouble again adds no line, and is still counted.
+  const told = await sweep(trouble.deps);
+  assert.deepEqual(told.counts, { problem: 1 });
+  assert.deepEqual(told.status, ['Could not import "On keeping a notebook" from Ada Writes: inbox_full']);
+  // The same trouble again adds no line to the chat, and is still counted and told.
   const again = await sweep(trouble.deps);
-  assert.deepEqual([again.lines, again.counts], [[], { problem: 1 }]);
+  assert.deepEqual([again.lines, again.counts, again.status.length], [[], { problem: 1 }, 1]);
 });
 
 test("a refused token stops the sweep instead of failing every email", async () => {

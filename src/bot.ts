@@ -52,6 +52,12 @@ export interface BotDeps {
   now?: () => number;
 }
 
+class NotSetUp extends Error {
+  constructor() {
+    super("Gmail is not set up. Run the setup script again to sign in to Google.");
+  }
+}
+
 export class Bot {
   private readonly history: Exchange[] = [];
   // Moves when the provider does, so a reply still on its way stays behind.
@@ -178,11 +184,15 @@ export class Bot {
 
   private async sweepNow(): Promise<string> {
     const { config, ledger, client, mailbox } = this.deps;
-    if (!mailbox) return "Gmail is not set up. Run the setup script again to sign in to Google.";
     const judge = judgeWith(config, ledger, activeModel(config, ledger), (spec) => this.model(spec));
-    const { lines } = await recordRun(config.statusDir, "newsletters", () =>
-      sweep({ mailbox, client, ledger, baseUrl: config.readingLiteUrl, judge }),
-    );
+    // Recorded from the first check, so a missing sign-in shows as a failed run.
+    const { lines } = await recordRun(config.statusDir, "newsletters", async (tally) => {
+      if (!mailbox) throw new NotSetUp();
+      return sweep({ mailbox, client, ledger, baseUrl: config.readingLiteUrl, judge }, tally);
+    }).catch((err) => {
+      if (err instanceof NotSetUp) return { lines: [err.message], counts: {}, status: [] };
+      throw err;
+    });
     return lines.join("\n") || "Nothing new in your inbox.";
   }
 

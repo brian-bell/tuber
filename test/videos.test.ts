@@ -59,7 +59,15 @@ test("a run counts its videos by what happened to each", async () => {
   const stuck = setup(captioned());
   stuck.youtube.save(PLAYLIST_TITLE, NASA, NASA_TITLE);
   stuck.youtube.refuseRemoval = "Google answered HTTP 503: backend error";
-  assert.deepEqual((await stuck.sweep()).counts, { "not-removed": 1 });
+  const stuckRun = await stuck.sweep();
+  assert.deepEqual(stuckRun.counts, { "not-removed": 1 });
+  // The chat gets the reading's summary line; the record gets only the title, the link and a bounded reason.
+  assert.match(stuckRun.lines[0]!, /staged in your inbox/);
+  assert.deepEqual(stuckRun.status, [`Imported, but removing it from the playlist failed: ${NASA_LINK} (Google answered HTTP 503: backend error)`]);
+
+  const gone = setup(captioned());
+  gone.youtube.save(PLAYLIST_TITLE, NASA, NASA_TITLE);
+  assert.deepEqual((await gone.sweep()).status, [`Imported and removed from the playlist: ${NASA_LINK}`]);
 });
 
 test("a video with no transcript stays, and is reported once", async () => {

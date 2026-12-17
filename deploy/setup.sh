@@ -7,7 +7,8 @@
 #   sudo deploy/setup.sh [--source <git url or folder>] [--branch main] [--trial | --end-trial]
 #     [--reading-token-file <file>] [--check-settings <shell script>]
 #     [--google-client-file <file>]
-#     [--status-key '<one ssh-ed25519 public key>']
+#     [--status-key '<one ssh-ed25519 public key>' | --status-key-file <file>]
+#     [--keep-settings]
 #     [--forget <name>:<sha256 of its value>]...
 #
 # The committed HEAD of this checkout is installed now. --source is where later
@@ -30,6 +31,9 @@
 # tuber-status, from the tailnet only: see deploy/status-line.sh. Without it the
 # key already installed is kept. The account and the folder it reads are made
 # either way, and the reader is run once at the end to say whether it answers.
+# --status-key-file reads that one key from a file, so it passes as data and not
+# through a shell. --keep-settings asks no question: every kept value stays, no
+# model is chosen and no Google sign-in is offered.
 set -euo pipefail
 
 ETC=/etc/tuber
@@ -51,7 +55,9 @@ TRIAL=""
 TOKEN_FILE=""
 GOOGLE_FILE=""
 STATUS_KEY=""
+STATUS_KEY_FILE=""
 STATUS_LINE=""
+KEEP=""
 CHECK_SETTINGS=""
 FORGET=()
 while [ $# -gt 0 ]; do
@@ -64,6 +70,8 @@ while [ $# -gt 0 ]; do
     --check-settings) CHECK_SETTINGS="${2:?--check-settings needs a value}"; shift 2 ;;
     --google-client-file) GOOGLE_FILE="${2:?--google-client-file needs a value}"; shift 2 ;;
     --status-key) STATUS_KEY="${2:?--status-key needs a value}"; shift 2 ;;
+    --status-key-file) STATUS_KEY_FILE="${2:?--status-key-file needs a value}"; shift 2 ;;
+    --keep-settings) KEEP=yes; shift ;;
     --forget) FORGET+=("${2:?--forget needs a value}"); shift 2 ;;
     # Not echoed: a mistyped option may be followed by an address with a secret.
     *) die "unknown option; see the top of this script" ;;
@@ -71,7 +79,14 @@ while [ $# -gt 0 ]; do
 done
 
 # Refused before anything is written, and the value never printed.
-if [ -n "$STATUS_KEY" ]; then
+[ -z "$STATUS_KEY" ] || [ -z "$STATUS_KEY_FILE" ] || die "--status-key and --status-key-file are two ways to give one key; use one"
+if [ -n "$STATUS_KEY_FILE" ]; then
+  # Only the first line, at most 1000 bytes: a file that holds more is not a key.
+  [ -f "$STATUS_KEY_FILE" ] && [ "$(wc -c <"$STATUS_KEY_FILE")" -le 1000 ] || die "--status-key-file must be a file holding one key"
+  STATUS_KEY="$(cat -- "$STATUS_KEY_FILE")" || die "--status-key-file cannot be read"
+  STATUS_KEY="${STATUS_KEY%$'\n'}"
+fi
+if [ -n "$STATUS_KEY" ] || [ -n "$STATUS_KEY_FILE" ]; then
   STATUS_LINE="$("$(dirname "${BASH_SOURCE[0]}")/status-line.sh" "$STATUS_KEY")" || exit 1
 fi
 
@@ -89,6 +104,7 @@ case "$BRANCH" in *[[:space:]\"\'\$\`\\]*) die "--branch takes no spaces or quot
 # every update after it would fail where nobody looks. The ref is checked whole:
 # --branch would read @{-1} as a branch from the current folder's repository.
 [ -z "$BRANCH" ] || git check-ref-format "refs/heads/$BRANCH" || die "--branch $BRANCH is not a branch name"
+[ -z "$KEEP" ] || [ -z "$TRIAL" ] || die "--keep-settings asks nothing, so it does not go with --trial or --end-trial"
 [ -z "$CHECK_SETTINGS" ] || [ "$TRIAL" = on ] || die "--check-settings goes with --trial"
 [ ${#FORGET[@]} = 0 ] || [ "$TRIAL" = off ] || die "--forget goes with --end-trial"
 for entry in ${FORGET[@]+"${FORGET[@]}"}; do
@@ -206,7 +222,12 @@ install -d -o tuber -g tuber -m 0700 "$STATE"
 # Written by tuber and read by the group alone; setgid gives each new file that group.
 install -d -o tuber -g tuber-status -m 2750 "$STATUS"
 install -d -o tuber-build -g tuber-build -m 0700 "$BUILD_HOME"
-install -d -o root -g root -m 0755 "$ETC" "$LIB" "$OPT"
+# Searchable and not listable or readable: an account that is not told a file's
+# name, and not in its group, cannot find or read it. tuber.env belongs to
+# tuber, and the update source to tuber-build.
+install -d -o root -g root -m 0711 "$ETC"
+install -d -o root -g root -m 0755 "$LIB" "$OPT"
+[ ! -e "$ETC/update.env" ] || { chown root:tuber-build "$ETC/update.env"; chmod 0640 "$ETC/update.env"; }
 install -d -o tuber-build -g tuber-build -m 0755 "$OPT/releases" "$OPT/live" "$OPT/tools"
 # Never replaced: a build or switch may be holding it.
 [ -e "$OPT/activate.lock" ] || install -o root -g root -m 0644 /dev/null "$OPT/activate.lock"
@@ -243,7 +264,18 @@ visudo -cqf "$rule" || die "the sudo rule did not pass visudo"
 install -o root -g root -m 0440 "$rule" /etc/sudoers.d/tuber
 rm -f "$rule"
 
+# The reader may hold no secret and no state, however the account came to be.
+status_isolated() {
+  [ "$(id -nG tuber-status)" = tuber-status ] || die "tuber-status belongs to other groups, which could open what it must not"
+  for path in "$ETC" "$ETC/tuber.env" "$ETC/update.env" "$STATE"; do
+    [ ! -e "$path" ] || ! sudo -u tuber-status test -r "$path" || die "tuber-status can read $path"
+  done
+  ! sudo -u tuber-status ls "$ETC" >/dev/null 2>&1 || die "tuber-status can list $ETC"
+}
+
 say "Status reader"
+# Before any key can reach this account, so a reused account is checked too.
+status_isolated
 # Owned by root, so the account cannot change the command its key starts.
 install -d -o root -g root -m 0755 "$STATUS_HOME" "$STATUS_HOME/.ssh"
 if [ -n "$STATUS_LINE" ]; then
@@ -312,6 +344,7 @@ fi
 # ask NAME "label" secret|plain
 ask() {
   local name="$1" label="$2" kind="$3" value="" hint=""
+  [ -z "$KEEP" ] || return 0
   [ -n "$(current "$name")" ] && hint=" [Enter keeps the current one]"
   while true; do
     if [ "$kind" = secret ]; then
@@ -392,7 +425,7 @@ telegram_owner() {
     if (last) console.log(`${last.message.from.id} ${last.message.from.username ?? last.message.from.first_name}`);' "$OPT/releases/$HEAD_SHA/dist/src/config.js"
 }
 
-if [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -z "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
+if [ -z "$KEEP" ] && [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -z "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
   say "Your Telegram account"
   systemctl stop tuber.service 2>/dev/null || true
   # Asked again rather than given up: a message that has not arrived yet, or
@@ -423,17 +456,17 @@ model_step() {
 }
 code=0
 model_step check || code=$?
-if [ "$code" = 3 ]; then
+if [ "$code" = 3 ] && [ -z "$KEEP" ]; then
   say "Chat model"
   # Stopped before the choice changes, so no conversation the bot holds goes on
   # to another provider. Start below brings it back.
   systemctl stop tuber.service 2>/dev/null || true
   model_step ask || echo "The chat model was not changed."
-elif [ "$code" != 0 ]; then
+elif [ "$code" != 0 ] && [ "$code" != 3 ]; then
   echo "The chat model could not be read; status at the end shows it."
 fi
 
-if [ -n "$(current TUBER_GOOGLE_CLIENT_ID)" ] && [ -n "$(current TUBER_GOOGLE_CLIENT_SECRET)" ]; then
+if [ -z "$KEEP" ] && [ -n "$(current TUBER_GOOGLE_CLIENT_ID)" ] && [ -n "$(current TUBER_GOOGLE_CLIENT_SECRET)" ]; then
   say "Your Google sign-in"
   # A kept sign-in may have been revoked or have lapsed, which only a new one mends.
   if [ -z "$(current TUBER_GOOGLE_REFRESH_TOKEN)" ]; then
@@ -460,7 +493,8 @@ say "Updates"
 UPDATE_ENV="$ETC/update.env"
 if [ -n "$SOURCE" ]; then
   printf "TUBER_SOURCE='%s'\nTUBER_BRANCH='%s'\n" "$SOURCE" "${BRANCH:-main}" >"$UPDATE_ENV"
-  chmod 0644 "$UPDATE_ENV"
+  chown root:tuber-build "$UPDATE_ENV"
+  chmod 0640 "$UPDATE_ENV"
   case "$SOURCE" in
     ssh://* | *@*:*)
       key="$BUILD_HOME/.ssh/id_ed25519"
@@ -470,7 +504,7 @@ if [ -n "$SOURCE" ]; then
       fi
       echo "Give this key read access to the source, then press Enter:"
       sudo -u tuber-build cat "$key.pub"
-      read -r _ || true
+      [ -n "$KEEP" ] || read -r _ || true
       ;;
     /*)
       # The folder belongs to another account; git reads it only when told to.
@@ -516,23 +550,34 @@ else
 fi
 
 say "Status reader check"
-# The reader must be shut out of the tokens and the state, and must answer.
-for path in "$ENV_FILE" "$STATE"; do
-  ! sudo -u tuber-status test -r "$path" || die "tuber-status can read $path"
-done
-# One question and the answer, as a client would put them.
-reply="$(
+status_isolated
+# One question and the answer, as a client would put them. The answer must be a
+# whole one: the status folder read, every timer found, the release known.
+verdict="$(
   {
     printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"setup","version":"1"}}}'
     printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
     printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sweeps","arguments":{}}}'
-    sleep 5
-  } | timeout 20 sudo -u tuber-status /usr/local/bin/tuber-sweeps 2>/dev/null || true
+    sleep 3
+  } | timeout 20 sudo -u tuber-status /usr/local/bin/tuber-sweeps 2>/dev/null |
+    "$OPT/node/bin/node" -e '
+      const lines = require("node:fs").readFileSync(0, "utf8").split("\n").filter(Boolean);
+      const reply = lines.map((l) => { try { return JSON.parse(l); } catch { return {}; } }).find((m) => m.id === 2);
+      if (!reply || reply.error || reply.result?.isError) { console.log("no answer to the question"); process.exit(0); }
+      const answer = JSON.parse(reply.result.content[0].text);
+      const bad = [];
+      if (answer.statusDirectory !== "ok") bad.push("it cannot read the status folder");
+      for (const job of answer.jobs) {
+        if (job.systemd !== "ok" || !job.timer.loaded) bad.push(`systemd does not know ${job.name}`);
+        if (job.record === "unreadable") bad.push(`the ${job.name} record is not whole`);
+      }
+      if (!answer.jobs.find((j) => j.name === "updater")?.release) bad.push("it does not know the release");
+      console.log(bad.length ? bad.join("; ") : "ok");' || true
 )"
-if grep -q '"id":2' <<<"$reply" && grep -q 'updater' <<<"$reply"; then
+if [ "$verdict" = ok ]; then
   echo "The status reader answered."
 else
-  echo "The status reader did not answer."
+  echo "The status reader did not answer: ${verdict:-no reply}."
 fi
 
 sudo -u tuber /usr/local/bin/tuber-run status || true

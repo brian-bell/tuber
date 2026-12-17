@@ -8,7 +8,7 @@ import type { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { classify, senders, type Verdict } from "./newsletters.js";
 import { ReadingLiteError } from "./readinglite.js";
-import { Tally, type SweepResult } from "./record.js";
+import { diagnostic, Tally, type SweepResult } from "./record.js";
 import { stageEmail, type StageDeps } from "./stage.js";
 
 export interface SweepDeps extends StageDeps {
@@ -44,9 +44,8 @@ function signedOut(err: unknown): boolean {
 }
 
 // Returns a line for each thing that changed or newly failed; none means silence.
-export async function sweep(deps: SweepDeps): Promise<SweepResult> {
+export async function sweep(deps: SweepDeps, tally = new Tally()): Promise<SweepResult> {
   const lines: string[] = [];
-  const tally = new Tally();
   const reading = (title: string, id: string) => markdownLink(title, publicReadingUrl(deps.baseUrl, id));
   const item = (title: string, id: string) => markdownLink(title, `${deps.baseUrl}/inbox/${id}`);
   // Oldest first, so the report reads in the order the mail came.
@@ -63,40 +62,44 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
       if (verdict !== "newsletter") continue;
 
       const staged = await stageEmail(deps, await deps.mailbox.message(id));
+      let done: string;
       switch (staged.kind) {
         case "cut-off":
           deps.ledger.recordMail(id, "cut-off");
-          tally.add("cut-off");
+          tally.add("cut-off", `Stops at a paywall, left in the Gmail inbox: ${describe(headers)}`);
           lines.push(`Stops at a paywall, so it stays in your Gmail inbox: ${describe(headers)}`);
           continue;
         case "empty":
           deps.ledger.recordMail(id, "empty");
-          tally.add("empty");
+          tally.add("empty", `Has no text, left in the Gmail inbox: ${describe(headers)}`);
           lines.push(`Has no text I can read, so it stays in your Gmail inbox: ${describe(headers)}`);
           continue;
         case "truncated":
           deps.ledger.recordMail(id, "truncated");
-          tally.add("truncated");
+          tally.add("truncated", `Staged cut short, email left: ${item(staged.title, staged.itemId)}`);
           lines.push(`Too long for the inbox, so I staged what fits and left the email: ${item(staged.title, staged.itemId)}`);
           continue;
         case "exists":
           await deps.mailbox.archive(id);
           lines.push(`Already in your library: ${reading(staged.title, staged.readingId)}`);
+          done = `Already in the library: ${reading(staged.title, staged.readingId)}`;
           break;
         case "in-inbox":
           await deps.mailbox.archive(id);
           lines.push(`Already in your inbox: ${item(staged.title, staged.itemId)}`);
+          done = `Already in the inbox: ${item(staged.title, staged.itemId)}`;
           break;
         case "staged":
           await deps.mailbox.archive(id);
           lines.push(item(staged.title, staged.itemId));
+          done = `Staged: ${item(staged.title, staged.itemId)}`;
           break;
       }
       deps.ledger.recordMail(id, "done");
-      tally.add(staged.kind);
+      tally.add(staged.kind, done);
     } catch (err) {
       if (signedOut(err)) throw err;
-      tally.add("problem");
+      tally.add("problem", `Could not import ${headers ? describe(headers) : "a message"}: ${diagnostic(errorText(err))}`);
       const problem = `problem:${errorText(err)}`;
       // The same trouble at the next sweep is not news.
       if (problem === before) continue;
@@ -104,7 +107,7 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
       lines.push(`Could not import ${headers ? describe(headers) : "a message"}: ${errorText(err)}`);
     }
   }
-  return { lines, counts: tally.counts };
+  return { lines, counts: tally.counts, status: tally.status };
 }
 
 // What a sweep would do with each message. It changes nothing, here or there.

@@ -46,6 +46,8 @@ const USAGE = `usage: tuber <command>
   google sign-in          sign in to Google and print the token (run by setup)
   bot                     answer the Telegram chat (run by the service)`;
 
+const NO_GMAIL = "Gmail is not set up: run the setup script to sign in to Google";
+
 function readingLite(config: Config): ReadingLiteClient {
   if (!config.readingLiteToken) throw new Error("TUBER_READINGLITE_TOKEN is not set");
   return new ReadingLiteClient(config.readingLiteUrl, config.readingLiteToken);
@@ -162,40 +164,49 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       return 0;
     }
     if (command === "sweep" && rest[0] === "newsletters") {
-      if (!mailbox) throw new Error("Gmail is not set up: run the setup script to sign in to Google");
-      const judge = judgeFor(config, ledger);
       const baseUrl = config.readingLiteUrl;
-      // Listing needs no reading-lite token.
+      // Listing changes nothing and needs no reading-lite token, so it leaves no record.
       if (rest[1] === "--list") {
-        for (const line of await listSweep({ mailbox, ledger, baseUrl, judge })) console.log(line);
+        if (!mailbox) throw new Error(NO_GMAIL);
+        for (const line of await listSweep({ mailbox, ledger, baseUrl, judge: judgeFor(config, ledger) })) console.log(line);
         return 0;
       }
-      const client = readingLite(config);
-      const run = () => recordRun(config.statusDir, "newsletters", () => sweep({ mailbox, client, ledger, baseUrl, judge }));
+      // Recorded from the first check, so a setup fault shows as a failed run.
+      const run = () =>
+        recordRun(config.statusDir, "newsletters", async (tally) => {
+          if (!mailbox) throw new Error(NO_GMAIL);
+          return sweep({ mailbox, client: readingLite(config), ledger, baseUrl, judge: judgeFor(config, ledger) }, tally);
+        });
       if (rest[1] === "--notify") return await sweepAndTell(config, ledger, "newsletter", run);
       console.log((await run()).lines.join("\n") || "Nothing changed.");
       return 0;
     }
-    const client = readingLite(config);
-    const sources = new Fetchers({
-      toolsDir: config.toolsDir,
-      invidiousUrls: config.invidiousUrls,
-      captionModel: () => captionModel(config, ledger),
-    });
-    const baseUrl = config.readingLiteUrl;
-    const importer = new Importer(client, ledger, {
-      baseUrl,
-      sources,
-      recover: mailbox && ((raw, result) => recover({ mailbox, client, ledger, baseUrl }, raw, result)),
-    });
+    const importerFor = () => {
+      const client = readingLite(config);
+      const sources = new Fetchers({
+        toolsDir: config.toolsDir,
+        invidiousUrls: config.invidiousUrls,
+        captionModel: () => captionModel(config, ledger),
+      });
+      const baseUrl = config.readingLiteUrl;
+      const importer = new Importer(client, ledger, {
+        baseUrl,
+        sources,
+        recover: mailbox && ((raw, result) => recover({ mailbox, client, ledger, baseUrl }, raw, result)),
+      });
+      return { client, importer };
+    };
     if (command === "sweep") {
-      if (!auth) throw new Error("Google is not set up: run the setup script to sign in to Google");
       const run = () =>
-        recordRun(config.statusDir, "videos", () => sweepVideos({ google: auth, importer, ledger, playlistTitle: config.youtubePlaylist }));
+        recordRun(config.statusDir, "videos", async (tally) => {
+          if (!auth) throw new Error("Google is not set up: run the setup script to sign in to Google");
+          return sweepVideos({ google: auth, importer: importerFor().importer, ledger, playlistTitle: config.youtubePlaylist }, tally);
+        });
       if (rest[1] === "--notify") return await sweepAndTell(config, ledger, "video", run);
       console.log((await run()).lines.join("\n") || "Nothing changed.");
       return 0;
     }
+    const { client, importer } = importerFor();
     if (command === "import") {
       const result = await importer.import(argument!);
       console.log(formatImport(result));

@@ -3,4 +3,4 @@
 # standard input and output. It runs as tuber-status, which cannot read the
 # tokens in /etc/tuber or the state in /var/lib/tuber.
 cd / || exit 1
-exec /opt/tuber/node/bin/node --disable-warning=ExperimentalWarning /opt/tuber/live/current/dist/src/observe/server.js
+exec /opt/tuber/node/bin/node --disable-warning=ExperimentalWarning /opt/tuber/live/current/dist/src/observe/main.js

@@ -4,7 +4,7 @@
 import { formatImport, markdownLink, type Importer } from "./importer.js";
 import type { Ledger } from "./ledger.js";
 import { errorText } from "./log.js";
-import { Tally, type SweepResult } from "./record.js";
+import { diagnostic, Tally, type SweepResult } from "./record.js";
 
 export const PLAYLIST_TITLE = "Tuber";
 
@@ -58,7 +58,7 @@ async function findPlaylist(google: GoogleCalls, title: string): Promise<string 
 }
 
 // Returns a line for each thing that changed or newly failed; none means silence.
-export async function sweepVideos(deps: VideoSweepDeps): Promise<SweepResult> {
+export async function sweepVideos(deps: VideoSweepDeps, tally = new Tally()): Promise<SweepResult> {
   const { google, importer, ledger } = deps;
   const title = deps.playlistTitle ?? PLAYLIST_TITLE;
   const playlistId = await findPlaylist(google, title);
@@ -70,11 +70,11 @@ export async function sweepVideos(deps: VideoSweepDeps): Promise<SweepResult> {
     return {
       lines: [`I made a private YouTube playlist named "${title}". Save videos to it and I import them at noon.`],
       counts: { "playlist-made": 1 },
+      status: [`Made the private playlist "${title}"`],
     };
   }
 
   const lines: string[] = [];
-  const tally = new Tally();
   // Read whole before any removal, which would shift the pages.
   const saved = await all<Saved>(google, "playlistItems", { part: "snippet,contentDetails", playlistId });
   for (const item of saved) {
@@ -89,12 +89,12 @@ export async function sweepVideos(deps: VideoSweepDeps): Promise<SweepResult> {
 
     const imported = await importer.importYouTube(videoId);
     if (imported.outcome === "no-transcript") {
-      tally.add("no-transcript");
+      tally.add("no-transcript", `No transcript, left in the playlist: ${video}`);
       report(imported.outcome, `No transcript, so it stays in your playlist: ${video}`);
       continue;
     }
     if (imported.outcome === "temporary-failure") {
-      tally.add("temporary-failure");
+      tally.add("temporary-failure", `Not imported yet, left in the playlist: ${video} (${diagnostic(imported.reason)})`);
       report(imported.outcome, `Could not import yet, so it stays in your playlist: ${video} (${imported.reason})`);
       continue;
     }
@@ -102,14 +102,14 @@ export async function sweepVideos(deps: VideoSweepDeps): Promise<SweepResult> {
       await google.call(`${API}/playlistItems?${new URLSearchParams({ id: item.id })}`, { method: "DELETE" });
       lines.push(formatImport(imported.result));
       ledger.recordVideo(videoId, "removed");
-      tally.add("imported");
+      tally.add("imported", `Imported and removed from the playlist: ${video}`);
     } catch (err) {
-      tally.add("not-removed");
+      tally.add("not-removed", `Imported, but removing it from the playlist failed: ${video} (${diagnostic(errorText(err))})`);
       report(
         "not-removed",
         `${formatImport(imported.result)}\nIt is still in your playlist, because removing it failed: ${errorText(err)}`,
       );
     }
   }
-  return { lines, counts: tally.counts };
+  return { lines, counts: tally.counts, status: tally.status };
 }

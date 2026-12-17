@@ -132,7 +132,8 @@ const line = fileURLToPath(new URL("../../deploy/status-line.sh", import.meta.ur
 const keyLine = (value: string) => spawnSync("bash", [line, value], { encoding: "utf8", env: { PATH: process.env.PATH } });
 
 test("a status key is written as one restricted line that starts only the reader, from the tailnet", () => {
-  for (const given of [KEY, `${KEY} me@laptop`]) {
+  // "tuber sweeps panel" is the comment the sweeps panel's key is made with.
+  for (const given of [KEY, `${KEY} me@laptop`, `${KEY} tuber sweeps panel`]) {
     const { status, stdout } = keyLine(given);
     assert.equal(status, 0, given);
     assert.equal(
@@ -149,7 +150,10 @@ test("a status key with options, a newline, a second key or another type is refu
     `${KEY}\n${KEY}`,
     `${KEY}\nrestrict ${KEY}`,
     `${KEY} ${KEY}`,
-    `${KEY} me@laptop extra`,
+    `${KEY} me; rm -rf /`,
+    `${KEY} $(id)`,
+    `${KEY} "quoted"`,
+    `${KEY} ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7`,
     `${KEY}\n`,
     "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7s3cretvalue",
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIs3cretvalue",
@@ -167,4 +171,32 @@ test("setup refuses a bad status key before it needs root", () => {
   const run = (value: string) => spawnSync("bash", [script, "--status-key", value], { encoding: "utf8", env: { PATH: process.env.PATH } });
   assert.match(run(`command="/bin/sh" ${KEY}`).stderr, /--status-key takes one/);
   assert.match(run(KEY).stderr, /run with sudo/);
+});
+
+// Intent: the review settled that the key goes to setup as data, in a file, and
+// that a rerun answers no question, so it can change neither the model nor the
+// Google sign-in.
+test("a status key file is checked like the key, and a key and a file are not both taken", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-setup-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = (name: string, content: string) => {
+    writeFileSync(join(dir, name), content);
+    return join(dir, name);
+  };
+  const run = (...args: string[]) => spawnSync("bash", [script, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
+
+  assert.match(run("--status-key-file", file("good", `${KEY} tuber sweeps panel\n`)).stderr, /run with sudo/);
+  for (const path of [file("two", `${KEY}\n${KEY}\n`), file("options", `command="/bin/sh" ${KEY}\n`), file("big", "x".repeat(2000)), join(dir, "missing")]) {
+    const { status, stderr } = run("--status-key-file", path);
+    assert.equal(status, 1, path);
+    assert.match(stderr, /--status-key(-file)? (takes|must be)/);
+    assert.doesNotMatch(stderr, /AAAA|restrict/);
+  }
+  assert.match(run("--status-key", KEY, "--status-key-file", file("good2", KEY)).stderr, /use one/);
+});
+
+test("--keep-settings goes with no trial", () => {
+  const { status, stderr } = spawnSync("bash", [script, "--keep-settings", "--trial"], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  assert.equal(status, 1);
+  assert.match(stderr, /--keep-settings asks nothing/);
 });

@@ -7,7 +7,7 @@ import { Importer } from "../src/importer.js";
 import { suiteVersion } from "../src/model/checks.js";
 import type { ModelSpec } from "../src/model/providers.js";
 import { config, FakeChat, Gmail, ledger, Library, OWNER } from "./fakes.js";
-import { readLast } from "../src/record.js";
+import { readJob } from "../src/record.js";
 import { newsletter } from "./mail.js";
 import { calls, callsThenSays, overloaded, says } from "./models.js";
 import { addFailed, ARTICLE, DISCOURSE, MEDIUM, page } from "./recorded.js";
@@ -82,10 +82,23 @@ test("a sweep asked for in the chat leaves its record", async () => {
 
   await bot.handle(chat.says("sweep"));
 
-  const record = readLast(settings.statusDir, "newsletters")!;
-  assert.equal(record.outcome, "changed");
-  assert.deepEqual(record.counts, { staged: 1 });
-  assert.deepEqual(record.lines, chat.texts);
+  const read = readJob(settings.statusDir, "newsletters");
+  assert.equal(read.state, "ok");
+  const record = read.state === "ok" ? read.file.last : undefined;
+  assert.equal(record?.outcome, "changed");
+  assert.deepEqual(record?.counts, { staged: 1 });
+  assert.deepEqual(record?.lines, ["Staged: [On keeping a notebook](https://readinglite.ai/inbox/in_new1)"]);
+});
+
+// Intent: the review settled that a setup fault is a failed run, not a missing one.
+test("a sweep asked for before Gmail is set up answers in the chat and records a failed run", async () => {
+  const { bot, chat, settings } = setup();
+
+  await bot.handle(chat.says("sweep"));
+
+  assert.deepEqual(chat.texts, ["Gmail is not set up. Run the setup script again to sign in to Google."]);
+  const read = readJob(settings.statusDir, "newsletters");
+  assert.equal(read.state === "ok" ? read.file.last.outcome : read.state, "failed");
 });
 
 test("sweep, skip and keep are commands that use no model", async () => {
