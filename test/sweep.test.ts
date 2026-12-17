@@ -151,7 +151,7 @@ test("a run counts its emails by what happened to each", async () => {
   };
   const told = await sweep(trouble.deps);
   assert.deepEqual(told.counts, { problem: 1 });
-  assert.deepEqual(told.status, ['Could not import "On keeping a notebook" from Ada Writes: inbox_full']);
+  assert.deepEqual(told.status, ['Could not import "On keeping a notebook" from Ada Writes: status 429']);
   // The same trouble again adds no line to the chat, and is still counted and told.
   const again = await sweep(trouble.deps);
   assert.deepEqual([again.lines, again.counts, again.status.length], [[], { problem: 1 }, 1]);

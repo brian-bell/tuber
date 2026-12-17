@@ -94,11 +94,12 @@ if [ "$start" != --start ]; then
   fi
 fi
 
-# What the status reader tells of a failed install. Root writes it into the status
-# folder, which the reader may read; the builder's own state it may not.
-failed_file=/var/lib/tuber-status/updater-failed.json
+# What the status reader tells of a failed install. Root writes it into the
+# account's own home, which only root can change, never into a folder the sweeps
+# write to. It is best effort: a fault here must not change an activation.
+failed_file=/var/lib/tuber-status-home/updater-failed.json
 if restart; then
-  [ -z "$switched" ] || rm -f "$failed_file"
+  [ -z "$switched" ] || rm -f "$failed_file" 2>/dev/null || true
   prune
   exit 0
 fi
@@ -107,9 +108,9 @@ echo "activate: the bot did not come up; see journalctl -u tuber" >&2
 point "$previous"
 if restart; then
   printf '%s\n' "$candidate" | builder tee "$build/failed" >/dev/null
-  if [ -d /var/lib/tuber-status ]; then
-    printf '{"commit":"%s","at":"%s"}\n' "$candidate" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$failed_file.tmp"
-    chown tuber:tuber-status "$failed_file.tmp" && chmod 0640 "$failed_file.tmp" && mv "$failed_file.tmp" "$failed_file"
+  if [ -d "$(dirname "$failed_file")" ]; then
+    { printf '{"commit":"%s","at":"%s"}\n' "$candidate" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$failed_file.tmp" &&
+      chmod 0644 "$failed_file.tmp" && mv "$failed_file.tmp" "$failed_file"; } 2>/dev/null || true
   fi
   echo "activate: back on the previous version; $candidate is not tried again" >&2
 else

@@ -8,7 +8,7 @@ import type { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { classify, senders, type Verdict } from "./newsletters.js";
 import { ReadingLiteError } from "./readinglite.js";
-import { diagnostic, Tally, type SweepResult } from "./record.js";
+import { reasonOf, Tally, type SweepResult } from "./record.js";
 import { stageEmail, type StageDeps } from "./stage.js";
 
 export interface SweepDeps extends StageDeps {
@@ -99,7 +99,7 @@ export async function sweep(deps: SweepDeps, tally = new Tally()): Promise<Sweep
       tally.add(staged.kind, done);
     } catch (err) {
       if (signedOut(err)) throw err;
-      tally.add("problem", `Could not import ${headers ? describe(headers) : "a message"}: ${diagnostic(errorText(err))}`);
+      tally.add("problem", `Could not import ${headers ? describe(headers) : "a message"}: ${reasonOf(err)}`);
       const problem = `problem:${errorText(err)}`;
       // The same trouble at the next sweep is not news.
       if (problem === before) continue;

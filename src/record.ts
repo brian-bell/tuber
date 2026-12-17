@@ -2,8 +2,9 @@
 // per job, in a folder only the group tuber-status can read. It holds the last
 // run whole and the outcomes of the last ten. Nothing here holds a token, a key
 // or article text: the lines are made for status alone, from titles, links and
-// outcomes, and any diagnostic is redacted and bounded.
-import { chmodSync, closeSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+// outcomes, and a failure is named by a fixed reason, never by the service's text.
+import { spawn } from "node:child_process";
+import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { errorText, log, redact } from "./log.js";
 
@@ -15,12 +16,23 @@ export type Outcome = "changed" | "quiet" | "partial" | "failed";
 export const MAX_LINES = 20;
 export const KEPT_OUTCOMES = 10;
 const MAX_LINE_LENGTH = 500;
-const MAX_DIAGNOSTIC_LENGTH = 100;
 
-// A free-form message made fit for status: no address, no line break, bounded.
-// Redact removes known secrets only, so a message never goes in whole.
-export function diagnostic(text: string): string {
-  return redact(text).replace(/\bhttps?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, MAX_DIAGNOSTIC_LENGTH);
+// Why something failed, as one of a few fixed words and never the service's own
+// text, which can echo an article, an address or a message. A status code is kept
+// because it names the service's answer and nothing else.
+export function reasonOf(err: unknown): string {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === "number" && status >= 100 && status <= 599) return `status ${status}`;
+  return reasonText(errorText(err));
+}
+
+export function reasonText(text: string): string {
+  const code = /\b(?:HTTP|status)\D{0,3}([1-5]\d\d)\b/i.exec(text);
+  if (code) return `status ${code[1]}`;
+  if (/sign-in|unauthori[sz]ed|invalid_grant|token/i.test(text)) return "sign-in";
+  if (/timed? ?out|ETIMEDOUT/i.test(text)) return "timeout";
+  if (/ECONN|ENOTFOUND|EAI_AGAIN|network|fetch failed|socket/i.test(text)) return "network";
+  return "other";
 }
 
 // What a sweep did, counted by the kind of thing that happened to each item.
@@ -70,6 +82,26 @@ export function outcomeOf(result: Pick<SweepResult, "lines" | "counts">): Outcom
   return result.lines.length > 0 || Object.keys(result.counts).length > 0 ? "changed" : "quiet";
 }
 
+const OUTCOMES: readonly string[] = ["changed", "quiet", "partial", "failed"];
+const isTime = (value: unknown) => typeof value === "string" && !Number.isNaN(Date.parse(value));
+const isSummary = (value: unknown): value is RunSummary => {
+  const run = value as Partial<RunSummary> | null;
+  return !!run && typeof run === "object" && isTime(run.started) && isTime(run.finished) && OUTCOMES.includes(run.outcome as string);
+};
+
+// A file with only some of what a whole one holds is not reported as whole.
+function isJobFile(value: unknown, job: Job): value is JobFile {
+  const file = value as Partial<JobFile> | null;
+  const last = file?.last as Partial<RunRecord> | undefined;
+  if (!last || typeof last !== "object" || last.job !== job || !isSummary(last)) return false;
+  const { counts, lines, error } = file!.last as Partial<RunRecord>;
+  if (!counts || typeof counts !== "object" || Array.isArray(counts)) return false;
+  if (!Object.values(counts).every((n) => Number.isInteger(n))) return false;
+  if (!Array.isArray(lines) || lines.length > MAX_LINES || !lines.every((line) => typeof line === "string")) return false;
+  if (error !== undefined && typeof error !== "string") return false;
+  return Array.isArray(file?.outcomes) && file.outcomes.length >= 1 && file.outcomes.length <= KEPT_OUTCOMES && file.outcomes.every(isSummary);
+}
+
 const fileOf = (dir: string, job: Job) => join(dir, `${job}.json`);
 
 // "none" is a job that has not run; "unreadable" is a file that is there and not whole.
@@ -83,46 +115,35 @@ export function readJob(dir: string, job: Job): Read {
     return (err as NodeJS.ErrnoException).code === "ENOENT" ? { state: "none" } : { state: "unreadable" };
   }
   try {
-    const value = JSON.parse(text) as JobFile;
-    if (value?.last?.job !== job || !Array.isArray(value.outcomes)) return { state: "unreadable" };
-    return { state: "ok", file: value };
+    const value: unknown = JSON.parse(text);
+    return isJobFile(value, job) ? { state: "ok", file: value } : { state: "unreadable" };
   } catch {
     return { state: "unreadable" };
   }
 }
 
 // Runs from the timer, the chat and a person's shell may overlap, and each read
-// and rewrite of the file must see the last one's. A lock older than this is a
-// writer that died.
-const STALE_LOCK_MS = 30_000;
-const LOCK_WAIT_MS = 5_000;
+// and rewrite of a file must see the last one's. The folder is locked with
+// flock(1), whose lock belongs to the kernel and ends with the process that holds
+// it, so no writer's death leaves a lock to clean up. A child holds it for us;
+// it exits when our end of its input closes, whether we close it or die.
+const LOCK_WAIT_SECONDS = 5;
 
-function locked<T>(file: string, work: () => T): T {
-  const lock = `${file}.lock`;
-  const give_up = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      closeSync(openSync(lock, "wx", 0o600));
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > STALE_LOCK_MS) unlinkSync(lock);
-      } catch {
-        // Gone already, which is what was wanted.
-      }
-      if (Date.now() > give_up) throw new Error("the status record is locked");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    }
-  }
+async function locked<T>(dir: string, work: () => T): Promise<T> {
+  const holder = spawn("flock", ["-x", "-w", String(LOCK_WAIT_SECONDS), dir, "sh", "-c", "echo held; exec cat >/dev/null"], {
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const gone = new Promise<void>((resolve) => holder.once("close", () => resolve()));
   try {
+    await new Promise<void>((resolve, reject) => {
+      holder.once("error", reject);
+      holder.stdout.once("data", () => resolve());
+      holder.once("close", () => reject(new Error("the status folder is locked")));
+    });
     return work();
   } finally {
-    try {
-      unlinkSync(lock);
-    } catch {
-      // Removed as stale by another writer.
-    }
+    holder.stdin.end();
+    await gone;
   }
 }
 
@@ -136,10 +157,10 @@ function replace(file: string, value: unknown): void {
   renameSync(temp, file);
 }
 
-function save(dir: string, record: RunRecord): void {
+async function save(dir: string, record: RunRecord): Promise<void> {
   try {
     const file = fileOf(dir, record.job);
-    locked(file, () => {
+    await locked(dir, () => {
       const before = readJob(dir, record.job);
       const { started, finished, outcome } = record;
       const outcomes = [{ started, finished, outcome }, ...(before.state === "ok" ? before.file.outcomes : [])].slice(0, KEPT_OUTCOMES);
@@ -165,17 +186,17 @@ export async function recordRun(
   const tally = new Tally();
   try {
     const result = await run(tally);
-    save(dir, { job, started, finished: now().toISOString(), outcome: outcomeOf(result), counts: result.counts, lines: tidy(result.status) });
+    await save(dir, { job, started, finished: now().toISOString(), outcome: outcomeOf(result), counts: result.counts, lines: tidy(result.status) });
     return result;
   } catch (err) {
-    save(dir, {
+    await save(dir, {
       job,
       started,
       finished: now().toISOString(),
       outcome: "failed",
       counts: tally.counts,
       lines: tidy(tally.status),
-      error: diagnostic(errorText(err)),
+      error: reasonOf(err),
     });
     throw err;
   }

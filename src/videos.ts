@@ -4,7 +4,7 @@
 import { formatImport, markdownLink, type Importer } from "./importer.js";
 import type { Ledger } from "./ledger.js";
 import { errorText } from "./log.js";
-import { diagnostic, Tally, type SweepResult } from "./record.js";
+import { reasonOf, reasonText, Tally, type SweepResult } from "./record.js";
 
 export const PLAYLIST_TITLE = "Tuber";
 
@@ -94,17 +94,21 @@ export async function sweepVideos(deps: VideoSweepDeps, tally = new Tally()): Pr
       continue;
     }
     if (imported.outcome === "temporary-failure") {
-      tally.add("temporary-failure", `Not imported yet, left in the playlist: ${video} (${diagnostic(imported.reason)})`);
+      tally.add("temporary-failure", `Not imported yet, left in the playlist: ${video} (${reasonText(imported.reason)})`);
       report(imported.outcome, `Could not import yet, so it stays in your playlist: ${video} (${imported.reason})`);
       continue;
     }
+    // Whether reading-lite already had it is told apart, so a status never says an
+    // import happened when it did not.
+    const fresh = !imported.result.existing;
+    const did = fresh ? "Staged" : "Already saved";
     try {
       await google.call(`${API}/playlistItems?${new URLSearchParams({ id: item.id })}`, { method: "DELETE" });
       lines.push(formatImport(imported.result));
       ledger.recordVideo(videoId, "removed");
-      tally.add("imported", `Imported and removed from the playlist: ${video}`);
+      tally.add(fresh ? "imported" : "already-saved", `${did} and removed from the playlist: ${video}`);
     } catch (err) {
-      tally.add("not-removed", `Imported, but removing it from the playlist failed: ${video} (${diagnostic(errorText(err))})`);
+      tally.add("not-removed", `${did}, but removing it from the playlist failed: ${video} (${reasonOf(err)})`);
       report(
         "not-removed",
         `${formatImport(imported.result)}\nIt is still in your playlist, because removing it failed: ${errorText(err)}`,

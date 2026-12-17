@@ -176,7 +176,7 @@ test("setup refuses a bad status key before it needs root", () => {
 // Intent: the review settled that the key goes to setup as data, in a file, and
 // that a rerun answers no question, so it can change neither the model nor the
 // Google sign-in.
-test("a status key file is checked like the key, and a key and a file are not both taken", (t) => {
+test("a status key file is checked like the key, and one key is taken, once, and a file holds exactly one line", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "tuber-setup-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const file = (name: string, content: string) => {
@@ -186,13 +186,17 @@ test("a status key file is checked like the key, and a key and a file are not bo
   const run = (...args: string[]) => spawnSync("bash", [script, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
 
   assert.match(run("--status-key-file", file("good", `${KEY} tuber sweeps panel\n`)).stderr, /run with sudo/);
-  for (const path of [file("two", `${KEY}\n${KEY}\n`), file("options", `command="/bin/sh" ${KEY}\n`), file("big", "x".repeat(2000)), join(dir, "missing")]) {
+  for (const path of [file("two", `${KEY}\n${KEY}\n`), file("blank-line", `${KEY}\n\n`), file("crlf", `${KEY}\r\n`), file("options", `command="/bin/sh" ${KEY}\n`), file("big", "x".repeat(2000)), join(dir, "missing")]) {
     const { status, stderr } = run("--status-key-file", path);
     assert.equal(status, 1, path);
     assert.match(stderr, /--status-key(-file)? (takes|must be)/);
     assert.doesNotMatch(stderr, /AAAA|restrict/);
   }
-  assert.match(run("--status-key", KEY, "--status-key-file", file("good2", KEY)).stderr, /use one/);
+  assert.match(run("--status-key", KEY, "--status-key-file", file("good2", KEY)).stderr, /give one key, once/);
+  assert.match(run("--status-key", KEY, "--status-key", KEY).stderr, /give one key, once/);
+  assert.match(run("--status-key-file", file("a", KEY), "--status-key-file", file("b", KEY)).stderr, /give one key, once/);
+  // A file with no final line break is one line as well.
+  assert.match(run("--status-key-file", file("no-newline", KEY)).stderr, /run with sudo/);
 });
 
 test("--keep-settings goes with no trial", () => {

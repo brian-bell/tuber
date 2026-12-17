@@ -56,6 +56,7 @@ TOKEN_FILE=""
 GOOGLE_FILE=""
 STATUS_KEY=""
 STATUS_KEY_FILE=""
+KEY_GIVEN=""
 STATUS_LINE=""
 KEEP=""
 CHECK_SETTINGS=""
@@ -69,8 +70,9 @@ while [ $# -gt 0 ]; do
     --reading-token-file) TOKEN_FILE="${2:?--reading-token-file needs a value}"; shift 2 ;;
     --check-settings) CHECK_SETTINGS="${2:?--check-settings needs a value}"; shift 2 ;;
     --google-client-file) GOOGLE_FILE="${2:?--google-client-file needs a value}"; shift 2 ;;
-    --status-key) STATUS_KEY="${2:?--status-key needs a value}"; shift 2 ;;
-    --status-key-file) STATUS_KEY_FILE="${2:?--status-key-file needs a value}"; shift 2 ;;
+    # One key, given once: a second occurrence never quietly replaces the first.
+    --status-key) [ -z "$KEY_GIVEN" ] || die "give one key, once"; KEY_GIVEN=yes; STATUS_KEY="${2:?--status-key needs a value}"; shift 2 ;;
+    --status-key-file) [ -z "$KEY_GIVEN" ] || die "give one key, once"; KEY_GIVEN=yes; STATUS_KEY_FILE="${2:?--status-key-file needs a value}"; shift 2 ;;
     --keep-settings) KEEP=yes; shift ;;
     --forget) FORGET+=("${2:?--forget needs a value}"); shift 2 ;;
     # Not echoed: a mistyped option may be followed by an address with a secret.
@@ -79,14 +81,16 @@ while [ $# -gt 0 ]; do
 done
 
 # Refused before anything is written, and the value never printed.
-[ -z "$STATUS_KEY" ] || [ -z "$STATUS_KEY_FILE" ] || die "--status-key and --status-key-file are two ways to give one key; use one"
 if [ -n "$STATUS_KEY_FILE" ]; then
-  # Only the first line, at most 1000 bytes: a file that holds more is not a key.
+  # One line, with at most its own final line break, in at most 1000 bytes. The
+  # trailing x keeps command substitution from stripping any further line breaks,
+  # so a second line, even an empty one, is seen and refused by the key check.
   [ -f "$STATUS_KEY_FILE" ] && [ "$(wc -c <"$STATUS_KEY_FILE")" -le 1000 ] || die "--status-key-file must be a file holding one key"
-  STATUS_KEY="$(cat -- "$STATUS_KEY_FILE")" || die "--status-key-file cannot be read"
-  STATUS_KEY="${STATUS_KEY%$'\n'}"
+  content="$(cat -- "$STATUS_KEY_FILE"; printf x)" || die "--status-key-file cannot be read"
+  content="${content%x}"
+  STATUS_KEY="${content%$'\n'}"
 fi
-if [ -n "$STATUS_KEY" ] || [ -n "$STATUS_KEY_FILE" ]; then
+if [ -n "$KEY_GIVEN" ]; then
   STATUS_LINE="$("$(dirname "${BASH_SOURCE[0]}")/status-line.sh" "$STATUS_KEY")" || exit 1
 fi
 
@@ -217,7 +221,14 @@ id tuber-build >/dev/null 2>&1 || useradd --system --user-group --home-dir "$BUI
 id tuber-browser >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin tuber-browser
 # The reader runs a command of its own, which sshd starts through the account's
 # shell, so the shell must exist; the forced command is all that key can run.
-id tuber-status >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATUS_HOME" --shell /bin/sh tuber-status
+if id tuber-status >/dev/null 2>&1; then
+  # An account of that name that was not made here could have another home, which
+  # sshd would read keys from, a usable password, or other groups.
+  [ "$(getent passwd tuber-status | cut -d: -f6,7)" = "$STATUS_HOME:/bin/sh" ] || die "an account named tuber-status exists with another home or shell; remove or fix it"
+  [ "$(passwd -S tuber-status | cut -d' ' -f2)" = L ] || die "the account tuber-status has a usable password; lock it"
+else
+  useradd --system --user-group --home-dir "$STATUS_HOME" --shell /bin/sh tuber-status
+fi
 install -d -o tuber -g tuber -m 0700 "$STATE"
 # Written by tuber and read by the group alone; setgid gives each new file that group.
 install -d -o tuber -g tuber-status -m 2750 "$STATUS"

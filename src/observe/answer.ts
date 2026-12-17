@@ -88,16 +88,21 @@ function schedules(show: Show): string[] {
 }
 
 // A calendar timer says its next time outright. A timer set from boot or from its
-// last run gives it on the monotonic clock: it is placed from the last trigger,
-// which is told on both clocks.
+// last run gives it on the monotonic clock, which is placed on the wall clock from
+// a moment told on both: the last trigger, or before any trigger the time the
+// timer started.
 function nextRun(show: Show): string | undefined {
   const calendar = parseTime(one(show, "NextElapseUSecRealtime"));
   if (calendar) return calendar;
   const next = parseSpan(one(show, "NextElapseUSecMonotonic"));
+  if (next === undefined) return undefined;
   const lastMonotonic = parseSpan(one(show, "LastTriggerUSecMonotonic"));
   const last = parseTime(one(show, "LastTriggerUSec"));
-  if (next === undefined || lastMonotonic === undefined || !last || lastMonotonic === 0) return undefined;
-  return new Date(Math.round(Date.parse(last) + (next - lastMonotonic) * 1000)).toISOString();
+  if (last && lastMonotonic) return new Date(Math.round(Date.parse(last) + (next - lastMonotonic) * 1000)).toISOString();
+  const entered = parseTime(one(show, "ActiveEnterTimestamp"));
+  const enteredMonotonic = Number(one(show, "ActiveEnterTimestampMonotonic"));
+  if (!entered || !(enteredMonotonic > 0)) return undefined;
+  return new Date(Math.round(Date.parse(entered) + next * 1000 - enteredMonotonic / 1000)).toISOString();
 }
 
 export interface JobAnswer {
@@ -110,7 +115,7 @@ export interface JobAnswer {
   timer: { loaded: boolean; active: string | null; enabled: string | null };
   // ran is false for a unit that never started, whose Result is still "success".
   unit: { ran: boolean; result: string | null; exitStatus: number | null; state: string | null; lastStart: string | null; lastExit: string | null };
-  // A slot that was due over 30 minutes ago with no trigger since. Null when
+  // A slot that was due over 30 minutes ago with no trigger since: the first such one counts. Null when
   // what it is judged from is not known.
   late: boolean | null;
   // "none": it has not run. "unreadable": the file is there and is not whole.
@@ -127,16 +132,17 @@ export interface Sources {
   // The times an OnCalendar expression is due from `from` on, in order, as ISO times.
   calendar: Calendar;
   statusDir: string;
+  // Root's own folder, which the sweeps cannot write to: activate.sh leaves the failed-install marker here.
+  installDir: string;
   liveLink: string;
   now: () => Date;
 }
 
 export type Calendar = (expression: string, from: string) => Promise<string[]>;
 
-// An hourly timer would pass this many slots before now, and its latest would be
-// missed; these are daily and four-a-day timers.
-const SLOTS = 100;
-const WINDOW_MS = 3 * 86_400_000;
+// Only the first slot after the base is read; the second guards a slot that falls
+// on the base itself.
+const SLOTS = 2;
 
 export function parseSlots(text: string): string[] {
   return [...text.matchAll(/(?:Next elapse|Iteration #\d+): (\w{3} \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC)/g)].map((match) => parseTime(match[1])!);
@@ -154,6 +160,7 @@ export const DEFAULTS: Sources = {
   systemctl,
   calendar,
   statusDir: "/var/lib/tuber-status",
+  installDir: "/var/lib/tuber-status-home",
   liveLink: "/opt/tuber/live/current",
   now: () => new Date(),
 };
@@ -167,7 +174,8 @@ function release(link: string): { commit: string; switched: string } | null {
   }
 }
 
-// Left by activate.sh in the status folder, which the builder's own state is not.
+// Left by activate.sh in the reader's root-owned home, not in the status folder
+// that the sweeps write to, since root writes it.
 export const FAILED_INSTALL_FILE = "updater-failed.json";
 
 function failedInstall(dir: string): { commit: string; at: string } | null {
@@ -187,36 +195,37 @@ async function show(source: Systemctl, unit: string): Promise<Show | undefined> 
   }
 }
 
-// The latest time the timer was due, from its schedules, or undefined when that
-// cannot be told. Systemd's own next time is no help: it moves on when a slot is
-// missed, or is empty when the timer is stopped.
-// Null when nothing has been due since the timer started; undefined when it has
-// no schedule to judge from, or never started.
-async function lastDue(timer: Show, sources: Sources, now: Date): Promise<string | null | undefined> {
+// The earliest time the timer was due that no trigger has served since, or null
+// when none is owed yet, or undefined when that cannot be told: no schedule, or
+// the timer never started. Systemd's own next time is no help: it moves on when a
+// slot is missed, or is empty when the timer is stopped. The newest slot would
+// not do either, since each new slot would hide an older one still unserved.
+async function firstUnserved(timer: Show, sources: Sources, now: Date): Promise<string | null | undefined> {
   const dues: string[] = [];
   const all = schedules(timer);
   if (all.length === 0) return undefined;
   // A timer that was never started owes nothing: it is off, not late.
-  if (!parseTime(one(timer, "ActiveEnterTimestamp"))) return undefined;
-  const last = parseTime(one(timer, "LastTriggerUSec"));
   const entered = parseTime(one(timer, "ActiveEnterTimestamp"));
+  if (!entered) return undefined;
+  const last = parseTime(one(timer, "LastTriggerUSec"));
   const enteredMono = Number(one(timer, "ActiveEnterTimestampMonotonic"));
-  const since = new Date(Math.max(entered ? Date.parse(entered) : 0, now.getTime() - WINDOW_MS)).toISOString();
+  const base = new Date(Math.max(Date.parse(entered), last ? Date.parse(last) : 0)).toISOString();
   for (const entry of all) {
     const [name, value] = entry.split(/=(.*)/s, 2) as [string, string];
     if (name === "OnCalendar") {
-      const slots = (await sources.calendar(value, since)).filter((slot) => Date.parse(slot) <= now.getTime());
-      if (slots.length > 0) dues.push(slots[slots.length - 1]!);
+      const slot = (await sources.calendar(value, base)).find((time) => time > base);
+      if (slot) dues.push(slot);
       continue;
     }
     const span = parseSpan(value);
     if (span === undefined) continue;
     if ((name === "OnUnitActiveUSec" || name === "OnUnitInactiveUSec") && last) dues.push(new Date(Date.parse(last) + span * 1000).toISOString());
-    if ((name === "OnBootUSec" || name === "OnStartupUSec") && entered && enteredMono > 0) {
-      dues.push(new Date(Date.parse(entered) - enteredMono / 1000 + span * 1000).toISOString());
+    if ((name === "OnBootUSec" || name === "OnStartupUSec") && enteredMono > 0) {
+      const due = new Date(Date.parse(entered) - enteredMono / 1000 + span * 1000).toISOString();
+      if (!last || last < due) dues.push(due);
     }
   }
-  return dues.sort().at(-1) ?? null;
+  return dues.filter((due) => Date.parse(due) <= now.getTime()).sort()[0] ?? null;
 }
 
 function directoryState(dir: string): "ok" | "unreadable" {
@@ -242,7 +251,7 @@ export async function sweepsAnswer(sources: Sources = DEFAULTS): Promise<{ statu
       const status = one(u, "ExecMainStatus");
       let due: string | null | undefined;
       try {
-        due = asked ? await lastDue(t, sources, now) : undefined;
+        due = asked ? await firstUnserved(t, sources, now) : undefined;
       } catch {
         due = undefined;
       }
@@ -273,11 +282,11 @@ export async function sweepsAnswer(sources: Sources = DEFAULTS): Promise<{ statu
             ? null
             : due === null
               ? false
-              : now.getTime() - Date.parse(due) > LATE_AFTER_MS && !(lastTrigger && Date.parse(lastTrigger) >= Date.parse(due)),
+              : now.getTime() - Date.parse(due) > LATE_AFTER_MS,
         record: read ? read.state : "not-kept",
         last: read?.state === "ok" ? read.file.last : null,
         outcomes: read?.state === "ok" ? read.file.outcomes : [],
-        ...(job.release ? { release: release(sources.liveLink), failedInstall: failedInstall(sources.statusDir) } : {}),
+        ...(job.release ? { release: release(sources.liveLink), failedInstall: failedInstall(sources.installDir) } : {}),
       };
     }),
   );

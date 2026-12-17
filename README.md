@@ -180,8 +180,10 @@ Each sweep run, from a timer or from `sweep`, leaves a record for its job in
 `quiet`, `partial` or `failed`), its counts by kind, up to 20 status lines and
 any error. A run is `partial` when it left an item where it was: a paywall, a
 video with no transcript, a failed import or removal. The status lines are made
-for the record from titles, links and outcomes, not copied from the chat, and
-an error is redacted and cut to 100 characters. A job keeps its last run whole
+for the record from titles, links and outcomes, not copied from the chat, and a
+failure is named by a fixed reason (`status 429`, `sign-in`, `timeout`, `network`
+or `other`), never by the service's own words. A video that reading-lite already
+had is counted as `already-saved`, not `imported`. A job keeps its last run whole
 and the outcomes of its last 10 runs in one file, `<job>.json`. The folder
 belongs to `tuber` and only the group `tuber-status` can read it.
 
@@ -190,8 +192,10 @@ sweep, the saved-video sweep and the updater it gives the schedule, last trigger
 next run, unit result and exit status from `systemctl show`, whether the timer is
 late (over 30 minutes past its time), the last record and the last 10 outcomes;
 for the updater, the release `/opt/tuber/live/current` points to and when it
-switched, and the last install that was rolled back. A timer is late when a slot
-was due more than 30 minutes ago and nothing has triggered since, also when
+switched, and the last install that was rolled back (a marker `activate.sh`
+leaves in `/var/lib/tuber-status-home`, which only root can change). A timer is
+late when the first slot nothing has served since was due more than 30 minutes
+ago, so a newer slot does not hide an older one, also when
 systemd has moved on or the timer is stopped; it is unknown for a timer that
 never started or cannot be read. A job whose record file is damaged says so
 instead of reading as one that never ran. It runs as the account `tuber-status`, which cannot read
@@ -207,9 +211,12 @@ sudo deploy/setup.sh --keep-settings ...   # asks nothing: keeps every value, no
 ssh tuber-status@<machine> -i <private key>    # speaks MCP on its input and output
 ```
 
-Only one `ssh-ed25519` public key is taken; a value with options, a newline or a
-second key is refused. Its comment, which may hold spaces, is dropped: only the
+Only one `ssh-ed25519` public key is taken, given once, by either option. A value
+with options, a newline or a second key is refused, and so is a file with more
+than one line, a blank second line included. A file may end with one line break. Its comment, which may hold spaces, is dropped: only the
 key itself is written into the line. Without the option the key already installed is kept.
+An account named `tuber-status` that setup did not make is refused unless its home
+is `/var/lib/tuber-status-home`, its shell `/bin/sh` and its password locked.
 Setup checks that `tuber-status` is in no other group and cannot read `/etc/tuber`
 or `/var/lib/tuber` before it installs a key, and ends by running the reader once
 as `tuber-status`: it says it answered only when the answer shows the status

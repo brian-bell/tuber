@@ -42,6 +42,7 @@ function sources(dir: string, at: string, edit: (unit: string, text: string) => 
     systemctl: async (unit) => edit(unit, shown(FILES[unit]!)),
     calendar: async (_, from) => SLOTS.filter((slot) => slot >= from),
     statusDir: dir,
+    installDir: join(dir, "home"),
     liveLink: join(dir, "live", "current"),
     now: () => new Date(at),
   };
@@ -51,6 +52,7 @@ function folder(t: { after: (fn: () => void) => void }) {
   const dir = mkdtempSync(join(tmpdir(), "tuber-observe-"));
   t.after(() => rmSync(dir, { recursive: true }));
   mkdirSync(join(dir, "live"));
+  mkdirSync(join(dir, "home"));
   symlinkSync("/opt/tuber/releases/0cf5d7da175dbac1120cd3fb611cc93a3bb0c331", join(dir, "live", "current"));
   return dir;
 }
@@ -133,6 +135,25 @@ test("a timer that moved on past a missed slot, or was stopped, is still late", 
   assert.equal(dead.late, true);
 });
 
+test("a newer slot does not hide an older one that was missed", async (t) => {
+  const dir = folder(t);
+  // Last fired for the 00:00 slot; the 06:00 slot was never served and the 12:00 one just came due.
+  const running = (text: string) => text.replace(/ActiveEnterTimestamp=.*/, "ActiveEnterTimestamp=Wed 2026-12-16 20:00:00 UTC");
+  const fired = (_: string, text: string) => running(text).replace("LastTriggerUSec=\n", "LastTriggerUSec=Thu 2026-12-17 00:00:02 UTC\n");
+  assert.equal((await job(dir, "newsletters", "2026-12-17T12:10:00.000Z", fired)).late, true);
+  // Served since 06:00, then only the 12:00 slot is owed and it is under 30 minutes old.
+  const served = (_: string, text: string) => running(text).replace("LastTriggerUSec=\n", "LastTriggerUSec=Thu 2026-12-17 06:00:02 UTC\n");
+  assert.equal((await job(dir, "newsletters", "2026-12-17T12:10:00.000Z", served)).late, false);
+  assert.equal((await job(dir, "newsletters", "2026-12-17T12:40:00.000Z", served)).late, true);
+});
+
+test("the updater's first run after boot is its next run while it has never triggered", async (t) => {
+  const dir = folder(t);
+  const fresh = (unit: string, text: string) =>
+    without("LastTriggerUSec")(unit, text).replace(/NextElapseUSecMonotonic=.*/, "NextElapseUSecMonotonic=2min");
+  assert.equal((await job(dir, "updater", "2026-11-28T00:20:00.000Z", fresh)).nextRun, "2026-11-28T00:31:01.940Z");
+});
+
 test("the updater is late when its last trigger is over 35 minutes old, or its first deadline after boot passed", async (t) => {
   const dir = folder(t);
   assert.equal((await job(dir, "updater", "2026-12-17T09:30:00.000Z")).late, false);
@@ -193,10 +214,10 @@ test("each swept job carries its last record and last outcomes, and says whether
   assert.equal((await job(dir, "newsletters", "2026-12-17T17:05:00.000Z")).record, "none");
 });
 
-test("a failed install stays in the answer until a later one comes up", async (t) => {
+test("the answer shows the failed-install marker found in the root-owned folder, and none when it is gone", async (t) => {
   const dir = folder(t);
   assert.equal((await job(dir, "updater", "2026-12-17T09:00:00.000Z")).failedInstall, null);
-  writeFileSync(join(dir, FAILED_INSTALL_FILE), JSON.stringify({ commit: "abc123", at: "2026-12-17T08:50:00Z" }));
+  writeFileSync(join(dir, "home", FAILED_INSTALL_FILE), JSON.stringify({ commit: "abc123", at: "2026-12-17T08:50:00Z" }));
   assert.deepEqual((await job(dir, "updater", "2026-12-17T09:00:00.000Z")).failedInstall, { commit: "abc123", at: "2026-12-17T08:50:00Z" });
 });
 
