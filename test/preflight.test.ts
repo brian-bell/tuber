@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 // of root's that another account can write, or that the reader cannot read, is
 // refused; a kept key is compared by its exact bytes; and the account's groups
 // are checked there too. The script's own check runs here as an ordinary user
-// standing in for root (ROOT_UID), with stand-ins for id, getent and passwd.
+// standing in for root, with stand-ins for id, getent and passwd.
 
 const deploy = fileURLToPath(new URL("../../deploy/", import.meta.url));
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -42,7 +42,7 @@ function scene(t: { after: (fn: () => void) => void }, groups = "tuber-status") 
     const { status, stderr } = spawnSync(
       "bash",
       ["-c", `die() { echo "setup: $*" >&2; exit 1; }; . "${deploy}status-preflight.sh"; status_preflight`],
-      { encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, STATUS_HOME: home, HERE: root, ROOT_UID: String(process.getuid!()) } },
+      { encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, STATUS_HOME: home, HERE: root } },
     );
     return { status, stderr };
   };
@@ -93,8 +93,13 @@ test("a reused account that belongs to another group is refused before anything 
   assert.equal(scene(t).run().status, 0);
 });
 
-test("a link where the key file belongs is still refused", (t) => {
+test("a link where the key file or marker belongs is refused even when its target would pass", (t) => {
   const s = scene(t);
-  symlinkSync("/etc/passwd", s.keys);
-  assert.equal(s.run().status, 1);
+  s.write(join(s.home, "..", "target-key"), s.line, 0o644);
+  s.write(join(s.home, "..", "target-marker"), "{}\n", 0o644);
+  for (const [link, target] of [[s.keys, "target-key"], [s.marker, "target-marker"]] as const) {
+    symlinkSync(join(s.home, "..", target), link);
+    assert.equal(s.run().status, 1, link);
+    rmSync(link);
+  }
 });

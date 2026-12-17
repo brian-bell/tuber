@@ -1,6 +1,6 @@
 # Sourced by setup.sh, which sets STATUS_HOME, HERE and die; the tests set them too.
-# ROOT_UID is the owner every file here must have: root's, 0, except in a test, which
-# also puts stand-ins for id, getent and passwd first on PATH.
+# Every file here must belong to whoever runs this: root, under setup's root gate. A
+# test runs it as an ordinary user, with stand-ins for id, getent and passwd first on PATH.
 # Everything an earlier run or another hand could have left for the status reader
 # is judged here, before anything is installed or changed, and a run that finds
 # something it did not make stops and names it. Nothing is moved or deleted: what
@@ -8,8 +8,10 @@
 # A plain file of root's that no other account can write and the reader can read.
 plain_root_file() {
   local mode
-  [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u -- "$1")" = "${ROOT_UID:-0}" ] || return 1
-  mode="$(stat -c %a -- "$1")"
+  # Judged on what the path leads to, which is what sshd and the reader open; a link
+  # is refused whatever it leads to.
+  [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -L -c %u -- "$1")" = "$EUID" ] || return 1
+  mode="$(stat -L -c %a -- "$1")"
   [ $((8#$mode & 022)) = 0 ] && [ $((8#$mode & 004)) = 4 ]
 }
 
@@ -25,7 +27,7 @@ status_preflight() {
   # Folders root writes into: real folders that only root can change, as setup makes them.
   for path in "$STATUS_HOME" "$STATUS_HOME/.ssh"; do
     [ -e "$path" ] || [ -L "$path" ] || continue
-    [ -d "$path" ] && [ ! -L "$path" ] && [ "$(stat -c '%u:%a' -- "$path")" = "${ROOT_UID:-0}:755" ] ||
+    [ -d "$path" ] && [ ! -L "$path" ] && [ "$(stat -c '%u:%a' -- "$path")" = "$EUID:755" ] ||
       die "$path is not a folder that only root can change; remove it"
   done
   if [ -d "$STATUS_HOME" ]; then
