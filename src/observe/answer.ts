@@ -191,11 +191,13 @@ async function show(source: Systemctl, unit: string): Promise<Show | undefined> 
 // cannot be told. Systemd's own next time is no help: it moves on when a slot is
 // missed, or is empty when the timer is stopped.
 // Null when nothing has been due since the timer started; undefined when it has
-// no schedule to judge from.
+// no schedule to judge from, or never started.
 async function lastDue(timer: Show, sources: Sources, now: Date): Promise<string | null | undefined> {
   const dues: string[] = [];
   const all = schedules(timer);
   if (all.length === 0) return undefined;
+  // A timer that was never started owes nothing: it is off, not late.
+  if (!parseTime(one(timer, "ActiveEnterTimestamp"))) return undefined;
   const last = parseTime(one(timer, "LastTriggerUSec"));
   const entered = parseTime(one(timer, "ActiveEnterTimestamp"));
   const enteredMono = Number(one(timer, "ActiveEnterTimestampMonotonic"));

@@ -108,6 +108,9 @@ test("a calendar timer is late once a slot was due over 30 minutes ago with no t
   assert.equal((await job(dir, "newsletters", "2026-12-17T12:31:00.000Z")).late, true);
   // Nothing has been due since the timer started at 08:57.
   assert.equal((await job(dir, "newsletters", "2026-12-17T09:30:00.000Z")).late, false);
+  // A timer setup left off, which never started, is off and not late.
+  const never = (unit: string, text: string) => text.split("\n").filter((line) => !line.startsWith("ActiveEnterTimestamp")).join("\n");
+  assert.equal((await job(dir, "newsletters", "2026-12-17T12:45:00.000Z", never)).late, null);
   const fired = (_: string, text: string) => text.replace("LastTriggerUSec=\n", "LastTriggerUSec=Thu 2026-12-17 12:00:01 UTC\n");
   assert.equal((await job(dir, "newsletters", "2026-12-17T13:30:00.000Z", fired)).late, false);
 });
