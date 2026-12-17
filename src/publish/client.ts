@@ -40,7 +40,8 @@ export function socketPublisher(socketPath: string, hold?: TeardownHold): Publis
     const keep = (w: Wire) => {
       if (w.kind === "line") {
         const reply = parse(w.line);
-        return reply && !(reply.ok === false && reply.kind === "refused" && reply.reason.startsWith(CHECK_NOT_MADE)) ? 0 : SERVICE_HOLD_MS.check;
+        // A branch already public is reported with the same reason, and keeps it.
+        return reply && !(reply.ok === false && (reply.kind === "refused" || reply.kind === "branch") && reply.reason.startsWith(CHECK_NOT_MADE)) ? 0 : SERVICE_HOLD_MS.check;
       }
       return w.kind === "failed" && w.reason === "missing" ? 0 : SERVICE_HOLD_MS.check;
     };

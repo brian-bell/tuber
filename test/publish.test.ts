@@ -10,6 +10,8 @@ import { renderPatch, skillPath, type Edits } from "../src/build/edits.js";
 import { editsDigest, type Checker, type CheckReply } from "../src/build/check.js";
 import { installationApi } from "../src/publish/github.js";
 import { mintPermit } from "../src/publish/permit.js";
+import { socketPublisher } from "../src/publish/client.js";
+import { TeardownHold } from "../src/build/wire.js";
 import { Publisher, type PublishReply } from "../src/publish/publisher.js";
 import { APP_ID, FakeGitHub, INSTALLATION, PRIVATE, REPO } from "./github.js";
 import { goodEdits, transformEdits } from "./skill-fixture.js";
@@ -540,4 +542,37 @@ test("a protection read that fails outright still lets what stands be reported",
   const found = await publisher.publish(s.request());
   assert.equal(found.ok, true);
   assert.equal((found as { created: boolean }).created, false);
+});
+
+// Intent: the captain's choice to queue checks one at a time (TUBE-53 decision "background-serial"): whatever the real publisher says
+// when its own check gave no answer, on a fresh request or on a retry of a branch already public, the client keeps the checker occupied.
+test("the real publisher's replies for an unanswered check keep the checker's hold, with and without a public branch", async () => {
+  const fresh = setup();
+  fresh.state.check = () => ({ ok: false, message: "the offline check did not answer" });
+  const freshReply = await fresh.publisher.publish(fresh.request());
+
+  const half = setup();
+  half.github.drop = (method, path) => (method === "POST" && path.endsWith("/pulls") ? "before" : undefined);
+  await half.publisher.publish(half.request());
+  half.github.drop = () => undefined;
+  half.state.check = () => ({ ok: false, message: "the offline check did not answer" });
+  const retryReply = await half.publisher.publish(half.request());
+  assert.deepEqual([kindOf(freshReply), kindOf(retryReply), (retryReply as { branch: string }).branch], ["refused", "branch", half.branch]);
+
+  const folder = mkdtempSync(join(tmpdir(), "tuber-publish-replies-"));
+  const path = join(folder, "p.sock");
+  const replies = [freshReply, retryReply];
+  const server = createServer({ allowHalfOpen: true }, (connection) => connection.once("data", () => connection.end(`${JSON.stringify(replies.shift())}\n`)));
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  try {
+    for (const expected of ["refused", "branch"]) {
+      const hold = new TeardownHold();
+      const got = await socketPublisher(path, hold)(half.request(), AbortSignal.timeout(5_000));
+      assert.equal(kindOf(got), expected);
+      assert.equal(hold.active(), true, `${expected} reply`);
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
