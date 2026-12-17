@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -389,11 +389,16 @@ function unit(path: string): Map<string, string[]> {
 test("the units verify, each service runs as an account of its own, and each socket is the bot's alone", () => {
   const dir = join(ROOT, "deploy", "systemd");
   // verify refuses a unit whose ExecStart program is missing, and the installed node is not on every
-  // machine that runs this test, so it reads copies that name the node running the test.
+  // machine that runs this test, so it reads copies whose ExecStart names a node of this machine. That
+  // node is reached through a folder with a space and quoted, so the copy also shows that systemd
+  // reads a spaced program path as one word.
   const copies = mkdtempSync(join(tmpdir(), "tuber-units-"));
   try {
+    mkdirSync(join(copies, "node dir"));
+    symlinkSync(process.execPath, join(copies, "node dir", "node"));
+    const quoted = `"${join(copies, "node dir", "node").replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
     const names = ["tuber-claude.socket", "tuber-claude@.service", "tuber-build-check.socket", "tuber-build-check@.service"];
-    for (const name of names) writeFileSync(join(copies, name), readFileSync(join(dir, name), "utf8").replaceAll("/opt/tuber/node/bin/node", process.execPath));
+    for (const name of names) writeFileSync(join(copies, name), readFileSync(join(dir, name), "utf8").replaceAll("ExecStart=/opt/tuber/node/bin/node", `ExecStart=${quoted}`));
     const verify = spawnSync("systemd-analyze", ["verify", ...names.map((name) => join(copies, name))], { encoding: "utf8" });
     if (!verify.error) assert.equal(verify.status, 0, verify.stderr);
   } finally {
