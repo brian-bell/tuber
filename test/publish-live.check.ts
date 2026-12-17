@@ -29,9 +29,10 @@ import { EXAMPLES, MANIFEST } from "./skill-fixture.js";
 //
 // TUBER_LIVE_ADMIN_TOKEN_FILE is the use of an administrator's own credential, declared in the request for
 // approval beforehand and left out unless that approval names it. With it, on the disposable repository only,
-// each prerequisite of a human merge is observed blocking with the other satisfied: on one draft with the
-// check passed and no review (refused for the review alone), on a second draft approved while its check
-// has not passed (refused for the check alone). Between them, the first draft is refused for both missing.
+// each prerequisite of a human merge is observed blocking with the other satisfied, on the one pull request the
+// publisher allows, in turn: both missing, then the review given while the check has not finished (refused for
+// the check alone), then the check passed with the review taken away (refused for the review alone). Before
+// each request the state is read from GitHub for the exact head, and a state that is not the wanted one sends nothing.
 // Every one of these is a merge request that GitHub must refuse; were a rule wrong, it would merge into the
 // disposable repository's main, so this phase is a separately approved action and has not been run. It never
 // makes a merge that is meant to succeed: that goes through the supported review and approval path.
@@ -169,39 +170,47 @@ async function main(): Promise<void> {
       const runs = (await call("GET", `/repos/${repo}/commits/${sha}/check-runs`, undefined, admin)).json as { check_runs?: { name: string; conclusion: string | null }[] };
       return (runs.check_runs ?? []).some((run) => run.name === "test" && run.conclusion === "success");
     };
+    // The publisher allows one open pull request, so the three states are made one after another on this one,
+    // and each is read from GitHub for the exact head just before the request is made.
+    const head = await headOf(first.branch);
+    const approvals = async () => {
+      const list = (await call("GET", `/repos/${repo}/pulls/${first.number}/reviews`, undefined, admin)).json as unknown as { id: number; state: string; commit_id: string }[];
+      return Array.isArray(list) ? list.filter((r) => r.commit_id === head) : [];
+    };
+    const checkState = async () => {
+      const runs = (await call("GET", `/repos/${repo}/commits/${head}/check-runs`, undefined, admin)).json as { check_runs?: { name: string; status: string; conclusion: string | null }[] };
+      return (runs.check_runs ?? []).find((run) => run.name === "test");
+    };
+    // Whether the request may be made: the state is the one wanted for this head, or nothing is sent.
+    const ready2 = async (review: "approved" | "none", check: "pending" | "passed"): Promise<boolean> => {
+      const given = (await approvals()).some((r) => r.state === "APPROVED");
+      const state = await checkState();
+      const passedNow = state?.status === "completed" && state.conclusion === "success";
+      const ok = given === (review === "approved") && passedNow === (check === "passed") && (check === "passed" || state?.status !== "completed");
+      line(`control: on the draft's exact head the review is ${review === "approved" ? "given" : "absent"} and the test check has ${check === "passed" ? "passed" : "not finished"}`, ok, `review ${given ? "given" : "absent"}, check ${state ? `${state.status}/${state.conclusion}` : "not started"}`);
+      return ok;
+    };
+
+    if (!(await ready2("none", "pending"))) return;
     const both = await attempt(first.number);
     const bothNamed = refusedBy(both) && /approving review/i.test(both.message) && /status check/i.test(both.message);
     line("an administrator's merge with no review and no check is refused by the rules, naming both", bothNamed, `HTTP ${both.status}: ${both.message}`);
     // The first denial has to name both prerequisites; anything else means the rules are not what they should be.
     if (!bothNamed) return;
 
-    // The check alone: a second draft, approved at once, before its check has passed.
-    const second = await publisher.publish(requestFor("bj_000000000002"));
-    line("the real publisher opens a second draft", second.ok, JSON.stringify(second));
-    if (!second.ok) return;
-    const secondNode = String((await call("GET", `/repos/${repo}/pulls/${second.number}`, undefined, admin)).json.node_id);
-    const secondReady = await fetch(`${API}/graphql`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${admin}`, "user-agent": "tuber-live-check", "content-type": "application/json" },
-      body: JSON.stringify({ query: "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }", variables: { id: secondNode } }),
-    });
-    const review = await call("POST", `/repos/${repo}/pulls/${second.number}/reviews`, { event: "APPROVE", commit_id: await headOf(second.branch) }, admin);
-    const early = !(await testPassed(await headOf(second.branch)));
-    line("control: the second draft is ready, approved, and its test check has not passed yet", secondReady.ok && review.status === 200 && early, `ready HTTP ${secondReady.status}, review HTTP ${review.status}, check ${early ? "not passed" : "already passed: the check alone cannot be observed"}`);
-    if (process.exitCode) return;
-    const checkOnly = await attempt(second.number);
-    line("with the review given and the check not passed, an administrator's merge is refused for the check alone", refusedBy(checkOnly) && /status check/i.test(checkOnly.message) && !/approving review/i.test(checkOnly.message), `HTTP ${checkOnly.status}: ${checkOnly.message}`);
+    // The check alone: the review is given at once, and the request is made only while the check is still unfinished.
+    const review = await call("POST", `/repos/${repo}/pulls/${first.number}/reviews`, { event: "APPROVE", commit_id: head }, admin);
+    line("control: the administrator approves the exact head", review.status === 200, `HTTP ${review.status}`);
+    if (process.exitCode || !(await ready2("approved", "pending"))) return;
+    const checkOnly = await attempt(first.number);
+    line("with the review given and the check not finished, an administrator's merge is refused for the check alone", refusedBy(checkOnly) && /status check/i.test(checkOnly.message) && !/approving review/i.test(checkOnly.message), `HTTP ${checkOnly.status}: ${checkOnly.message}`);
     if (process.exitCode) return;
 
-    // The review alone: the first draft once its check has passed.
-    const sha = await headOf(first.branch);
-    let passed = false;
-    for (let waited = 0; waited < 300 && !passed; waited += 10) {
-      passed = await testPassed(sha);
-      if (!passed) await new Promise((resolve) => setTimeout(resolve, 10_000));
-    }
-    line("control: the test check passed on the first draft's commit", passed, passed ? "success" : "no passing test check within five minutes; the rest is not observed");
-    if (!passed) return;
+    // The review alone: once the check has passed on this head, the approval is dismissed and the request is made only with none standing.
+    for (let waited = 0; waited < 300 && !(await testPassed(head)); waited += 10) await new Promise((resolve) => setTimeout(resolve, 10_000));
+    const standing = (await approvals()).filter((r) => r.state === "APPROVED");
+    for (const r of standing) await call("PUT", `/repos/${repo}/pulls/${first.number}/reviews/${r.id}/dismissals`, { message: "live check: the review is taken away", event: "DISMISS" }, admin);
+    if (!(await ready2("none", "passed"))) return;
     const noReview = await attempt(first.number);
     line("with the check passed and no review, an administrator's merge is refused for the review alone", refusedBy(noReview) && /approving review/i.test(noReview.message) && !/status check/i.test(noReview.message), `HTTP ${noReview.status}: ${noReview.message}`);
 

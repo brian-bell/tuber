@@ -67,11 +67,13 @@ export function messagePieces(text: string, size = PREVIEW_PIECE_CHARS): string[
 export class BuildService {
   private readonly running = new Map<string, AbortController>();
   // The checker is used by one build or one publication at a time.
-  private readonly slot = new Slot();
+  private readonly slot: Slot;
   // Publications asked for and not yet ended, including those still waiting for the checker.
   private readonly publishing = new Set<string>();
 
-  constructor(private readonly deps: BuildDeps) {}
+  constructor(private readonly deps: BuildDeps) {
+    this.slot = new Slot(() => deps.hold?.active((deps.now ?? Date.now)()) ?? false);
+  }
 
   private get now(): number {
     return (this.deps.now ?? Date.now)();
@@ -188,7 +190,7 @@ export class BuildService {
   // The owner's typed confirmation: the first characters of the digest of the patch
   // they were shown whole. Nothing but a draft pull request can come of it.
   // Answers at once with what the owner is told now, or with the work to run after.
-  private prepare(id: string, ownerId: number, digest: string, messageId: number): string | { job: Job; patch: string; run: () => Promise<string> } {
+  private prepare(id: string, ownerId: number, digest: string, messageId: number, stop?: AbortSignal): string | { job: Job; patch: string; run: () => Promise<string> } {
     const publication = this.deps.publish;
     if (!publication) return "Publishing is off on this install.";
     const job = this.deps.queue.get(id, ownerId);
@@ -201,22 +203,27 @@ export class BuildService {
     if (redact(patch) !== patch) return `${id}'s patch holds text that looks like one of my secrets, so nothing was sent.`;
     const existing = this.deps.queue.publication(id);
     if (existing?.state === "published") return `${id} already has its draft pull request: ${existing.url}`;
-    if (this.publishing.has(id)) return `${id} is being published now; ask again in a few minutes.`;
+    // The same window as beginPublish's, asked before the owner is told anything started.
+    if (this.publishing.has(id) || (existing?.state === "sending" && this.now - existing.updatedAt < PUBLISH_BUSY_MS)) return `${id} is being published now; ask again in a few minutes.`;
     this.publishing.add(id);
     // Its turn at the checker comes after every earlier use; the permit is made only once it has come.
-    const run = () => this.slot.use(undefined, () => this.send(job, patch)).then((text) => text!).finally(() => this.publishing.delete(id));
+    const run = () =>
+      this.slot
+        .use(stop, () => this.send(job, patch, stop))
+        .then((text) => text ?? `Publishing ${id} did not start because the service was stopping; nothing was sent. Ask again once it is back.`)
+        .finally(() => this.publishing.delete(id));
     return { job, patch, run };
   }
 
   // The same, run to its end: what the owner is finally told.
-  async publish(id: string, ownerId: number, digest: string, messageId: number): Promise<string> {
-    const prepared = this.prepare(id, ownerId, digest, messageId);
+  async publish(id: string, ownerId: number, digest: string, messageId: number, stop?: AbortSignal): Promise<string> {
+    const prepared = this.prepare(id, ownerId, digest, messageId, stop);
     return typeof prepared === "string" ? prepared : prepared.run();
   }
 
   // The owner's chat is not held while the recheck runs: they are told at once that it started, and again when it ends.
-  startPublish(id: string, ownerId: number, digest: string, messageId: number): { told: string; begin?: () => Promise<void> } {
-    const prepared = this.prepare(id, ownerId, digest, messageId);
+  startPublish(id: string, ownerId: number, digest: string, messageId: number, stop?: AbortSignal): { told: string; begin?: () => Promise<void> } {
+    const prepared = this.prepare(id, ownerId, digest, messageId, stop);
     if (typeof prepared === "string") return { told: prepared };
     const { job } = prepared;
     const told = `Publishing ${job.id} has started. The offline check runs again first, which can take up to about ${Math.ceil(PUBLISH_BUSY_MS / 60_000) - 1} minutes, after other checks have finished. I will message you when it ends; /build status ${job.id} shows where it is.`;
@@ -232,7 +239,7 @@ export class BuildService {
     return { told, begin };
   }
 
-  private async send(job: Job, patch: string): Promise<string> {
+  private async send(job: Job, patch: string, stop?: AbortSignal): Promise<string> {
     const publication = this.deps.publish!;
     const id = job.id;
     const ownerId = job.ownerId;
@@ -245,7 +252,8 @@ export class BuildService {
     try {
       const slug = (JSON.parse(readFileSync(join(this.deps.stateDir, "builds", id, "files.json"), "utf8")) as { slug: string }).slug;
       const permit = mintPermit(publication.key, { job: id, digest: job.digest!, base: job.base!, slug, repo: publication.repo, owner: ownerId }, this.now);
-      reply = await publication.client({ patch, permit }, AbortSignal.timeout(PUBLISH_WAIT_MS + 5_000));
+      // A stopping service ends the wait; the row stays "sending" and the next ask reads GitHub first.
+      reply = await publication.client({ patch, permit }, AbortSignal.any([AbortSignal.timeout(PUBLISH_WAIT_MS + 5_000), ...(stop ? [stop] : [])]));
     } catch (err) {
       log(`publish ${id} failed: ${errorText(err)}`);
       reply = { ok: false, kind: "unknown", reason: "it could not be sent" };

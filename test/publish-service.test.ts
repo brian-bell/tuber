@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseEdits, renderPatch, TOTAL_BYTES } from "../src/build/edits.js";
+import { TeardownHold } from "../src/build/wire.js";
 import { socketPublisher } from "../src/publish/client.js";
 import { PATCH_MAX_BYTES, PREVIEW_PIECES, PREVIEW_PIECE_CHARS, REQUEST_LINE_MAX_BYTES } from "../src/publish/limits.js";
 import { readPatch } from "../src/publish/patch.js";
@@ -121,6 +122,31 @@ test("a publisher that is not there is told apart from one that closed on the re
     assert.deepEqual([(named as { kind: string }).kind, (named as { branch?: string }).branch], ["unknown", "tuber-auto/bj_0123456789ab-0123456789ab"]);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+// Intent: the captain's choice to queue checks one at a time (TUBE-53 decision "background-serial"): while the publisher, and so
+// its offline check, may still be running, the build route's teardown hold is armed, and it is let go only once the publisher closed.
+test("the publisher's call keeps the checker's hold armed until the publisher is seen to close", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "tuber-publish-hold-"));
+  const path = join(folder, "p.sock");
+  const hold = new TeardownHold();
+  let answer: () => void = () => {};
+  const server = createServer({ allowHalfOpen: true }, (connection) => {
+    connection.once("data", () => (answer = () => connection.end(`${JSON.stringify({ ok: false, kind: "refused", reason: "x" })}\n`)));
+  });
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  try {
+    const request = { patch: goodPatch(), permit: mintPermit(KEY, { job: "bj_0123456789ab", digest: "0".repeat(64), base: "1".repeat(40), slug: "first-links", repo: "brian-bell/tuber", owner: 1 }, Date.now()) };
+    const call = socketPublisher(path, hold)(request, AbortSignal.timeout(5_000));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(hold.active(), true);
+    answer();
+    assert.equal((await call).ok, false);
+    assert.equal(hold.active(), false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(folder, { recursive: true, force: true });
   }
 });

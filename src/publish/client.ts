@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { exchange } from "../build/wire.js";
-import { PUBLISH_WAIT_MS } from "./limits.js";
+import { exchange, type TeardownHold } from "../build/wire.js";
+import { PUBLISH_HOLD_MS, PUBLISH_WAIT_MS } from "./limits.js";
 import type { PublishReply, PublishRequest } from "./publisher.js";
 
 // Tuber's side of the publisher's socket. The publisher is not trusted to answer
@@ -18,10 +18,11 @@ const REPLY = z.union([
 
 export type PublisherClient = (request: PublishRequest, signal: AbortSignal) => Promise<PublishReply>;
 
-export function socketPublisher(socketPath: string): PublisherClient {
+// With a hold, the checker the publisher uses is counted as occupied until the publisher is seen to have ended, or its time passes, even across a restart.
+export function socketPublisher(socketPath: string, hold?: TeardownHold): PublisherClient {
   const unknown = (reason: string): PublishReply => ({ ok: false, kind: "unknown", reason });
   return async (request, signal) => {
-    const wire = await exchange(socketPath, JSON.stringify(request), { limit: 8 * 1024, timeoutMs: PUBLISH_WAIT_MS, signal });
+    const wire = await exchange(socketPath, JSON.stringify(request), { limit: 8 * 1024, timeoutMs: PUBLISH_WAIT_MS, signal, ...(hold ? { hold: { on: hold, ms: PUBLISH_HOLD_MS } } : {}) });
     if (wire.kind === "cancelled") return unknown("cancelled before the publisher answered");
     if (wire.kind === "timeout") return unknown("the publisher did not answer, so a branch may already be public");
     if (wire.kind === "failed") {

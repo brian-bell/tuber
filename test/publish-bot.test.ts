@@ -429,6 +429,49 @@ test("a publication does not hold the chat, and a build's check waits for the ch
 });
 
 
+// Intent: the captain's choice to queue checks one at a time (TUBE-53 decision "background-serial"): a publication that has not
+// begun does not begin once the service is stopping, and one asked about while a fresh send is held is told so at once.
+test("a publication still waiting for the checker does not begin when the service stops, and nothing is recorded for it", async () => {
+  let release: (reply: PublishReply) => void = () => {};
+  const held = new Promise<PublishReply>((resolve) => (release = resolve));
+  const s = setup({ client: () => held });
+  const first = await checked(s);
+  await shown(s, first.id);
+  await s.bot.handle(s.chat.says("/build list the second three links"));
+  const claimed = s.queue.claim(Date.now());
+  assert.equal(claimed.kind, "job");
+  const second = (claimed as { job: { id: string } }).job.id;
+  await s.build.run((claimed as { job: Parameters<typeof s.build.run>[0] }).job);
+  const done = s.queue.get(second, OWNER)!;
+  await shown(s, second);
+  void s.build.publish(first.id, OWNER, first.digest.slice(0, 8), 1_000_000);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const stop = new AbortController();
+  const waiting = s.build.publish(second, OWNER, done.digest!.slice(0, 8), 1_000_000, stop.signal);
+  stop.abort();
+  assert.match(await waiting, /did not start because the service was stopping; nothing was sent/);
+  assert.equal(s.queue.publication(second), undefined);
+  release({ ok: false, kind: "refused", reason: "ended" });
+});
+
+test("asked again while a fresh send is on record, the owner is told it is being published and nothing starts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
+  const state = mkdtempSync(join(tmpdir(), "tuber-state-"));
+  const github = new FakeGitHub();
+  const first = setup({ ledger: Ledger.open(dir), state, github, client: () => new Promise(() => {}) });
+  const { id, digest } = await checked(first);
+  await shown(first, id);
+  void first.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  first.store.close();
+
+  const second = setup({ ledger: Ledger.open(dir), state, github });
+  const asked = second.build.startPublish(id, OWNER, digest.slice(0, 8), 1_000_000);
+  assert.match(asked.told, /is being published now/);
+  assert.equal(asked.begin, undefined);
+});
+
 // Intent: the approved plan's "preview" means the owner sees what would be public, so text the bot knows to
 // be one of its secrets is never sent in a message nor published. Last, since a registered secret stays registered.
 test("a patch holding a secret the bot knows is neither shown nor published, even if it was shown before", async () => {

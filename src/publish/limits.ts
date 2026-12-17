@@ -1,4 +1,5 @@
 import { TOTAL_BYTES } from "../build/edits.js";
+import { SERVICE_HOLD_MS } from "../build/limits.js";
 
 // The largest patch a build can produce: every file byte, which may all be line
 // breaks, becomes a "+" line of two bytes, plus the headers of three files.
@@ -17,3 +18,6 @@ export const PREVIEW_PIECES = Math.ceil(PATCH_MAX_BYTES / PREVIEW_PIECE_CHARS);
 export const CHECK_WAIT_MS = 12 * 60_000;
 export const PUBLISH_UNIT_SECONDS = 960;
 export const PUBLISH_WAIT_MS = (PUBLISH_UNIT_SECONDS + 30) * 1000;
+// How long a publisher that was lost may still be running, and its offline check with it: the unit's own
+// limit, its start and stop timeouts, and then the check's own hold. Nothing else uses the checker meanwhile.
+export const PUBLISH_HOLD_MS = (PUBLISH_UNIT_SECONDS + 60) * 1000 + SERVICE_HOLD_MS.check;

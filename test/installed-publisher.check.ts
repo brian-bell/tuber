@@ -1,21 +1,24 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Not part of `npm test`: it needs Docker and a privileged container, and builds an
 // image from the network. Run it with `npm run check:publish-unit` after any change to
-// deploy/systemd/tuber-publish* or to the way the publisher reaches the offline check.
-// It installs the real publisher unit and the real check socket into a disposable
-// container with systemd as its init, runs the real client of the check's wire
-// (`socketChecker`) as the publisher's own account inside the unit, and shows that
-// taking out the unit's group or its bind of the check's socket changes the answer.
+// deploy/systemd/tuber-publish*, to deploy/systemd/tuber-build-check*, or to the way the
+// publisher reaches the offline check. It installs the real publisher unit and service,
+// and the real check socket, unit and entry point (vm-check), into a disposable
+// container with systemd as its init, and sends a publication through the real
+// publisher socket as Tuber's account. It then shows that taking out the publisher
+// unit's group, its bind of the check's socket, or the checker's qemu changes the answer.
 //
-// The offline check itself is a stand-in service on the real socket (same account,
-// group and mode): the container has no KVM, so the guest is not run here. What this
-// proves is the path the publisher needs: account, group, mount and connection.
+// Two things stand in, both outside what is being proved: GitHub (the in-memory fake
+// of the tests, loaded into the publisher's process, signing nothing real) and the
+// guest below the checker (a stand-in for qemu, which a container without KVM cannot
+// run; it reports the digest of the files it was given). The checker unit has only its
+// KVM device and group lines changed, in a drop-in.
 //
 // The container is privileged with a writable cgroup mount, so it must never run on a
 // daemon that holds anything else; it refuses to start under the same rules as
@@ -37,6 +40,8 @@ const CALL_MS = 120_000;
 const DOCKER_ENV: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_HOST: TARGET, DOCKER_CONTEXT: "", DOCKER_CONFIG: process.env.TUBER_UNIT_CHECK_DOCKER_CONFIG ?? "" };
 const UNIT = "/etc/systemd/system/tuber-publish@.service";
 const NODE = "/opt/tuber/node/bin/node";
+const CHECK_UNIT = "/etc/systemd/system/tuber-build-check@.service";
+const PERMIT_KEY = "k".repeat(40);
 
 const docker = (...args: string[]): string => execFileSync("docker", args, { encoding: "utf8", env: DOCKER_ENV, timeout: CALL_MS, stdio: ["ignore", "pipe", "pipe"] });
 const inBox = (...args: string[]): string => docker("exec", NAME, ...args);
@@ -45,39 +50,45 @@ function put(path: string, text: string): void {
   execFileSync("docker", ["exec", "-i", NAME, "sh", "-c", `cat > ${path}`], { input: text, env: DOCKER_ENV, timeout: CALL_MS });
 }
 
-// The stand-in for the check's guest: it answers like the real service does, with the digest of the edits it was sent.
-const CHECKER = `
+// The guest below the checker: finds the edits the way qemu would be given them, and answers as the guest does.
+const QEMU = `#!${NODE}
+import { readFileSync } from "node:fs";
 import { editsDigest } from "/opt/tuber/live/current/dist/src/build/check.js";
-let line = "";
-process.stdin.on("data", (d) => { line += d; if (line.includes("\\n")) answer(); });
-function answer() {
-  const edits = JSON.parse(line);
-  process.stdout.write(JSON.stringify({ ok: true, passed: true, diagnostics: "", base: "a".repeat(40), editsDigest: editsDigest(edits) }) + "\\n", () => process.exit(0));
+import { FakeGitHub } from "/opt/tuber/live/current/dist/test/github.js";
+const argument = process.argv.find((a) => a.startsWith("name=opt/tuber/edits,file="));
+const edits = JSON.parse(readFileSync(argument.slice("name=opt/tuber/edits,file=".length), "utf8"));
+console.log("TUBER-RESULT " + JSON.stringify({ passed: true, diagnostics: "", base: new FakeGitHub().base, editsDigest: editsDigest(edits) }));
+`;
+
+// Loaded into the publisher's process by NODE_OPTIONS: GitHub is the tests' fake, keyed with the App key the unit was given.
+const GITHUB = `
+process.env.TUBER_FAKE_GITHUB_KEY_FILE = process.env.CREDENTIALS_DIRECTORY + "/app-key";
+const { FakeGitHub } = await import("/opt/tuber/live/current/dist/test/github.js");
+globalThis.fetch = new FakeGitHub().fetch;
+`;
+
+// Tuber's side: the request its bot would send, over the real publisher socket.
+const CLIENT = `
+import { socketPublisher } from "/opt/tuber/live/current/dist/src/publish/client.js";
+import { mintPermit } from "/opt/tuber/live/current/dist/src/publish/permit.js";
+import { patchDigest } from "/opt/tuber/live/current/dist/src/build/edits.js";
+import { FakeGitHub, REPO } from "/opt/tuber/live/current/dist/test/github.js";
+import { goodEdits, goodPatch } from "/opt/tuber/live/current/dist/test/skill-fixture.js";
+const patch = goodPatch();
+const permit = mintPermit(${JSON.stringify(PERMIT_KEY)}, { job: "bj_0123456789ab", digest: patchDigest(patch), base: new FakeGitHub().base, slug: goodEdits().slug, repo: REPO, owner: 1 }, Date.now());
+console.log(JSON.stringify(await socketPublisher("/run/tuber-publish.sock")({ patch, permit }, AbortSignal.timeout(120000))));
+`;
+
+interface Reply {
+  ok: boolean;
+  created?: boolean;
+  url?: string;
+  kind?: string;
+  reason?: string;
 }
-`;
 
-// What the publisher's own code does to reach the check, run as the unit's account and from its mounts.
-const PROBE = `
-import { socketChecker } from "/opt/tuber/live/current/dist/src/build/clients.js";
-import { editsDigest } from "/opt/tuber/live/current/dist/src/build/check.js";
-const edits = { slug: "unit-probe", files: [{ path: "manifest.json", content: "{}" }] };
-const reply = await socketChecker("/run/tuber-build-check.sock", 20000)(edits, new AbortController().signal);
-console.log(JSON.stringify({ uid: process.getuid(), reply, expected: editsDigest(edits) }));
-`;
-
-const PEEK = `
-const s = require("node:net").connect("/run/tuber-publish.sock", () => s.end());
-let out = ""; s.on("data", (d) => (out += d)); s.on("close", () => console.log(out));
-`;
-
-interface Seen {
-  uid: number;
-  reply: { ok: boolean; passed?: boolean; editsDigest?: string; message?: string };
-  expected: string;
-}
-
-function probeUnit(): Seen {
-  return JSON.parse(asUser("tuber", NODE, "-e", PEEK)) as Seen;
+function publish(): Reply {
+  return JSON.parse(asUser("tuber", NODE, "/opt/tuber/client.mjs").trim().split("\n").at(-1)!) as Reply;
 }
 
 function start(): void {
@@ -104,19 +115,27 @@ function install(): void {
   docker("cp", process.execPath, `${NAME}:${NODE}`);
   for (const entry of ["dist", "node_modules", "package.json"]) docker("cp", join(ROOT, entry), `${NAME}:/opt/tuber/releases/check/${entry}`);
   inBox("ln", "-sfn", "/opt/tuber/releases/check", "/opt/tuber/live/current");
-  // The accounts setup.sh makes: the group that may use the check's socket, the checker's and the publisher's own.
-  inBox("sh", "-c", "groupadd --system tuber && useradd --system -g tuber -s /usr/sbin/nologin tuber && useradd --system --no-create-home -s /usr/sbin/nologin tuber-check && useradd --system --no-create-home -s /usr/sbin/nologin tuber-publish");
-  inBox("sh", "-c", "touch /etc/tuber-publish/settings && echo key > /etc/tuber-publish/app-key.pem && echo key > /etc/tuber-publish/permit-key && chmod 600 /etc/tuber-publish/* && chown tuber-publish /var/lib/tuber-publish");
-  put("/opt/tuber/checker.mjs", CHECKER);
-  put("/opt/tuber/probe.mjs", PROBE);
-  // The real socket of the check, with a service that answers without a guest.
+  // The accounts setup.sh makes: the group that may use the check's socket, the checker's (which also needs a group named kvm) and the publisher's own.
+  inBox("sh", "-c", "groupadd --system tuber && groupadd --system kvm && useradd --system -g tuber -s /usr/sbin/nologin tuber && useradd --system --no-create-home -s /usr/sbin/nologin tuber-check && useradd --system --no-create-home -s /usr/sbin/nologin tuber-publish");
+  // The App key is a real RSA key made here; the fake GitHub is keyed with the very file the unit loads.
+  const key = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey;
+  put("/etc/tuber-publish/app-key.pem", key);
+  put("/etc/tuber-publish/permit-key", PERMIT_KEY);
+  put("/etc/tuber-publish/settings", "TUBER_PUBLISH_APP_ID=12345\nTUBER_PUBLISH_INSTALLATION_ID=777\nTUBER_PUBLISH_REPO=brian-bell/tuber\n");
+  inBox("sh", "-c", "chmod 600 /etc/tuber-publish/* && chown tuber-publish /var/lib/tuber-publish");
+  put("/opt/tuber/fake-qemu.mjs", QEMU);
+  inBox("chmod", "755", "/opt/tuber/fake-qemu.mjs");
+  put("/opt/tuber/github.mjs", GITHUB);
+  put("/opt/tuber/client.mjs", CLIENT);
+  // The real units and sockets. The checker's unit differs only where it names a KVM device and group's use, and its qemu.
   docker("cp", join(ROOT, "deploy", "systemd", "tuber-build-check.socket"), `${NAME}:/etc/systemd/system/tuber-build-check.socket`);
-  put("/etc/systemd/system/tuber-build-check@.service", `[Service]\nUser=tuber-check\nExecStart=${NODE} /opt/tuber/checker.mjs\nStandardInput=socket\nStandardOutput=socket\n`);
+  docker("cp", join(ROOT, "deploy", "systemd", "tuber-build-check@.service"), `${NAME}:${CHECK_UNIT}`);
+  inBox("mkdir", "-p", `${CHECK_UNIT}.d`);
+  put(`${CHECK_UNIT}.d/box.conf`, `[Service]\nBindPaths=\nBindPaths=/dev/null /dev/urandom\nDeviceAllow=\nDeviceAllow=/dev/null rw\nDeviceAllow=/dev/urandom r\nEnvironment=TUBER_BUILD_QEMU=/opt/tuber/fake-qemu.mjs\n`);
   docker("cp", join(ROOT, "deploy", "systemd", "tuber-publish.socket"), `${NAME}:/etc/systemd/system/tuber-publish.socket`);
   docker("cp", join(ROOT, "deploy", "systemd", "tuber-publish@.service"), `${NAME}:${UNIT}`);
-  // The unit's own ExecStart is replaced by the probe, which answers over the publisher's socket.
   inBox("mkdir", "-p", `${UNIT}.d`);
-  put(`${UNIT}.d/probe.conf`, `[Service]\nExecStart=\nExecStart=${NODE} /opt/tuber/probe.mjs\n`);
+  put(`${UNIT}.d/box.conf`, "[Service]\nEnvironment=NODE_OPTIONS=--import=/opt/tuber/github.mjs\n");
   inBox("systemctl", "daemon-reload");
   inBox("systemctl", "enable", "--now", "tuber-build-check.socket", "tuber-publish.socket");
 }
@@ -179,21 +198,27 @@ function main(): void {
     start();
     install();
 
-    const seen = probeUnit();
-    const account = Number(inBox("id", "-u", "tuber-publish").trim());
-    assert.ok(account > 0, "the publisher account is not root");
-    assert.equal(seen.uid, account, "the probe ran as the publisher's own account");
-    assert.equal(seen.reply.ok, true, `the publisher reaches the check's socket from its unit: ${JSON.stringify(seen.reply)}`);
-    assert.equal(seen.reply.editsDigest, seen.expected, "the check answered for the files the publisher sent");
+    const done = publish();
+    assert.deepEqual([done.ok, done.created, done.url], [true, true, "https://github.com/brian-bell/tuber/pull/1"], `a publication goes through the real publisher and checker units: ${JSON.stringify(done)}`);
 
-    // Each part of the path is needed: without it the same probe no longer reaches the check.
+    // Each part of the path is needed: without it the same request is refused, with the check named as the reason.
+    const refused = (what: string): void => {
+      const reply = publish();
+      assert.equal(reply.ok, false, `${what}: the request is no longer published (${JSON.stringify(reply)})`);
+      assert.match(String(reply.reason), /offline check/, `${what}: the refusal comes from the offline check`);
+    };
     editUnit(["SupplementaryGroups="]);
-    assert.equal(probeUnit().reply.ok, false, "without the tuber group the socket is closed to the publisher, so the check can fail");
+    refused("without the tuber group, the check's socket is closed to the publisher");
     restoreUnit();
     editUnit(["BindPaths="]);
-    assert.equal(probeUnit().reply.ok, false, "without the bind of the check's socket the unit cannot see it, so the check can fail");
+    refused("without the bind of the check's socket, the unit cannot see it");
     restoreUnit();
-    assert.equal(probeUnit().reply.ok, true, "the unit as shipped reaches the check again");
+    put(`${CHECK_UNIT}.d/box.conf`, "[Service]\nBindPaths=\nBindPaths=/dev/null /dev/urandom\nDeviceAllow=\nDeviceAllow=/dev/null rw\nDeviceAllow=/dev/urandom r\nEnvironment=TUBER_BUILD_QEMU=/opt/tuber/absent\n");
+    inBox("systemctl", "daemon-reload");
+    refused("with no guest to run, the checker cannot pass");
+    put(`${CHECK_UNIT}.d/box.conf`, `[Service]\nBindPaths=\nBindPaths=/dev/null /dev/urandom\nDeviceAllow=\nDeviceAllow=/dev/null rw\nDeviceAllow=/dev/urandom r\nEnvironment=TUBER_BUILD_QEMU=/opt/tuber/fake-qemu.mjs\n`);
+    inBox("systemctl", "daemon-reload");
+    assert.equal(publish().ok, true, "the units as shipped publish again");
     console.log("installed publisher: the real unit reaches the check's socket, and its checks can fail");
   } finally {
     cleanup();

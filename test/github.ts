@@ -1,4 +1,5 @@
-import { createHash, createVerify, generateKeyPairSync } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, createVerify, generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { Fetch } from "../src/publish/github.js";
 
 // A stand-in for the parts of GitHub's API the publisher uses, with the rules
@@ -10,7 +11,12 @@ import type { Fetch } from "../src/publish/github.js";
 export const REPO = "brian-bell/tuber";
 export const INSTALLATION = "777";
 export const APP_ID = "12345";
-export const { publicKey: PUBLIC, privateKey: PRIVATE } = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
+// A key made here, unless the installed-publisher check hands in the one its unit holds as the App's key,
+// so that the fake accepts the tokens the real service signs.
+const given = process.env.TUBER_FAKE_GITHUB_KEY_FILE;
+export const { publicKey: PUBLIC, privateKey: PRIVATE } = given
+  ? { privateKey: readFileSync(given, "utf8"), publicKey: createPublicKey(createPrivateKey(readFileSync(given, "utf8"))).export({ type: "spki", format: "pem" }).toString() }
+  : generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
 
 const sha = (text: string) => createHash("sha1").update(text).digest("hex");
 

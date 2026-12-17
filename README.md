@@ -99,6 +99,11 @@ enable them, create the account or turn the route on.
 
 ## Publishing a checked build as a draft (off until you turn it on)
 
+Production publication stays off. This feature is built and tested, but it is not to be turned on in production until
+the repository rules below are in place and the live checks have been run on a disposable repository. Setting
+`TUBER_PUBLISH` is necessary but not sufficient for that: the publisher reads its rules back with the App's own
+limited access, which cannot show who may bypass them (see `deploy/github/README.md`).
+
 A checked patch stays private unless `TUBER_PUBLISH=confirm-diff` is set, with
 `TUBER_PUBLISH_PERMIT_KEY` (at least 32 characters, also given to the publisher)
 and, if it is not this repository, `TUBER_PUBLISH_REPO`. Then `/build diff <id>`
@@ -130,12 +135,14 @@ the code, so the App's signed token goes nowhere else.
 It refuses unless the rulesets hold what `deploy/github/` ships (listed in
 `src/publish/policy.ts`): `main` is never updated, force pushed or deleted
 directly, and changes only by pull request with an approving review and the `test`
-check, which no one bypasses; no branch outside `tuber-auto/*` and no tag is
+check, which no one is meant to bypass (the App's own readback cannot see a human bypass list, so that is
+confirmed in the repository's settings, not by the publisher); no branch outside `tuber-auto/*` and no tag is
 created, moved or deleted; and GitHub says the App could bypass none of them. It
 also requires `main` to still be the commit the patch was checked against. It then
 makes one commit on that commit holding the new files as regular files, with fixed author, committer and date so that writing it again gives the same commit, a branch
 `tuber-auto/<job>-<digest>`, and one draft pull request into `main` whose
-description names the job and digest. It does not merge, mark ready, update `main`
+description names the job and digest. The offline check it repeats runs one at a time with the build route's own, so
+`/build publish` answers at once that it started, and the result arrives as a second message when it ends. It does not merge, mark ready, update `main`
 or deploy: a person reviews and merges, and the update timer installs merged
 `main` as before.
 

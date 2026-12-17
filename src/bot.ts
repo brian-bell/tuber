@@ -76,6 +76,8 @@ export class Bot {
   // "yes" answers is always the last one the owner was shown.
   private queue: Promise<unknown> = Promise.resolve();
   private readonly running = new Set<Promise<unknown>>();
+  // Set when listening starts: work that has not begun does not begin once the service is stopping.
+  private stopping: AbortSignal | undefined;
   // One paid check of a model at a time, whoever asks for it.
   private readonly qualifying = new Map<string, ReturnType<typeof runChecks>>();
 
@@ -251,7 +253,7 @@ export class Bot {
   private async publish(chatId: number, command: Extract<Command, { kind: "build"; action: "publish" }>, messageId: number): Promise<void> {
     const service = this.deps.build;
     if (!service) return void (await this.deps.chat.sendMessage(chatId, "Building is off on this install.", { plain: true }));
-    const { told, begin } = service.startPublish(command.id, this.deps.ownerId, command.digest, messageId);
+    const { told, begin } = service.startPublish(command.id, this.deps.ownerId, command.digest, messageId, this.stopping);
     // The start is told first; the run, and its own message at its end, follow.
     // A failed send must not strand the work the service already holds a place for.
     const sent = this.deps.chat.sendMessage(chatId, told, { plain: true });
@@ -402,6 +404,7 @@ export class Bot {
   }
 
   async listen(signal: AbortSignal): Promise<void> {
+    this.stopping = signal;
     // Not awaited: a slow or unreachable provider must not hold up links.
     void this.checkActiveModel().catch((err) => log(`model check failed: ${errorText(err)}`));
     // Update numbers belong to one bot; the number before the token's colon is its
