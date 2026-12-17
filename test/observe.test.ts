@@ -176,6 +176,14 @@ test("the updater's deadline counts from the service's own start, which a start 
   assert.equal((await job(dir, "updater", "2026-12-17T10:10:00.000Z", byHand)).late, true);
 });
 
+test("a start of a sweep's service by hand does not hide a calendar slot the timer missed", async (t) => {
+  const dir = folder(t);
+  const byHand = (unit: string, text: string) =>
+    unit.endsWith(".service") ? text.replace(/ExecMainStartTimestamp=.*/, "ExecMainStartTimestamp=Thu 2026-12-17 12:20:00 UTC") : text;
+  assert.equal((await job(dir, "newsletters", "2026-12-17T12:45:00.000Z", byHand)).late, true);
+  assert.equal((await job(dir, "videos", "2026-12-17T12:45:00.000Z", byHand)).late, true);
+});
+
 test("what cannot be learned stays unknown, never late or on time", async (t) => {
   const dir = folder(t);
   const broken = { ...sources(dir, "2026-12-17T12:45:00.000Z"), calendar: async () => { throw new Error("systemd-analyze is missing"); } };

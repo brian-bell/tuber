@@ -97,9 +97,13 @@ fi
 # What the status reader tells of a failed install. Root writes it into the
 # account's own home, which only root can change, never into a folder the sweeps
 # write to. It is best effort: a fault here must not change an activation.
-failed_file=/var/lib/tuber-status-home/updater-failed.json
+failed_dir=/var/lib/tuber-status-home
+failed_file=$failed_dir/updater-failed.json
+# Root writes there only when the folder is a real one that only root can change,
+# as setup leaves it; a link or a folder another account owns is left alone.
+home_trusted() { [ -d "$failed_dir" ] && [ ! -L "$failed_dir" ] && [ "$(stat -c '%u:%a' -- "$failed_dir")" = 0:755 ]; }
 if restart; then
-  [ -z "$switched" ] || rm -f "$failed_file" 2>/dev/null || true
+  [ -z "$switched" ] || ! home_trusted || rm -f "$failed_file" 2>/dev/null || true
   prune
   exit 0
 fi
@@ -108,7 +112,7 @@ echo "activate: the bot did not come up; see journalctl -u tuber" >&2
 point "$previous"
 if restart; then
   printf '%s\n' "$candidate" | builder tee "$build/failed" >/dev/null
-  if [ -d "$(dirname "$failed_file")" ]; then
+  if home_trusted; then
     { rm -f "$failed_file.tmp" && printf '{"commit":"%s","at":"%s"}\n' "$candidate" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$failed_file.tmp" &&
       chmod 0644 "$failed_file.tmp" && mv "$failed_file.tmp" "$failed_file"; } 2>/dev/null || true
   fi

@@ -85,13 +85,16 @@ if [ -n "$STATUS_KEY_FILE" ]; then
   # One line, with at most its own final line break, in at most 1000 bytes. The
   # trailing x keeps command substitution from stripping any further line breaks,
   # so a second line, even an empty one, is seen and refused by the key check.
-  [ -f "$STATUS_KEY_FILE" ] && [ "$(wc -c <"$STATUS_KEY_FILE")" -le 1000 ] || die "--status-key-file must be a file holding one key"
-  # Bytes, not characters, and one read of the size and one of the content: a
-  # null byte, which the shell would drop, or a file that changed in between,
-  # makes the two disagree.
-  size="$(wc -c <"$STATUS_KEY_FILE")"
-  content="$(LC_ALL=C cat -- "$STATUS_KEY_FILE"; printf x)" || die "--status-key-file cannot be read"
-  [ "$(LC_ALL=C; echo "${#content}")" = "$((size + 1))" ] || die "--status-key-file must be a file holding one key"
+  [ -f "$STATUS_KEY_FILE" ] || die "--status-key-file must be a file holding one key"
+  # One read, of at most one byte more than the limit, into a file of ours: a
+  # failed read is a failure here, and what is checked is what was read. Sizes
+  # are bytes, so a null byte, which the shell would drop, makes them disagree.
+  key_copy="$(mktemp)"
+  head -c 1001 -- "$STATUS_KEY_FILE" >"$key_copy" || { rm -f "$key_copy"; die "--status-key-file cannot be read"; }
+  size="$(wc -c <"$key_copy")"
+  content="$(LC_ALL=C cat -- "$key_copy"; printf x)" || { rm -f "$key_copy"; die "--status-key-file cannot be read"; }
+  rm -f "$key_copy"
+  [ "$size" -le 1000 ] && [ "$(LC_ALL=C; echo "${#content}")" = "$((size + 1))" ] || die "--status-key-file must be a file holding one key"
   content="${content%x}"
   STATUS_KEY="${content%$'\n'}"
 fi
@@ -300,11 +303,27 @@ for dir in "$STATUS_HOME" "$STATUS_HOME/.ssh"; do
   [ ! -e "$dir" ] || [ -d "$dir" ] || die "$dir is not a folder; remove it"
 done
 install -d -o root -g root -m 0755 "$STATUS_HOME" "$STATUS_HOME/.ssh"
-# Only the key file and the marker belong here, so nothing else is left that the
-# account could have placed before.
-find "$STATUS_HOME" -mindepth 1 -maxdepth 1 ! -name .ssh ! -name updater-failed.json -exec rm -rf -- {} +
-find "$STATUS_HOME/.ssh" -mindepth 1 -maxdepth 1 ! -name authorized_keys -exec rm -rf -- {} +
-[ ! -L "$STATUS_HOME/updater-failed.json" ] || rm -f "$STATUS_HOME/updater-failed.json"
+# Root writes into these next, so both must be real folders only root can change.
+for dir in "$STATUS_HOME" "$STATUS_HOME/.ssh"; do
+  [ ! -L "$dir" ] && [ "$(stat -c '%u:%a' -- "$dir")" = 0:755 ] || die "$dir is not a folder only root can change"
+done
+# What was there before and is not ours is moved out of the way, never deleted:
+# only the key file and the marker belong in these folders.
+saved="/var/lib/tuber-status-home.saved/$(date -u +%Y%m%dT%H%M%SZ)"
+save_aside() {
+  local entry
+  for entry in "$@"; do
+    install -d -o root -g root -m 0700 "$saved"
+    mv -- "$entry" "$saved/$(printf %s "${entry#"$STATUS_HOME"/}" | tr / _)"
+    echo "Moved $entry to $saved; it was not put there by this script."
+  done
+}
+while IFS= read -r -d '' entry; do save_aside "$entry"; done < <(find "$STATUS_HOME" -mindepth 1 -maxdepth 1 ! -name .ssh ! -name updater-failed.json -print0)
+while IFS= read -r -d '' entry; do save_aside "$entry"; done < <(find "$STATUS_HOME/.ssh" -mindepth 1 -maxdepth 1 ! -name authorized_keys -print0)
+# The marker is root's to write; anything there that is not a plain file is not.
+if [ -L "$STATUS_HOME/updater-failed.json" ] || { [ -e "$STATUS_HOME/updater-failed.json" ] && [ ! -f "$STATUS_HOME/updater-failed.json" ]; }; then
+  save_aside "$STATUS_HOME/updater-failed.json"
+fi
 keys_file="$STATUS_HOME/.ssh/authorized_keys"
 if [ -n "$STATUS_LINE" ]; then
   keys="$(mktemp "$STATUS_HOME/.ssh/.keys.XXXXXX")"
@@ -330,8 +349,8 @@ elif [ -e "$keys_file" ] || [ -L "$keys_file" ]; then
     chmod 0644 "$keys_file"
     echo "The status key already installed is kept."
   else
-    rm -rf -- "$keys_file"
-    echo "The key file there was not one this script wrote, so it was removed. Run again with --status-key to let one read the sweeps."
+    save_aside "$keys_file"
+    echo "The key file there was not one this script wrote, so it is out of use. Run again with --status-key to let one read the sweeps."
   fi
 else
   echo "No status key yet. Run again with --status-key to let one read the sweeps."

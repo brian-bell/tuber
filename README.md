@@ -197,8 +197,8 @@ for the updater, the release `/opt/tuber/live/current` points to and when it
 switched, and the last install that was rolled back (a marker `activate.sh`
 leaves in `/var/lib/tuber-status-home`, which only root can change). A timer is
 late when the first slot nothing has served since was due more than 30 minutes
-ago, counting from the later of the timer's last trigger and the service's own
-start (a start by hand moves the updater's next run), so a newer slot does not hide an older one, also when
+ago, and for the updater from the later of the timer's last trigger and the service's own
+start (a start by hand moves its next run; a sweep's slot is served only by its timer), so a newer slot does not hide an older one, also when
 systemd has moved on or the timer is stopped; it is unknown for a timer that
 never started or cannot be read. A job whose record file is damaged, or whose history does not begin with its
 last run, says so instead of reading as one that never ran. It runs as the account `tuber-status`, which cannot read
@@ -218,9 +218,12 @@ Only one `ssh-ed25519` public key is taken, given once, by either option. A valu
 with options, a newline or a second key is refused, and so is a file with more
 than one line, a blank second line included. A file may end with one line break. Its comment, which may hold spaces, is dropped: only the
 key itself is written into the line. Without the option the key already installed is kept only when it is exactly
-the line setup writes for one key; any other file there is removed. Setup also
-empties a reused `tuber-status` home of everything but that file and the marker,
-and refuses a home or `.ssh` that is a link. A file holding a null byte is refused.
+the line setup writes for one key; any other file there is moved, not deleted,
+to `/var/lib/tuber-status-home.saved/<time>` and the key file is not used. Setup also
+moves everything but that file and the marker out of a reused `tuber-status` home
+the same way, and refuses a home or `.ssh` that is a link or that is not only root's to
+change; `activate.sh` writes the marker only into a folder that passes the same test.
+The key file is read once, at most 1000 bytes, and a failed read stops setup. A file holding a null byte is refused.
 An account named `tuber-status` that setup did not make is refused unless its home
 is `/var/lib/tuber-status-home`, its shell `/bin/sh` and its password locked.
 Setup checks that `tuber-status` is in no other group and cannot read `/etc/tuber`
