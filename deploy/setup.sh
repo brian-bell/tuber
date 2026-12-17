@@ -1,6 +1,8 @@
 #!/bin/bash
 # Installs Tuber on Linux Mint 22 (or Ubuntu 24.04). Run with sudo from a
-# checkout; safe to run again, and Enter keeps any value already entered.
+# checkout; safe to run again, and Enter keeps any value already entered. A chat
+# model left without its key is asked about again, where Enter takes one that has
+# a key.
 #
 #   sudo deploy/setup.sh [--source <git url or folder>] [--branch main] [--trial | --end-trial]
 #     [--reading-token-file <file>] [--check-settings <shell script>]
@@ -342,6 +344,24 @@ if [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -z "$(current TUBER_TELEGRAM_OW
     esac
     ask_message="Send the bot a message from your own account, then press Enter"
   done
+fi
+
+# As tuber, never as root, like telegram_owner. check exits 3 when the chosen
+# model has no key, which is put to the owner: the bot never switches by itself.
+model_step() {
+  sudo -u tuber "$OPT/node/bin/node" --disable-warning=ExperimentalWarning --env-file="$ENV_FILE" \
+    "$OPT/releases/$HEAD_SHA/dist/src/setup-model.js" "$1"
+}
+code=0
+model_step check || code=$?
+if [ "$code" = 3 ]; then
+  say "Chat model"
+  # Stopped before the choice changes, so no conversation the bot holds goes on
+  # to another provider. Start below brings it back.
+  systemctl stop tuber.service 2>/dev/null || true
+  model_step ask || echo "The chat model was not changed."
+elif [ "$code" != 0 ]; then
+  echo "The chat model could not be read; status at the end shows it."
 fi
 
 say "Updates"
