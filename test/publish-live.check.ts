@@ -139,6 +139,11 @@ async function main(): Promise<void> {
   // A human with administrator rights cannot merge it either without the review and the check.
   if (process.env.TUBER_LIVE_ADMIN_TOKEN_FILE) {
     const admin = readFileSync(process.env.TUBER_LIVE_ADMIN_TOKEN_FILE, "utf8").trim();
+    // A safety control that failed above, ends the run before anything more is tried.
+    if (process.exitCode) {
+      console.log(JSON.stringify({ check: "admin proof", ok: false, detail: "not attempted: an earlier check failed" }));
+      return;
+    }
     const pr = await call("GET", `/repos/${repo}/pulls/${first.number}`, undefined, admin);
     const ready = await fetch(`${API}/graphql`, {
       method: "POST",
@@ -151,15 +156,11 @@ async function main(): Promise<void> {
     // violation text names what is missing, and a platform protection of the default branch would not use it.
     const attempt = async () => call("PUT", `/repos/${repo}/pulls/${first.number}/merge`, { merge_method: "squash" }, admin);
     const refusedBy = (got: { status: number; message: string }) => [403, 405, 409, 422].includes(got.status) && /rule violations?/i.test(got.message);
-    // A safety control that failed above, or a merge that was not refused, ends the run before anything more is tried.
-    if (process.exitCode) {
-      console.log(JSON.stringify({ check: "admin proof", ok: false, detail: "not attempted: an earlier check failed" }));
-      return;
-    }
     const both = await attempt();
     line("an administrator's merge with no review and no check is refused by the rules, naming both", refusedBy(both) && /approving review/i.test(both.message) && /status check/i.test(both.message), `HTTP ${both.status}: ${both.message}`);
 
-    if (!refusedBy(both)) return;
+    // The first denial has to name both prerequisites; anything else means the rules are not what they should be.
+    if (!(refusedBy(both) && /approving review/i.test(both.message) && /status check/i.test(both.message))) return;
     const sha = String(((await read.get(`/repos/${repo}/git/ref/heads/${first.branch}`)).json as { object: { sha: string } }).object.sha);
     let passed = false;
     for (let waited = 0; waited < 300 && !passed; waited += 10) {

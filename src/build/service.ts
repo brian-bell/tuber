@@ -15,7 +15,7 @@ import type { Launcher } from "./clients.js";
 import type { TeardownHold } from "./wire.js";
 import { BUILD_LIMITS } from "./limits.js";
 import { firstPrompt, repairPrompt } from "./prompt.js";
-import type { BuildQueue, Job } from "./queue.js";
+import { PUBLISH_BUSY_MS, type BuildQueue, type Job } from "./queue.js";
 
 export interface BuildDeps {
   queue: BuildQueue;
@@ -113,6 +113,8 @@ export class BuildService {
         const publication = this.deps.queue.publication(job.id);
         if (publication?.state === "published") return `${kept} A draft pull request was opened: ${publication.url} ${calls}.`;
         if (publication?.state === "branch") return `${kept} A branch is public on GitHub, ${publication.url}, with no draft pull request yet. ${calls}.`;
+        // Past the window in which a send is still held, a row left "sending" is a send whose end was never seen.
+        if (publication?.state === "sending" && this.now - publication.updatedAt >= PUBLISH_BUSY_MS) return `${kept} Publishing was started and its end was never seen, so its result is not known${publication.url ? `; a branch was last seen public, ${publication.url}` : "; a branch may be public"}. Asking to publish again reads GitHub first. ${calls}.`;
         if (publication?.state === "sending") return `${kept} Publishing is in progress now${publication.url ? `; a branch was last seen public, ${publication.url}` : ""}. ${calls}.`;
         if (publication?.state === "last-seen") return `${kept} A branch was last seen public, ${publication.url}, and the latest try could not confirm what is there now. ${calls}.`;
         if (publication?.state === "unknown") return `${kept} Publishing was tried and its result is not known; ${publication.url ? `its branch is public, ${publication.url}, and whether a draft exists is not known` : "a branch may be public"}. ${calls}.`;

@@ -387,6 +387,10 @@ test("a branch known to be public is not forgotten when a later try is refused",
   s.queue.beginPublish(id, Date.now() + 1);
   await s.bot.handle(s.chat.says(`/build status ${id}`));
   assert.match(s.chat.texts.at(-1)!, /Publishing is in progress now; a branch was last seen public, .*bj_x-1/);
+  // A send whose end was never seen, past the window in which it is still held, is not in progress any more.
+  s.store.database.prepare("UPDATE build_publications SET updated_at = 0 WHERE job_id = ?").run(id);
+  await s.bot.handle(s.chat.says(`/build status ${id}`));
+  assert.match(s.chat.texts.at(-1)!, /its end was never seen, so its result is not known; a branch was last seen public, .*bj_x-1/);
 });
 
 // Intent: the approved plan's "preview" means the owner sees what would be public, so text the bot knows to

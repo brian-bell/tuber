@@ -22,7 +22,7 @@ export interface Job {
 }
 
 // A try that was sent and never ended is given this long before it may be asked again.
-const PUBLISH_BUSY_MS = 17 * 60_000;
+export const PUBLISH_BUSY_MS = 17 * 60_000;
 
 export const JOB_ID = /^bj_[0-9a-f]{12}$/;
 
@@ -281,9 +281,9 @@ export class BuildQueue {
       .run(held ? "last-seen" : state, detail.url ?? (held ? before.url : ""), (detail.reason ?? "").slice(0, 300), now, id);
   }
 
-  publication(id: string): { state: string; url: string; reason: string } | undefined {
-    const row = this.db.prepare("SELECT state, url, reason FROM build_publications WHERE job_id = ?").get(id);
-    return row ? { state: String(row.state), url: String(row.url), reason: String(row.reason) } : undefined;
+  publication(id: string): { state: string; url: string; reason: string; updatedAt: number } | undefined {
+    const row = this.db.prepare("SELECT state, url, reason, updated_at FROM build_publications WHERE job_id = ?").get(id);
+    return row ? { state: String(row.state), url: String(row.url), reason: String(row.reason), updatedAt: Number(row.updated_at) } : undefined;
   }
 
   // The jobs whose checked patch should be on disk.
