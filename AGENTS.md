@@ -47,11 +47,15 @@ Change the skill runner (`src/skills/host.ts`, `src/skills/sandbox.ts`) or
 part of `npm test`: it starts a privileged container with a writable cgroup mount,
 so it refuses to run unless `TUBER_UNIT_CHECK_DOCKER_HOST` names the Docker of a
 disposable, credential-free Linux VM (ssh:// only, with its daemon labelled
-`tuber-unit-check=disposable-vm`) and
+`tuber-unit-check=disposable-vm`, matched exactly) and
 `TUBER_UNIT_CHECK_DISPOSABLE=yes` says so; never point it at a shared or local
 Docker. It installs the real unit into the container with systemd to show that the
 runner reaches no file, socket or network and that taking a restriction out changes
 the answer.
+
+Reach the VM with an ssh identity made only for it and its host key pinned in a known-hosts file made for it, never
+your own keys or agent: put a wrapper named `ssh` first on `PATH` that passes
+`-i <that key> -o IdentitiesOnly=yes`, and delete the VM and key afterwards.
 
 ## On the installed machine
 

@@ -30,14 +30,16 @@ const RUN = randomUUID();
 const NAME = `tuber-skill-unit-check-${RUN}`;
 const LABEL = `tuber-skill-unit-check=${RUN}`;
 const TARGET = process.env.TUBER_UNIT_CHECK_DOCKER_HOST ?? "";
+// Every remote call has a deadline so a stalled daemon or ssh cannot hold the process past cleanup.
+const CALL_MS = 120_000;
 const DOCKER_ENV: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_HOST: TARGET, DOCKER_CONTEXT: "", DOCKER_CONFIG: process.env.TUBER_UNIT_CHECK_DOCKER_CONFIG ?? "" };
 const UNIT = "/etc/systemd/system/tuber-skill@.service";
 
-const docker = (...args: string[]): string => execFileSync("docker", args, { encoding: "utf8", env: DOCKER_ENV, stdio: ["ignore", "pipe", "pipe"] });
+const docker = (...args: string[]): string => execFileSync("docker", args, { encoding: "utf8", env: DOCKER_ENV, timeout: CALL_MS, stdio: ["ignore", "pipe", "pipe"] });
 const inBox = (...args: string[]): string => docker("exec", NAME, ...args);
 const asUser = (user: string, ...args: string[]): string => docker("exec", "-u", user, NAME, ...args);
 function put(path: string, text: string): void {
-  execFileSync("docker", ["exec", "-i", NAME, "sh", "-c", `cat > ${path}`], { input: text, env: DOCKER_ENV });
+  execFileSync("docker", ["exec", "-i", NAME, "sh", "-c", `cat > ${path}`], { input: text, env: DOCKER_ENV, timeout: CALL_MS });
 }
 
 const PROBE = `
@@ -50,7 +52,7 @@ const tries = [
   ["unix", (n) => net.connect("/run/tuber-fixture.sock").on("connect", () => n("reached")).on("error", (e) => n(e.code))],
   ["abstract", (n) => net.connect("\\0tuber-fixture").on("connect", () => n("reached")).on("error", (e) => n(e.code))],
   ["tcp", (n) => net.connect(9000, "127.0.0.1").on("connect", () => n("reached")).on("error", (e) => n(e.code))],
-  ["listen", (n) => { try { net.createServer().on("error", (e) => n(e.code)).listen("/tmp/probe-" + process.pid + ".sock", () => n("listening")); } catch (e) { n(e.code); } }],
+  ["listen", (n) => { try { net.createServer().on("error", (e) => n(e.code)).listen("\\0tuber-probe-" + process.pid, () => n("listening")); } catch (e) { n(e.code); } }],
 ];
 (function next(i) {
   if (i === tries.length) { process.stdout.write(JSON.stringify(out), () => process.exit(0)); return; }
@@ -99,17 +101,18 @@ function probeUnit(): Seen {
 }
 
 function start(): void {
-  const have = spawnSync("docker", ["image", "inspect", IMAGE], { stdio: "ignore", env: DOCKER_ENV }).status === 0;
+  const have = spawnSync("docker", ["image", "inspect", IMAGE], { stdio: "ignore", env: DOCKER_ENV, timeout: CALL_MS }).status === 0;
   if (!have) {
     execFileSync("docker", ["build", "-t", IMAGE, "-"], {
       input: "FROM ubuntu:24.04\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd libstdc++6 >/dev/null\nCMD [\"/lib/systemd/systemd\"]\n",
       stdio: ["pipe", "inherit", "inherit"],
       env: DOCKER_ENV,
+      timeout: 900_000,
     });
   }
   docker("run", "-d", "--name", NAME, "--label", LABEL, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/run/lock", IMAGE);
   for (let i = 0; i < 60; i++) {
-    const state = spawnSync("docker", ["exec", NAME, "systemctl", "is-system-running"], { encoding: "utf8", env: DOCKER_ENV }).stdout.trim();
+    const state = spawnSync("docker", ["exec", NAME, "systemctl", "is-system-running"], { encoding: "utf8", env: DOCKER_ENV, timeout: CALL_MS }).stdout.trim();
     if (state === "running" || state === "degraded") return;
     execFileSync("sleep", ["1"]);
   }
@@ -168,17 +171,17 @@ let created = false;
 function cleanup(): void {
   if (!created) return;
   created = false;
-  const found = spawnSync("docker", ["ps", "-aq", "--filter", `label=${LABEL}`, "--filter", `name=^${NAME}$`], { encoding: "utf8", env: DOCKER_ENV });
+  const found = spawnSync("docker", ["ps", "-aq", "--filter", `label=${LABEL}`, "--filter", `name=^${NAME}$`], { encoding: "utf8", env: DOCKER_ENV, timeout: CALL_MS });
   if (found.status !== 0) {
-    console.error(`could not look up container ${NAME}; remove it by hand on the check VM: ${found.stderr}`);
+    console.error(`could not look up container ${NAME}; the daemon could not be asked (${found.error?.message ?? found.stderr}); tear down the disposable check VM`);
     process.exitCode = 1;
     return;
   }
   const id = found.stdout.trim();
   if (!id) return;
-  const removed = spawnSync("docker", ["rm", "-f", id], { encoding: "utf8", env: DOCKER_ENV });
+  const removed = spawnSync("docker", ["rm", "-f", id], { encoding: "utf8", env: DOCKER_ENV, timeout: CALL_MS });
   if (removed.status !== 0) {
-    console.error(`could not remove container ${NAME}: ${removed.stderr}`);
+    console.error(`could not remove container ${NAME} (${removed.error?.message ?? removed.stderr}); tear down the disposable check VM`);
     process.exitCode = 1;
   }
 }
@@ -191,11 +194,13 @@ function refuseUnlessDisposable(): void {
   if (process.env.TUBER_UNIT_CHECK_DISPOSABLE !== "yes") refuse("TUBER_UNIT_CHECK_DISPOSABLE=yes is not set.");
   if (!/^ssh:\/\/\S+$/.test(TARGET)) refuse("TUBER_UNIT_CHECK_DOCKER_HOST must be an ssh:// address, which authenticates the daemon's host; the local Docker socket, contexts and plain tcp are not accepted.");
   if (!/^v22\./.test(process.version)) refuse(`Node 22 is required to stage the runtime; this is ${process.version}.`);
-  const os = spawnSync("docker", ["info", "--format", "{{.OSType}}"], { encoding: "utf8", env: DOCKER_ENV });
+  const os = spawnSync("docker", ["info", "--format", "{{.OSType}}"], { encoding: "utf8", env: DOCKER_ENV, timeout: CALL_MS });
   if (os.status !== 0 || os.stdout.trim() !== "linux") refuse("The selected Docker daemon did not answer as a Linux daemon.");
   // The daemon's own configuration must carry this label, which only the VM's builder sets.
-  const labels = spawnSync("docker", ["info", "--format", "{{json .Labels}}"], { encoding: "utf8", env: DOCKER_ENV });
-  if (labels.status !== 0 || !labels.stdout.includes("tuber-unit-check=disposable-vm")) refuse('The daemon does not carry the label "tuber-unit-check=disposable-vm" in its daemon.json.');
+  const labels = spawnSync("docker", ["info", "--format", "{{json .Labels}}"], { encoding: "utf8", env: DOCKER_ENV, timeout: CALL_MS });
+  let held: unknown;
+  try { held = JSON.parse(labels.stdout); } catch { held = undefined; }
+  if (labels.status !== 0 || !Array.isArray(held) || !held.includes("tuber-unit-check=disposable-vm")) refuse('The daemon does not carry the label "tuber-unit-check=disposable-vm" in its daemon.json.');
 }
 
 function main(): void {
@@ -229,7 +234,7 @@ function main(): void {
     editUnit(["SystemCallFilter=~", "PrivateNetwork=", "SystemCallErrorNumber="]);
     const loosened = probeUnit();
     assert.equal(loosened.abstract, "reached", "without the connect filter and private network an abstract socket is reached, so the check can fail");
-    assert.notEqual(loosened.listen, "EPERM", "without the filter the bind is no longer denied by it, so the check can fail");
+    assert.equal(loosened.listen, "listening", "without the filter a bind succeeds, so the bind check can fail");
     restoreUnit();
 
     withoutProbe();
