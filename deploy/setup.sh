@@ -209,54 +209,7 @@ HEAD_SHA="$(owner_git rev-parse HEAD)" || die "$HERE is not a git checkout"
 # The other accounts cannot enter a home folder, and git stats where it starts.
 cd /
 
-# Everything an earlier run or another hand could have left for the status reader
-# is judged here, before anything is installed or changed, and a run that finds
-# something it did not make stops and names it. Nothing is moved or deleted: what
-# is not this script's is the owner's to look at.
-status_preflight() {
-  local entry path
-  if id tuber-status >/dev/null 2>&1; then
-    # An account of that name that was not made here could have another home, which
-    # sshd would read keys from, a usable password, or other groups.
-    [ "$(getent passwd tuber-status | cut -d: -f6,7)" = "$STATUS_HOME:/bin/sh" ] || die "an account named tuber-status exists with another home or shell; remove or fix it"
-    [ "$(passwd -S tuber-status | cut -d' ' -f2)" = L ] || die "the account tuber-status has a usable password; lock it"
-  fi
-  # Folders root writes into: real folders that only root can change, as setup makes them.
-  for path in "$STATUS_HOME" "$STATUS_HOME/.ssh"; do
-    [ -e "$path" ] || [ -L "$path" ] || continue
-    [ -d "$path" ] && [ ! -L "$path" ] && [ "$(stat -c '%u:%a' -- "$path")" = 0:755 ] ||
-      die "$path is not a folder that only root can change; remove it"
-  done
-  if [ -d "$STATUS_HOME" ]; then
-    for entry in "$STATUS_HOME"/.[!.]* "$STATUS_HOME"/..?* "$STATUS_HOME"/*; do
-      [ -e "$entry" ] || [ -L "$entry" ] || continue
-      case "$entry" in "$STATUS_HOME/.ssh" | "$STATUS_HOME/updater-failed.json") ;; *) die "$entry is in the status home and is not this script's; remove it" ;; esac
-    done
-    path="$STATUS_HOME/updater-failed.json"
-    if [ -e "$path" ] || [ -L "$path" ]; then
-      [ -f "$path" ] && [ ! -L "$path" ] && [ "$(stat -c %u -- "$path")" = 0 ] || die "$path is not a plain file of root's; remove it"
-    fi
-  fi
-  if [ -d "$STATUS_HOME/.ssh" ]; then
-    for entry in "$STATUS_HOME/.ssh"/.[!.]* "$STATUS_HOME/.ssh"/..?* "$STATUS_HOME/.ssh"/*; do
-      [ -e "$entry" ] || [ -L "$entry" ] || continue
-      [ "$entry" = "$STATUS_HOME/.ssh/authorized_keys" ] || die "$entry is in the status home and is not this script's; remove it"
-    done
-  fi
-  # The key file, whether a new key will replace it or not: absent, or exactly the
-  # one line this script writes for one key, in a plain file of root's.
-  path="$STATUS_HOME/.ssh/authorized_keys"
-  if [ -e "$path" ] || [ -L "$path" ]; then
-    local line
-    [ -f "$path" ] && [ ! -L "$path" ] && [ "$(stat -c %u -- "$path")" = 0 ] && [ "$(wc -l <"$path")" = 1 ] && [ "$(wc -c <"$path")" -le 1000 ] ||
-      die "$path is not a key file this script wrote; remove it"
-    line="$(cat -- "$path")"
-    [[ $line =~ \ (ssh-ed25519\ AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})\ tuber-sweeps$ ]] &&
-      [ "$("$HERE/deploy/status-line.sh" "${BASH_REMATCH[1]}" 2>/dev/null || true)" = "$line" ] ||
-      die "$path is not the key line this script writes; remove it"
-  fi
-}
-
+. "$HERE/deploy/status-preflight.sh"
 status_preflight
 
 say "Packages"
