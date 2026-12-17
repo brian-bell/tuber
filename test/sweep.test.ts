@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { editSenders } from "../src/newsletters.js";
 import { ReadingLiteError } from "../src/readinglite.js";
 import { INBOX_BUDGET, TRUNCATION_NOTE } from "../src/stage.js";
 import { listSweep, sweep, type SweepDeps } from "../src/sweep.js";
@@ -45,6 +46,17 @@ test("skipped senders and ordinary mail stay in the inbox, unread and unmentione
   assert.deepEqual(gmail.archived, []);
   // Their text is never downloaded.
   assert.deepEqual(gmail.fetched, []);
+});
+
+test("a kept sender's mail is imported even when the rules would leave it", async () => {
+  const { deps, library, gmail, store } = setup();
+  editSenders(store, "keep", "add", "Garden Notes");
+  // Neither List-Unsubscribe nor List-Id: the rules take this for mail to the owner.
+  gmail.deliver(mail({ from: "Garden Notes <post@garden.example>", subject: "Pruning in winter", html: `<p>${PARAGRAPH}</p>` }));
+
+  assert.equal((await sweep(deps)).length, 1);
+  assert.deepEqual(library.inbox.map((item) => item.title), ["Pruning in winter"]);
+  assert.deepEqual(gmail.archived, ["msg1"]);
 });
 
 test("an email that stops at a paywall stays, and is mentioned once", async () => {
