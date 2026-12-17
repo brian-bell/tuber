@@ -321,7 +321,8 @@ elif [ -e "$keys_file" ] || [ -L "$keys_file" ]; then
   if [ -f "$keys_file" ] && [ ! -L "$keys_file" ] && [ "$(wc -l <"$keys_file")" = 1 ] && [ "$(wc -c <"$keys_file")" -le 1000 ]; then
     line="$(cat -- "$keys_file")"
     if [[ $line =~ \ (ssh-ed25519\ AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})\ tuber-sweeps$ ]]; then
-      [ "$("$(dirname "${BASH_SOURCE[0]}")/status-line.sh" "${BASH_REMATCH[1]}" 2>/dev/null || true)" = "$line" ] && kept=yes
+      # By HERE: this script has changed folder, and its own path may be relative.
+      [ "$("$HERE/deploy/status-line.sh" "${BASH_REMATCH[1]}" 2>/dev/null || true)" = "$line" ] && kept=yes
     fi
   fi
   if [ -n "$kept" ]; then
