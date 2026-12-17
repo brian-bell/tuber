@@ -30,5 +30,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Generated code runs under the skill unit's directives through a per-user systemd, and hosted CI fails
+      # rather than run it as a plain child, so the runner needs one that can make a mount namespace.
+      - name: Start a user systemd manager
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$(id -u).service"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" \
+            systemd-run --user --pipe --wait --quiet -p TemporaryFileSystem=/:ro -p "BindReadOnlyPaths=/usr -/lib -/lib64 -/bin" -p PrivateTmp=no /usr/bin/true
+
       - name: Build and run tests
         run: npm test
