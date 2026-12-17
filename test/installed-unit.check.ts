@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,25 +13,35 @@ import { fileURLToPath } from "node:url";
 // socket-activated service with fixture files and sockets, runs real transforms,
 // and then shows that taking a restriction out of the unit changes the answer.
 //
+// The container is privileged with a writable cgroup mount, so it must never run on a
+// daemon that holds anything else. The check refuses to start unless
+// TUBER_UNIT_CHECK_DOCKER_HOST names a remote daemon (ssh:// or tcp://) on a
+// credential-free disposable Linux VM, and TUBER_UNIT_CHECK_DISPOSABLE=yes says it
+// is one. The ambient Docker context and DOCKER_HOST are never used.
+//
 // Intent: the TUBE-40 plan's "no network, no host mounts, no Tuber sockets" for an
 // installed transform, at the boundary that enforces it; the captain's choice to keep
 // this as a repeatable check for runner changes.
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const IMAGE = "tuber-skill-unit-check:1";
-const NAME = `tuber-skill-unit-check-${process.pid}`;
+const RUN = randomUUID();
+const NAME = `tuber-skill-unit-check-${RUN}`;
+const LABEL = `tuber-skill-unit-check=${RUN}`;
+const TARGET = process.env.TUBER_UNIT_CHECK_DOCKER_HOST ?? "";
+const DOCKER_ENV: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_HOST: TARGET, DOCKER_CONTEXT: "", DOCKER_CONFIG: process.env.TUBER_UNIT_CHECK_DOCKER_CONFIG ?? "" };
 const UNIT = "/etc/systemd/system/tuber-skill@.service";
 
-const docker = (...args: string[]): string => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const docker = (...args: string[]): string => execFileSync("docker", args, { encoding: "utf8", env: DOCKER_ENV, stdio: ["ignore", "pipe", "pipe"] });
 const inBox = (...args: string[]): string => docker("exec", NAME, ...args);
 const asUser = (user: string, ...args: string[]): string => docker("exec", "-u", user, NAME, ...args);
 function put(path: string, text: string): void {
-  execFileSync("docker", ["exec", "-i", NAME, "sh", "-c", `cat > ${path}`], { input: text });
+  execFileSync("docker", ["exec", "-i", NAME, "sh", "-c", `cat > ${path}`], { input: text, env: DOCKER_ENV });
 }
 
 const PROBE = `
 const net = require("node:net"), fs = require("node:fs");
-const out = { root: [] };
+const out = { root: [], uid: process.getuid() };
 const read = (p) => { try { return fs.readFileSync(p, "utf8").trim(); } catch (e) { return e.code; } };
 try { out.root = fs.readdirSync("/").sort(); } catch (e) { out.root = e.code; }
 out.env = read("/etc/tuber/tuber.env"); out.state = read("/var/lib/tuber/state");
@@ -73,6 +83,7 @@ console.log(await show("export function transform(h) { throw null; }", []));
 `;
 
 interface Seen {
+  uid: number;
   root: string[] | string;
   env: string;
   state: string;
@@ -87,21 +98,17 @@ function probeUnit(): Seen {
 }
 
 function start(): void {
-  const have = spawnSync("docker", ["image", "inspect", IMAGE], { stdio: "ignore" }).status === 0;
+  const have = spawnSync("docker", ["image", "inspect", IMAGE], { stdio: "ignore", env: DOCKER_ENV }).status === 0;
   if (!have) {
-    const folder = mkdtempSync(join(tmpdir(), "tuber-unit-image-"));
-    try {
-      execFileSync("docker", ["build", "-t", IMAGE, "-"], {
-        input: "FROM ubuntu:24.04\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd >/dev/null\nCMD [\"/lib/systemd/systemd\"]\n",
-        stdio: ["pipe", "inherit", "inherit"],
-      });
-    } finally {
-      rmSync(folder, { recursive: true, force: true });
-    }
+    execFileSync("docker", ["build", "-t", IMAGE, "-"], {
+      input: "FROM ubuntu:24.04\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd libstdc++6 >/dev/null\nCMD [\"/lib/systemd/systemd\"]\n",
+      stdio: ["pipe", "inherit", "inherit"],
+      env: DOCKER_ENV,
+    });
   }
-  docker("run", "-d", "--name", NAME, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/run/lock", IMAGE);
+  docker("run", "-d", "--name", NAME, "--label", LABEL, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/run/lock", IMAGE);
   for (let i = 0; i < 60; i++) {
-    const state = spawnSync("docker", ["exec", NAME, "systemctl", "is-system-running"], { encoding: "utf8" }).stdout.trim();
+    const state = spawnSync("docker", ["exec", NAME, "systemctl", "is-system-running"], { encoding: "utf8", env: DOCKER_ENV }).stdout.trim();
     if (state === "running" || state === "degraded") return;
     execFileSync("sleep", ["1"]);
   }
@@ -109,9 +116,9 @@ function start(): void {
 }
 
 function install(): void {
-  const node = dirname(dirname(process.execPath));
-  inBox("mkdir", "-p", "/opt/tuber/releases/check", "/opt/tuber/live", "/etc/tuber", "/var/lib/tuber");
-  docker("cp", node, `${NAME}:/opt/tuber/node`);
+  // Only the running executable goes in, never the directory it was found in.
+  inBox("mkdir", "-p", "/opt/tuber/releases/check", "/opt/tuber/live", "/opt/tuber/node/bin", "/etc/tuber", "/var/lib/tuber");
+  docker("cp", process.execPath, `${NAME}:/opt/tuber/node/bin/node`);
   for (const entry of ["dist", "node_modules", "package.json"]) docker("cp", join(ROOT, entry), `${NAME}:/opt/tuber/releases/check/${entry}`);
   inBox("ln", "-sfn", "/opt/tuber/releases/check", "/opt/tuber/live/current");
   docker("cp", join(ROOT, "deploy", "systemd", "tuber-skill.socket"), `${NAME}:/etc/systemd/system/tuber-skill.socket`);
@@ -155,33 +162,65 @@ function restoreUnit(): void {
   inBox("systemctl", "daemon-reload");
 }
 
-function main(): void {
-  if (spawnSync("docker", ["version"], { stdio: "ignore" }).status !== 0) {
-    console.error("This check needs Docker and permission to run a privileged container.");
-    process.exit(2);
+let created = false;
+
+function cleanup(): void {
+  if (!created) return;
+  created = false;
+  const id = spawnSync("docker", ["ps", "-aq", "--filter", `label=${LABEL}`, "--filter", `name=^${NAME}$`], { encoding: "utf8", env: DOCKER_ENV }).stdout.trim();
+  if (!id) return;
+  const removed = spawnSync("docker", ["rm", "-f", id], { encoding: "utf8", env: DOCKER_ENV });
+  if (removed.status !== 0) {
+    console.error(`could not remove container ${NAME}: ${removed.stderr}`);
+    process.exitCode = 1;
   }
+}
+
+function refuseUnlessDisposable(): void {
+  const refuse = (why: string): never => {
+    console.error(`${why}\nThis check starts a privileged container with a writable cgroup mount, so it runs only on a disposable Linux VM that holds no credentials. Set TUBER_UNIT_CHECK_DOCKER_HOST (ssh:// or tcp://) to that VM's Docker and TUBER_UNIT_CHECK_DISPOSABLE=yes.`);
+    process.exit(2);
+  };
+  if (process.env.TUBER_UNIT_CHECK_DISPOSABLE !== "yes") refuse("TUBER_UNIT_CHECK_DISPOSABLE=yes is not set.");
+  if (!/^(ssh|tcp):\/\/\S+$/.test(TARGET)) refuse("TUBER_UNIT_CHECK_DOCKER_HOST must be an ssh:// or tcp:// address; the local Docker socket and contexts are not accepted.");
+  if (/^(tcp:\/\/)?(localhost|127\.|\[?::1)/.test(TARGET.replace(/^ssh:\/\/[^@]*@/, ""))) refuse("TUBER_UNIT_CHECK_DOCKER_HOST points back at this machine.");
+  if (!/^v22\./.test(process.version)) refuse(`Node 22 is required to stage the runtime; this is ${process.version}.`);
+  const os = spawnSync("docker", ["info", "--format", "{{.OSType}}"], { encoding: "utf8", env: DOCKER_ENV });
+  if (os.status !== 0 || os.stdout.trim() !== "linux") refuse("The selected Docker daemon did not answer as a Linux daemon.");
+}
+
+function main(): void {
+  refuseUnlessDisposable();
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => { cleanup(); process.exit(130); });
   try {
+    created = true;
     start();
     install();
 
     const control = JSON.parse(asUser("nobody", "/opt/tuber/node/bin/node", "/opt/tuber/probe.cjs")) as Seen;
-    assert.deepEqual([control.unix, control.abstract, control.tcp, control.env, control.state], ["reached", "reached", "reached", "token=secret", "state"], "the probe reaches the fixtures when nothing restricts it");
+    assert.deepEqual([control.unix, control.abstract, control.tcp, control.listen, control.env, control.state], ["reached", "reached", "reached", "listening", "token=secret", "state"], "the probe reaches the fixtures and can listen when nothing restricts it");
 
     withProbe();
     const seen = probeUnit();
+    const account = Number(inBox("id", "-u", "tuber-skill").trim());
+    assert.ok(account > 0, "the runner account is not root");
+    assert.equal(seen.uid, account, "the probe ran as the dedicated runner account");
     assert.equal(seen.env, "ENOENT", "the agent's secrets file is hidden");
     assert.equal(seen.state, "ENOENT", "the agent's state is hidden");
     assert.equal(seen.unix, "EPERM", "a pathname socket cannot be connected");
     assert.equal(seen.abstract, "EPERM", "an abstract socket cannot be connected");
     assert.notEqual(seen.tcp, "reached", "loopback cannot be reached");
-    assert.notEqual(seen.listen, "listening", "no new socket can be bound");
-    for (const hidden of ["home", "root", "boot", "srv", "mnt", "media"]) assert.ok(!(seen.root as string[]).includes(hidden), `${hidden} is not in the unit's root`);
+    assert.equal(seen.listen, "EPERM", "binding a new socket is denied by the filter");
+    assert.ok(Array.isArray(seen.root), `the root listing failed: ${String(seen.root)}`);
+    for (const hidden of ["home", "root", "boot", "srv", "mnt", "media", "var"]) assert.ok(!seen.root.includes(hidden), `${hidden} is not in the unit's root`);
 
     editUnit(["TemporaryFileSystem=", "BindReadOnlyPaths="]);
     assert.equal(probeUnit().env, "token=secret", "without the empty root the secrets file is readable, so the check can fail");
     restoreUnit();
     editUnit(["SystemCallFilter=~", "PrivateNetwork=", "SystemCallErrorNumber="]);
-    assert.equal(probeUnit().abstract, "reached", "without the connect filter and private network an abstract socket is reached, so the check can fail");
+    const loosened = probeUnit();
+    assert.equal(loosened.abstract, "reached", "without the connect filter and private network an abstract socket is reached, so the check can fail");
+    assert.notEqual(loosened.listen, "EPERM", "without the filter the bind is no longer denied by it, so the check can fail");
     restoreUnit();
 
     withoutProbe();
@@ -191,7 +230,7 @@ function main(): void {
     assert.equal(thrown, "failed: the transform threw");
     console.log("installed skill runner: the real unit holds, and its checks can fail");
   } finally {
-    spawnSync("docker", ["rm", "-f", NAME], { stdio: "ignore" });
+    cleanup();
   }
 }
 
