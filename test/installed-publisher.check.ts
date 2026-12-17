@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 // of the tests, loaded into the publisher's process, signing nothing real) and the
 // guest below the checker (a stand-in for qemu, which a container without KVM cannot
 // run; it reports the digest of the files it was given). The checker unit has only its
-// KVM device and group lines changed, in a drop-in.
+// KVM device lines changed and its qemu named, in a copy of the file rather than a drop-in: a drop-in that resets BindPaths= made systemd 255 in a container fail the exec.
 //
 // The running container has no network at all (an image pull or build is separate), so a missing fake cannot reach GitHub.
 //
@@ -104,12 +104,25 @@ function start(): void {
     });
   }
   docker("run", "-d", "--network", "none", "--name", NAME, "--label", LABEL, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/run/lock", IMAGE);
+  // Docker leaves the container's mounts private, so systemd's per-unit credential directory, which it builds in a child namespace and moves into place, never reaches the unit.
+  docker("exec", NAME, "mount", "--make-rshared", "/");
   for (let i = 0; i < 60; i++) {
     const state = spawnSync("docker", ["exec", NAME, "systemctl", "is-system-running"], { encoding: "utf8", env: DOCKER_ENV, timeout: CALL_MS }).stdout.trim();
     if (state === "running" || state === "degraded") return;
     execFileSync("sleep", ["1"]);
   }
   throw new Error("systemd did not come up in the container");
+}
+
+// The shipped checker unit with its /dev/kvm bind and allowance taken out (a container has no KVM guarantee) and the stand-in qemu named.
+function putChecker(qemu: string): void {
+  const shipped = readFileSync(join(ROOT, "deploy", "systemd", "tuber-build-check@.service"), "utf8");
+  const text = shipped
+    .replace(/^BindPaths=.*$/m, "BindPaths=/dev/null /dev/urandom")
+    .replace(/^DeviceAllow=\/dev\/kvm rw\n/m, "")
+    .replace(/^\[Service\]$/m, `[Service]\nEnvironment=TUBER_BUILD_QEMU=${qemu}`);
+  assert.notEqual(text, shipped, "the checker unit was edited");
+  put(CHECK_UNIT, text);
 }
 
 function install(): void {
@@ -131,9 +144,7 @@ function install(): void {
   put("/opt/tuber/client.mjs", CLIENT);
   // The real units and sockets. The checker's unit differs only where it names a KVM device and group's use, and its qemu.
   docker("cp", join(ROOT, "deploy", "systemd", "tuber-build-check.socket"), `${NAME}:/etc/systemd/system/tuber-build-check.socket`);
-  docker("cp", join(ROOT, "deploy", "systemd", "tuber-build-check@.service"), `${NAME}:${CHECK_UNIT}`);
-  inBox("mkdir", "-p", `${CHECK_UNIT}.d`);
-  put(`${CHECK_UNIT}.d/box.conf`, `[Service]\nBindPaths=\nBindPaths=/dev/null /dev/urandom\nDeviceAllow=\nDeviceAllow=/dev/null rw\nDeviceAllow=/dev/urandom r\nEnvironment=TUBER_BUILD_QEMU=/opt/tuber/fake-qemu.mjs\n`);
+  putChecker("/opt/tuber/fake-qemu.mjs");
   docker("cp", join(ROOT, "deploy", "systemd", "tuber-publish.socket"), `${NAME}:/etc/systemd/system/tuber-publish.socket`);
   docker("cp", join(ROOT, "deploy", "systemd", "tuber-publish@.service"), `${NAME}:${UNIT}`);
   inBox("mkdir", "-p", `${UNIT}.d`);
@@ -215,13 +226,18 @@ function main(): void {
     editUnit(["BindPaths="]);
     refused("without the bind of the check's socket, the unit cannot see it");
     restoreUnit();
-    put(`${CHECK_UNIT}.d/box.conf`, "[Service]\nBindPaths=\nBindPaths=/dev/null /dev/urandom\nDeviceAllow=\nDeviceAllow=/dev/null rw\nDeviceAllow=/dev/urandom r\nEnvironment=TUBER_BUILD_QEMU=/opt/tuber/absent\n");
+    putChecker("/opt/tuber/absent");
     inBox("systemctl", "daemon-reload");
     refused("with no guest to run, the checker cannot pass");
-    put(`${CHECK_UNIT}.d/box.conf`, `[Service]\nBindPaths=\nBindPaths=/dev/null /dev/urandom\nDeviceAllow=\nDeviceAllow=/dev/null rw\nDeviceAllow=/dev/urandom r\nEnvironment=TUBER_BUILD_QEMU=/opt/tuber/fake-qemu.mjs\n`);
+    putChecker("/opt/tuber/fake-qemu.mjs");
     inBox("systemctl", "daemon-reload");
     assert.equal(publish().ok, true, "the units as shipped publish again");
     console.log("installed publisher: the real unit reaches the check's socket, and its checks can fail");
+  } catch (err) {
+    // The container is removed next, so what its units logged is printed first.
+    const log = spawnSync("docker", ["exec", NAME, "journalctl", "--no-pager", "-n", "120", "-u", "tuber-publish@*", "-u", "tuber-build-check@*", "-u", "tuber-publish.socket", "-u", "tuber-build-check.socket"], { encoding: "utf8", env: DOCKER_ENV, timeout: CALL_MS });
+    console.error(`unit log:\n${log.stdout}${log.stderr}`);
+    throw err;
   } finally {
     cleanup();
   }
