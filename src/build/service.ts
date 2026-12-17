@@ -48,6 +48,8 @@ export class BuildService {
     const queued = this.deps.queue.enqueue(input, this.now);
     if (queued.kind === "full") return `${BUILD_LIMITS.waiting} builds are already waiting. Cancel one with /build cancel <id>, or wait for one to finish.`;
     const { job } = queued;
+    // A redelivered message whose job has ended is answered with how it ended.
+    if (queued.kind === "existing" && job.state !== "queued" && job.state !== "running") return `That message was already handled. ${this.describe(job)}`;
     const same = queued.kind === "existing" ? "That request is already queued as " : "Queued as ";
     return `${same}${job.id}. Claude Code will write a skill and it will be checked offline; nothing is published. /build status ${job.id} shows how it is going, /build cancel ${job.id} stops it.`;
   }

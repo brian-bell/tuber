@@ -180,6 +180,11 @@ test("the same update, or the same request while its job is live, is one job, an
   await second.bot.handle(update);
 
   assert.equal(jobs(reopened), 1);
+  // A redelivery after the job has ended is still that update, not a new ask.
+  assert.equal(second.queue.cancel(/bj_[0-9a-f]{12}/.exec(first.chat.texts[0]!)![0], OWNER, Date.now()).kind, "cancelled");
+  await second.bot.handle(update);
+  assert.equal(jobs(reopened), 1);
+  assert.match(second.chat.texts[1]!, /already handled\. bj_[0-9a-f]{12} was cancelled/);
   const id = /bj_[0-9a-f]{12}/.exec(first.chat.texts[0]!)![0];
   assert.match(first.chat.texts[1]!, new RegExp(`already queued as ${id}`));
   assert.match(first.chat.texts[2]!, new RegExp(`already queued as ${id}`));
@@ -279,6 +284,8 @@ test("two starts a rolling day, one job at a time, and a start counts even when 
   assert.equal(queue.claim(now).kind, "busy");
   await build.run(first);
   await build.run(take(queue, now));
+  // A call that gave no usable answer is a failed job, not one stopped by a limit.
+  assert.equal(queue.get(first.id, OWNER)!.state, "failed");
 
   const third = queue.claim(now + 3_600_000);
   assert.equal(third.kind, "limit");
@@ -346,7 +353,7 @@ test("edits are refused unless they are the files of one new skill", () => {
     ["a path outside the skill's folder", { slug: "first-links", files: [...GOOD.files, { path: "../../../../deploy/setup.sh", content: "x" }] }],
     ["a core file named as a skill file", { slug: "first-links", files: [...GOOD.files, { path: "src/bot.ts", content: "x" }] }],
     ["a slug that is a path", { slug: "../bot", files: GOOD.files }],
-    ["a slug already installed", { ...GOOD, slug: "numbered-links" }],
+    ["a slug already installed", { ...GOOD, slug: "numbered-links", files: GOOD.files.map((f) => (f.path === "manifest.json" ? { path: f.path, content: f.content.replace("first-links", "numbered-links") } : f)) }],
     ["a manifest for another slug", withFile("manifest.json", JSON.stringify({ ...manifest, slug: "other-one" }))],
     ["a manifest effect other than a preview", withFile("manifest.json", JSON.stringify({ ...manifest, effect: "write" }))],
     ["a transform with no transform step", { slug: "first-links", files: [...GOOD.files, { path: "transform.ts", content: "export function transform() { return []; }" }] }],
