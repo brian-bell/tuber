@@ -2,7 +2,6 @@
 // service is listening: asks it for one page the way repair does, so a browser
 // that cannot start under the service's limits shows as setup ends, not at the
 // first repair.
-//   browser-check.js <socket> <address>
 import { errorText } from "../log.js";
 import { browserFetch } from "./browser.js";
 
