@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { registerSecret } from "../src/log.js";
 import { diagnostic, outcomeOf, readJob, recordRun, type SweepResult } from "../src/record.js";
 
@@ -122,18 +124,29 @@ test("the last 10 outcomes are kept, newest first, beside the last run whole", a
   assert.equal(run.started, "2026-12-12T01:00:00.000Z");
 });
 
-test("runs that overlap lose no outcome, and a lock left by a dead writer does not stop the next", async (t) => {
+test("a writer waits while another holds the job's lock, then writes; a lock left by a dead writer is cleared", async (t) => {
   const dir = folder(t);
-  const runs = Array.from({ length: 6 }, (_, i) => recordRun(dir, "videos", async () => result([]), clock(`2026-12-0${i + 1}T01:00:00.000Z`, `2026-12-0${i + 1}T01:01:00.000Z`)));
-  await Promise.all(runs);
-  assert.equal(last(dir, "videos").outcomes.length, 6);
+  const record = pathToFileURL(fileURLToPath(new URL("../src/record.js", import.meta.url))).href;
+  const writer = (job: string) =>
+    spawn(process.execPath, ["--input-type=module", "-e", `const { recordRun } = await import(${JSON.stringify(record)}); await recordRun(${JSON.stringify(dir)}, ${JSON.stringify(job)}, async () => ({ lines: [], counts: {}, status: [] }));`], { stdio: "ignore" });
+  const finished = (child: ReturnType<typeof writer>) => new Promise<number | null>((resolve) => child.on("exit", resolve));
 
-  const lock = join(dir, "newsletters.json.lock");
+  const lock = join(dir, "videos.json.lock");
   writeFileSync(lock, "");
+  const child = writer("videos");
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(existsSync(join(dir, "videos.json")), false, "the writer went ahead through a held lock");
+  rmSync(lock);
+  assert.equal(await finished(child), 0);
+  assert.equal(last(dir, "videos").outcomes.length, 1);
+
+  const stale = join(dir, "newsletters.json.lock");
+  writeFileSync(stale, "");
   const old = new Date(Date.now() - 60_000);
-  (await import("node:fs")).utimesSync(lock, old, old);
-  await recordRun(dir, "newsletters", async () => result([]));
+  utimesSync(stale, old, old);
+  assert.equal(await finished(writer("newsletters")), 0);
   assert.equal(last(dir, "newsletters").outcomes.length, 1);
+  assert.equal(existsSync(stale), false);
 });
 
 test("a file in the folder is closed to others, open to the group, and no temporary or lock file is left", async (t) => {
