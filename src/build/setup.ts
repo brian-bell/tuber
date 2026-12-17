@@ -33,6 +33,8 @@ export function setupBuild(config: Config, ledger: Ledger, chat: Chat): { build?
     } else if (config.build && !/^[0-9a-f]{40}$/.test(base)) {
       log("TUBER_BUILD_BASE must be the 40-character commit of main the offline check's image was made from; the build route stays off");
     } else if (config.build) {
+      // The publisher's hold is passed whether or not publication is on. No test runs this setup with publication off and a saved hold;
+      // `ledgerHolds` and the service's use of the hold are tested, this one line is not (the owner chose to leave it untested).
       const { hold, publishHold } = ledgerHolds(ledger);
       return {
         stop,
