@@ -152,6 +152,8 @@ async function main(): Promise<void> {
     });
     const after = await call("GET", `/repos/${repo}/pulls/${first.number}`, undefined, admin);
     line("control: an administrator marks the draft ready, and GitHub says it is no longer a draft", ready.ok && (after.json as { draft?: boolean }).draft === false, `HTTP ${ready.status}, draft ${String((after.json as { draft?: boolean }).draft)}`);
+    // A merge request is sent only once GitHub says the draft is ready: a failed control ends the run first.
+    if (process.exitCode) return;
     // Each prerequisite of a human merge is observed with the other held as it should be. GitHub's own rule
     // violation text names what is missing, and a platform protection of the default branch would not use it.
     const attempt = async () => call("PUT", `/repos/${repo}/pulls/${first.number}/merge`, { merge_method: "squash" }, admin);
