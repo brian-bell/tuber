@@ -42,6 +42,12 @@ reading-lite, Telegram and Gmail; keep its behaviour matching theirs.
 A change to the check cases, the instructions or a tool definition changes the
 check set's version, so every model must pass it again.
 
+Change the skill runner (`src/skills/host.ts`, `src/skills/sandbox.ts`) or
+`deploy/systemd/tuber-skill*` and also run `npm run check:skill-unit`. It is not
+part of `npm test`: it needs Docker and a privileged container, and installs the
+real unit into a disposable one with systemd to show that the runner reaches no
+file, socket or network and that taking a restriction out changes the answer.
+
 ## On the installed machine
 
 Without a password you can run only `sudo -u tuber tuber-run` with `import`,
