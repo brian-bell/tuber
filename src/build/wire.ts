@@ -12,15 +12,27 @@ export type Wire =
   | { kind: "timeout" }
   | { kind: "failed"; reason: "missing" | "too-large" | "unterminated" | "error" };
 
-// Set when a service may still be running although its caller has lost it: the
-// next job is held back until the service's own time limit has passed.
+// Whether a launcher or an offline check may still be running. It is armed,
+// and saved, before a request is sent, and cleared only once the service is seen
+// to have closed, so a crash, a lost connection or a cancelled job whose row is
+// already written all leave it armed until the service's own time limit passes.
 export class TeardownHold {
   private until = 0;
   // Where the end of the hold is kept past a restart, when it is.
   constructor(private readonly store?: { read(): number; write(until: number): void }) {}
-  hold(ms: number, now = Date.now()): void {
+  // Throws when the hold cannot be saved: nothing is then sent.
+  arm(ms: number, now = Date.now()): void {
     this.until = Math.max(this.until, this.store?.read() ?? 0, now + ms);
     this.store?.write(this.until);
+  }
+  // A failed release leaves the hold armed, which is the safe side.
+  release(): void {
+    this.until = 0;
+    try {
+      this.store?.write(0);
+    } catch {
+      /* stays armed until its time passes */
+    }
   }
   active(now = Date.now()): boolean {
     return now < Math.max(this.until, this.store?.read() ?? 0);
@@ -28,8 +40,8 @@ export class TeardownHold {
 }
 
 export interface WireOptions {
-  // Told when the service was left but its end was never seen, and for how long
-  // it may still run.
+  // Armed before the request is sent, for as long as the service may run, and
+  // released once the service is seen to close.
   hold?: { on: TeardownHold; ms: number };
   // The most bytes of answer that are read.
   limit: number;
@@ -43,6 +55,11 @@ export interface WireOptions {
 export function exchange(socketPath: string, request: string, options: WireOptions): Promise<Wire> {
   return new Promise<Wire>((resolve) => {
     if (options.signal.aborted) return resolve({ kind: "cancelled" });
+    try {
+      options.hold?.on.arm(options.hold.ms);
+    } catch {
+      return resolve({ kind: "failed", reason: "error" });
+    }
     const chunks: Buffer[] = [];
     let size = 0;
     let outcome: Wire | undefined;
@@ -55,7 +72,8 @@ export function exchange(socketPath: string, request: string, options: WireOptio
     // Whether the service was seen to close: only then is its guest or process known to be gone.
     let closed = false;
     const settle = () => {
-      if (!closed && connected) options.hold?.on.hold(options.hold.ms);
+      // Nothing was sent unless the connection was made; otherwise the service is gone only once seen to close.
+      if (closed || !connected) options.hold?.on.release();
       clearTimeout(timer);
       clearTimeout(teardown);
       options.signal.removeEventListener("abort", abort);

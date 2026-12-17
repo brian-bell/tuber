@@ -690,7 +690,7 @@ test("nothing starts while a lost service may still be running", async () => {
   const hold = new TeardownHold();
   const { queue, build, chat, bot } = setup({ hold });
   await bot.handle(chat.says("/build list the first links"));
-  hold.hold(60_000);
+  hold.arm(60_000);
   const stop = new AbortController();
   const done = build.drain(stop.signal);
   await new Promise((resolve) => setTimeout(resolve, 300));
@@ -740,48 +740,59 @@ test("a failure writing the saved cursor leaves the live offset where it was, an
   assert.match(chat.texts.join("\n"), /already queued as bj_/, "the owner is told, on the second read");
 });
 
-test("a service possibly still running when the bot restarted holds every new job, across reopened ledgers", async () => {
+test("a hold saved before a restart keeps the reopened service from starting a waiting job", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
   const first = setup({ ledger: Ledger.open(dir) });
   await first.bot.handle(first.chat.says("/build list the first links"));
-  take(first.queue);
+  const running = take(first.queue);
   await first.bot.handle(first.chat.says("/build list other links"));
+  const kept = (store: Ledger) => ({ read: () => Number(store.setting("build_hold_until") ?? 0), write: (until: number) => store.setSetting("build_hold_until", String(until)) });
+  new TeardownHold(kept(first.store)).arm(60_000);
   first.store.close();
 
   const reopened = Ledger.open(dir);
-  const kept = { read: () => Number(reopened.setting("build_hold_until") ?? 0), write: (until: number) => reopened.setSetting("build_hold_until", String(until)) };
-  const second = setup({ ledger: reopened, hold: new TeardownHold(kept) });
+  const second = setup({ ledger: reopened, hold: new TeardownHold(kept(reopened)) });
   const stop = new AbortController();
   const draining = second.build.drain(stop.signal);
   await new Promise((resolve) => setTimeout(resolve, 300));
   stop.abort();
   await draining;
 
-  assert.equal(new TeardownHold(kept).active(), true, "the hold was saved");
+  assert.equal(second.queue.get(running.id, OWNER)!.state, "stopped", "the cut-off job is recovered");
   assert.equal(second.queue.claim(Date.now()).kind, "job", "the waiting job was not started by the restarted loop");
   assert.deepEqual(second.launched, []);
 });
 
-test("a job's end that cannot be written at first is written when the ledger recovers, with no second call and no new job started meanwhile", async () => {
+test("a job's end that cannot be written at first is written when the ledger recovers; the call is not made again and the waiting job is not started meanwhile", async () => {
   let calls = 0;
   const { bot, chat, queue, build } = setup({ retryMs: 20, launcher: async (request, signal) => (calls++, answers(GOOD).launcher(request, signal)) });
   await bot.handle(chat.says("/build list the first links"));
   const id = /bj_[0-9a-f]{12}/.exec(chat.texts[0]!)![0];
+  await bot.handle(chat.says("/build list other links"));
+  const second = /bj_[0-9a-f]{12}/.exec(chat.texts[1]!)![0];
   const real = queue.finish.bind(queue);
   let failures = 0;
+  const waiting: string[] = [];
   queue.finish = (...args) => {
-    if (failures++ < 3) throw new Error("database is locked");
+    if (args[0] === id && failures++ < 3) {
+      waiting.push(queue.get(second, OWNER)!.state);
+      throw new Error("database is locked");
+    }
     return real(...args);
   };
+  const stop = new AbortController();
+  const draining = build.drain(stop.signal);
+  const until = Date.now() + 8_000;
+  while (queue.get(second, OWNER)!.state !== "checked" && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+  stop.abort();
+  await draining;
 
-  await build.run(take(queue));
-
-  assert.equal(failures, 4);
-  assert.equal(calls, 1);
+  assert.deepEqual(waiting, ["queued", "queued", "queued"], "the waiting job was not started while the first end was unwritten");
   assert.equal(queue.get(id, OWNER)!.state, "checked");
+  assert.equal(calls, 2, "one call for each job");
 });
 
-test("a wrong or missing build setting leaves chat running and the build route off; a right one turns it on", () => {
+test("a wrong or missing build setting loads, sets up without throwing and leaves the build route off; a right one turns it on", () => {
   const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
   const store = Ledger.open(dir);
   const goodBase = "0123456789abcdef0123456789abcdef01234567";

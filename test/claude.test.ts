@@ -508,3 +508,39 @@ test("a service lost without being seen to close holds the next job; one seen to
     closing.server.close();
   }
 });
+
+test("the hold is saved before a request is sent, released only when the service is seen to close, and a hold that cannot be saved sends nothing", async () => {
+  let saved = 0;
+  const store = { read: () => saved, write: (until: number) => void (saved = until) };
+  let seen: number | undefined;
+  const closing = await wireServer((socket) => {
+    seen = saved;
+    socket.end('{"ok":true}\n');
+  });
+  const silent = await wireServer((socket) => socket.on("end", () => {}));
+  try {
+    await exchange(closing.path, "{}", { limit: 1_000, timeoutMs: 5_000, signal: new AbortController().signal, hold: { on: new TeardownHold(store), ms: 60_000 } });
+    assert.ok(seen! > Date.now(), "armed and saved before the service had the request");
+    assert.equal(saved, 0, "released once it was seen to close");
+
+    const abort = new AbortController();
+    const lost = exchange(silent.path, "{}", { limit: 1_000, timeoutMs: 5_000, signal: abort.signal, teardownMs: 100, hold: { on: new TeardownHold(store), ms: 60_000 } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    abort.abort();
+    await lost;
+    assert.equal(new TeardownHold(store).active(), true, "a service not seen to close stays held, for a restarted process too");
+
+    let connections = 0;
+    const counting = await wireServer(() => void connections++);
+    try {
+      const refused = await exchange(counting.path, "{}", { limit: 1_000, timeoutMs: 1_000, signal: new AbortController().signal, hold: { on: new TeardownHold({ read: () => 0, write: () => { throw new Error("database is locked"); } }), ms: 60_000 } });
+      assert.equal(refused.kind, "failed");
+      assert.equal(connections, 0);
+    } finally {
+      counting.server.close();
+    }
+  } finally {
+    closing.server.close();
+    silent.server.close();
+  }
+});

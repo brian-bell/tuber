@@ -34,8 +34,6 @@ export interface BuildDeps {
 
 const plain = { plain: true } as const;
 
-// The longest a launcher or an offline check lives, one more minute to be sure.
-const RESTART_HOLD_MS = 17 * 60_000;
 
 // What the owner asks of the build route, and the loop that runs one job at a
 // time. Nothing here publishes: the end of a job is a checked patch kept
@@ -120,10 +118,9 @@ export class BuildService {
         // Until a restart's leftovers are dealt with, nothing is claimed: a stuck
         // running row would answer every claim with busy. A failure is tried again.
         if (!recovered) {
-          const interrupted = this.deps.queue.interrupted(this.now);
-          // The guest or the call of a job cut off by a restart may still be running.
-          if (interrupted.length > 0) this.deps.hold?.hold(RESTART_HOLD_MS, this.now);
-          for (const job of interrupted) {
+          // A call or guest of a job cut off by a restart is still held by the
+          // guard its dispatch saved.
+          for (const job of this.deps.queue.interrupted(this.now)) {
             await this.tell(job, `${job.id} was interrupted by a restart. Its result is unknown, so it was not run again.`);
           }
           recovered = true;
