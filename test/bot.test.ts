@@ -89,7 +89,7 @@ test("sweep, skip and keep are commands that use no model", async () => {
     "Nothing new in your inbox.",
     "The skip list is empty.",
     "Always imported: Garden Notes.",
-    "[On keeping a notebook](https://readinglite.ai/inbox/in_1)",
+    "[On keeping a notebook](https://readinglite.ai/inbox/in_new1)",
   ]);
   assert.equal(model.doGenerateCalls.length, 0);
 });

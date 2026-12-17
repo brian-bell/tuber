@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { editSenders } from "../src/newsletters.js";
 import { ReadingLiteError } from "../src/readinglite.js";
-import { INBOX_BUDGET, TRUNCATION_NOTE } from "../src/stage.js";
+import { INBOX_BUDGET_BYTES } from "../src/sources/document.js";
 import { listSweep, sweep, type SweepDeps } from "../src/sweep.js";
 import { Gmail, ledger, Library } from "./fakes.js";
 import { mail, newsletter, PARAGRAPH, PAYWALL, POST_URL } from "./mail.js";
@@ -27,7 +27,7 @@ test("a newsletter is staged under the post's address, then archived and reporte
   const { deps, library, gmail } = setup();
   gmail.deliver(newsletter());
 
-  assert.deepEqual(await sweep(deps), ["[On keeping a notebook](https://readinglite.ai/inbox/in_1)"]);
+  assert.deepEqual(await sweep(deps), ["[On keeping a notebook](https://readinglite.ai/inbox/in_new1)"]);
   assert.match(library.stagedFor(POST_URL)!, /a second place to look/);
   assert.deepEqual(gmail.archived, ["msg1"]);
   assert.deepEqual(await sweep(deps), []);
@@ -95,7 +95,7 @@ test("a saved preview of a paywalled post does not stand in for the email's full
   assert.deepEqual(gmail.archived, ["msg1"]);
 });
 
-test("an email too long for the inbox is cut at a paragraph, says so and stays", async () => {
+test("an email too long for the inbox is cut short, says so and stays", async () => {
   const { deps, library, gmail } = setup();
   gmail.deliver(newsletter({ body: `<p>${PARAGRAPH}</p>`.repeat(1_500) }));
 
@@ -103,8 +103,9 @@ test("an email too long for the inbox is cut at a paragraph, says so and stays",
 
   assert.match(line!, /^Too long for the inbox/);
   const staged = library.stagedFor(POST_URL)!;
-  assert.ok(staged.endsWith(`an index.\n\n${TRUNCATION_NOTE}`));
-  assert.ok(Buffer.byteLength(staged) > INBOX_BUDGET - 2_000);
+  assert.match(staged, /^> Cut short to fit reading-lite's 128,000-byte inbox limit/);
+  assert.match(staged, /The rest is missing\.\n$/);
+  assert.ok(Buffer.byteLength(staged) > INBOX_BUDGET_BYTES - 4_000);
   assert.deepEqual(gmail.archived, []);
 });
 

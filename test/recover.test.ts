@@ -37,7 +37,7 @@ test("a paywalled preview gets the full text from the email, beside the preview"
 
   const reply = formatImport(await importer.import(POST_URL));
 
-  assert.match(reply, /The page is not free to read, so I staged the full text from your email: \[On keeping a notebook\]\(https:\/\/readinglite\.ai\/inbox\/in_\d+\)$/);
+  assert.match(reply, /The page is not free to read, so I staged the full text from your email: \[On keeping a notebook\]\(https:\/\/readinglite\.ai\/inbox\/in_new\d+\)$/);
   assert.match(library.stagedFor(`${POST_URL}#from-email`)!, /a second place to look/);
   assert.deepEqual(library.deleted, []);
   assert.deepEqual(gmail.archived, ["msg1"]);

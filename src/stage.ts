@@ -5,6 +5,7 @@ import type { Message } from "./gmail.js";
 import { parseLink } from "./links.js";
 import { isPaywalled } from "./paywalled.js";
 import type { ReadingLite } from "./readinglite.js";
+import { fitToInbox, INBOX_BUDGET_BYTES, inboxBytes } from "./sources/document.js";
 
 export interface StageDeps {
   client: ReadingLite;
@@ -12,33 +13,8 @@ export interface StageDeps {
   send?: typeof fetch;
 }
 
-// reading-lite measures the JSON of these three fields: 128,000 bytes, less
-// 1,024 it keeps for itself.
-export const INBOX_BUDGET = 126_976;
 // Its cap on a title, in characters.
 const TITLE_LIMIT = 1_000;
-export const TRUNCATION_NOTE = "*Cut short by Tuber: the email is longer than the reading-lite inbox holds. The rest is in Gmail.*";
-
-const cost = (source_url: string, title: string, markdown: string) =>
-  Buffer.byteLength(JSON.stringify({ source_url, title, markdown }));
-
-// The longest run of whole paragraphs that fits, followed by the note.
-function cutToFit(url: string, title: string, markdown: string): string {
-  let kept = "";
-  for (const paragraph of markdown.split("\n\n")) {
-    const next = kept ? `${kept}\n\n${paragraph}` : paragraph;
-    if (cost(url, title, `${next}\n\n${TRUNCATION_NOTE}`) > INBOX_BUDGET) {
-      // One paragraph can be the whole email, so it is cut within.
-      if (!kept) {
-        kept = paragraph;
-        while (cost(url, title, `${kept}\n\n${TRUNCATION_NOTE}`) > INBOX_BUDGET) kept = kept.slice(0, Math.floor(kept.length * 0.9));
-      }
-      break;
-    }
-    kept = next;
-  }
-  return `${kept}\n\n${TRUNCATION_NOTE}`;
-}
 
 export type Staged =
   // The email stops at a paywall, so it is not the post's full text.
@@ -94,12 +70,11 @@ export async function stageEmail(deps: StageDeps, message: Message, known?: Know
   if (held) return { kind: "in-inbox", itemId: held.id, title: held.title ?? title };
 
   let markdown = whole;
-  let truncated = false;
-  if (cost(target, title, markdown) > INBOX_BUDGET) markdown = mailMarkdown(message, false);
-  if (cost(target, title, markdown) > INBOX_BUDGET) {
-    markdown = cutToFit(target, title, markdown);
-    truncated = true;
-  }
+  if (inboxBytes(target, title, markdown) > INBOX_BUDGET_BYTES) markdown = mailMarkdown(message, false);
+  // The cut says so at the top and the end of the text itself.
+  const fitted = fitToInbox(target, { title, markdown, notices: [] as string[] });
+  markdown = fitted.markdown;
+  const truncated = fitted.notices.length > 0;
   const out = await deps.client.importMarkdown(target, markdown, title);
   if (out.existing === true) {
     const reading = (out.reading ?? {}) as { id?: unknown; title?: unknown };
