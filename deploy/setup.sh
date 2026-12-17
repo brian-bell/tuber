@@ -60,6 +60,10 @@ case "$SOURCE" in
   [!/]*:*@*) die "--source must not carry a password" ;;
 esac
 case "$BRANCH" in *[[:space:]\"\'\$\`\\]*) die "--branch takes no spaces or quotes" ;; esac
+# A name git refuses, such as main~ from a stray character, would be kept, and
+# every update after it would fail where nobody looks. The ref is checked whole:
+# --branch would read @{-1} as a branch from the current folder's repository.
+[ -z "$BRANCH" ] || git check-ref-format "refs/heads/$BRANCH" || die "--branch $BRANCH is not a branch name"
 [ -z "$CHECK_SETTINGS" ] || [ "$TRIAL" = on ] || die "--check-settings goes with --trial"
 [ ${#FORGET[@]} = 0 ] || [ "$TRIAL" = off ] || die "--forget goes with --end-trial"
 for entry in ${FORGET[@]+"${FORGET[@]}"}; do

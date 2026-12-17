@@ -158,7 +158,8 @@ commit is not tried again until the branch moves; running the setup script again
 retries it. While you have the bot stopped, it stays on the version it has.
 
 For an SSH address the script prints a key to give read access. An address that
-carries a password or token is refused. Whoever can push to that branch decides
+carries a password or token is refused, and so is a branch name git would refuse,
+such as `main~`, which no update could fetch. Whoever can push to that branch decides
 what code runs with your tokens.
 
 ## What the setup script changes

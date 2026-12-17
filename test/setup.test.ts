@@ -93,3 +93,21 @@ test("the trial's check and removal steps are refused outside their mode", (t) =
   assert.match(run("--trial", "--check-settings", join(dir, "check.sh")), /run with sudo/);
   assert.match(run("--end-trial", "--forget", entry), /run with sudo/);
 });
+
+// Intent: the owner's report that updates stopped after setup kept the branch
+// main~, a pasted command's last word with a stray ~. A branch git would refuse
+// is refused before anything is kept.
+test("a branch name git refuses is refused before anything is kept", () => {
+  const run = (branch: string) =>
+    spawnSync("bash", [script, "--source", "https://github.com/someone/tuber.git", "--branch", branch], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH },
+    }).stderr;
+  for (const branch of ["main~", "main^", "main..next", "main.lock", "@{-1}"]) {
+    assert.match(run(branch), /--branch .* is not a branch name/, branch);
+  }
+  // Stops at the next check, which this account does not meet.
+  for (const branch of ["main", "release/0.2"]) {
+    assert.match(run(branch), /run with sudo/, branch);
+  }
+});
