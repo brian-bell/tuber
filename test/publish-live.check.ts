@@ -29,9 +29,12 @@ import { EXAMPLES, MANIFEST } from "./skill-fixture.js";
 //
 // TUBER_LIVE_ADMIN_TOKEN_FILE is the use of an administrator's own credential, declared in the request for
 // approval beforehand and left out unless that approval names it. With it, on the disposable repository only,
-// the run marks the draft ready, attempts the merge twice (it must be refused, first for both missing
-// prerequisites and then for the review alone once the check has passed), stops. It never approves
-// or merges: the approving review and the merge that follows are done by a person through the supported path.
+// each prerequisite of a human merge is observed blocking with the other satisfied: on one draft with the
+// check passed and no review (refused for the review alone), on a second draft approved while its check
+// has not passed (refused for the check alone). Between them, the first draft is refused for both missing.
+// Every one of these is a merge request that GitHub must refuse; were a rule wrong, it would merge into the
+// disposable repository's main, so this phase is a separately approved action and has not been run. It never
+// makes a merge that is meant to succeed: that goes through the supported review and approval path.
 //
 // With TUBER_LIVE_PHASE=after-disable, run after the rulesets were disabled: it
 // expects the publisher's own check to refuse, and writes nothing.
@@ -70,20 +73,23 @@ async function main(): Promise<void> {
   if (!verdict.ok) return;
 
   // A fresh skill name, so a rerun makes a new draft.
-  const slug = `live-${randomBytes(3).toString("hex")}`;
-  const made = parseEdits({ slug, files: [{ path: "manifest.json", content: JSON.stringify({ ...MANIFEST, slug }) }, { path: "examples.json", content: JSON.stringify(EXAMPLES) }] }, new Set());
-  if (!made.ok) throw new Error(made.reason);
-  const patch = renderPatch(made.edits);
-  const digest = createHash("sha256").update(patch).digest("hex");
   const base = String(((await read.get(`/repos/${repo}/git/ref/heads/main`)).json as { object: { sha: string } }).object.sha);
   const key = randomBytes(32).toString("hex");
+  const requestFor = (job: string) => {
+    const slug = `live-${randomBytes(3).toString("hex")}`;
+    const made = parseEdits({ slug, files: [{ path: "manifest.json", content: JSON.stringify({ ...MANIFEST, slug }) }, { path: "examples.json", content: JSON.stringify(EXAMPLES) }] }, new Set());
+    if (!made.ok) throw new Error(made.reason);
+    const patch = renderPatch(made.edits);
+    const digest = createHash("sha256").update(patch).digest("hex");
+    return { patch, permit: mintPermit(key, { job, digest, base, slug, repo, owner: 1 }, Date.now()) };
+  };
   const publisher = new Publisher({
     repo,
     permitKey: key,
     check: async (edits) => ({ ok: true, passed: true, diagnostics: "", base, editsDigest: editsDigest(edits) }),
     api: (access) => installationApi(settings, Date.now(), fetch, access),
   });
-  const request = { patch, permit: mintPermit(key, { job: "bj_000000000001", digest, base, slug, repo, owner: 1 }, Date.now()) };
+  const request = requestFor("bj_000000000001");
 
   const first = await publisher.publish(request);
   line("the real publisher opens one draft", first.ok, JSON.stringify(first));
@@ -156,26 +162,49 @@ async function main(): Promise<void> {
     if (process.exitCode) return;
     // Each prerequisite of a human merge is observed with the other held as it should be. GitHub's own rule
     // violation text names what is missing, and a platform protection of the default branch would not use it.
-    const attempt = async () => call("PUT", `/repos/${repo}/pulls/${first.number}/merge`, { merge_method: "squash" }, admin);
+    const attempt = async (number: number) => call("PUT", `/repos/${repo}/pulls/${number}/merge`, { merge_method: "squash" }, admin);
     const refusedBy = (got: { status: number; message: string }) => [403, 405, 409, 422].includes(got.status) && /rule violations?/i.test(got.message);
-    const both = await attempt();
-    line("an administrator's merge with no review and no check is refused by the rules, naming both", refusedBy(both) && /approving review/i.test(both.message) && /status check/i.test(both.message), `HTTP ${both.status}: ${both.message}`);
-
+    const headOf = async (branch: string) => String(((await read.get(`/repos/${repo}/git/ref/heads/${branch}`)).json as { object: { sha: string } }).object.sha);
+    const testPassed = async (sha: string) => {
+      const runs = (await call("GET", `/repos/${repo}/commits/${sha}/check-runs`, undefined, admin)).json as { check_runs?: { name: string; conclusion: string | null }[] };
+      return (runs.check_runs ?? []).some((run) => run.name === "test" && run.conclusion === "success");
+    };
+    const both = await attempt(first.number);
+    const bothNamed = refusedBy(both) && /approving review/i.test(both.message) && /status check/i.test(both.message);
+    line("an administrator's merge with no review and no check is refused by the rules, naming both", bothNamed, `HTTP ${both.status}: ${both.message}`);
     // The first denial has to name both prerequisites; anything else means the rules are not what they should be.
-    if (!(refusedBy(both) && /approving review/i.test(both.message) && /status check/i.test(both.message))) return;
-    const sha = String(((await read.get(`/repos/${repo}/git/ref/heads/${first.branch}`)).json as { object: { sha: string } }).object.sha);
+    if (!bothNamed) return;
+
+    // The check alone: a second draft, approved at once, before its check has passed.
+    const second = await publisher.publish(requestFor("bj_000000000002"));
+    line("the real publisher opens a second draft", second.ok, JSON.stringify(second));
+    if (!second.ok) return;
+    const secondNode = String((await call("GET", `/repos/${repo}/pulls/${second.number}`, undefined, admin)).json.node_id);
+    const secondReady = await fetch(`${API}/graphql`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${admin}`, "user-agent": "tuber-live-check", "content-type": "application/json" },
+      body: JSON.stringify({ query: "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }", variables: { id: secondNode } }),
+    });
+    const review = await call("POST", `/repos/${repo}/pulls/${second.number}/reviews`, { event: "APPROVE", commit_id: await headOf(second.branch) }, admin);
+    const early = !(await testPassed(await headOf(second.branch)));
+    line("control: the second draft is ready, approved, and its test check has not passed yet", secondReady.ok && review.status === 200 && early, `ready HTTP ${secondReady.status}, review HTTP ${review.status}, check ${early ? "not passed" : "already passed: the check alone cannot be observed"}`);
+    if (process.exitCode) return;
+    const checkOnly = await attempt(second.number);
+    line("with the review given and the check not passed, an administrator's merge is refused for the check alone", refusedBy(checkOnly) && /status check/i.test(checkOnly.message) && !/approving review/i.test(checkOnly.message), `HTTP ${checkOnly.status}: ${checkOnly.message}`);
+    if (process.exitCode) return;
+
+    // The review alone: the first draft once its check has passed.
+    const sha = await headOf(first.branch);
     let passed = false;
     for (let waited = 0; waited < 300 && !passed; waited += 10) {
-      const runs = (await call("GET", `/repos/${repo}/commits/${sha}/check-runs`, undefined, admin)).json as { check_runs?: { name: string; conclusion: string | null }[] };
-      passed = (runs.check_runs ?? []).some((run) => run.name === "test" && run.conclusion === "success");
+      passed = await testPassed(sha);
       if (!passed) await new Promise((resolve) => setTimeout(resolve, 10_000));
     }
-    line("control: the test check passed on the draft's commit", passed, passed ? "success" : "no passing test check within five minutes; the rest is not observed");
+    line("control: the test check passed on the first draft's commit", passed, passed ? "success" : "no passing test check within five minutes; the rest is not observed");
     if (!passed) return;
-    const noReview = await attempt();
+    const noReview = await attempt(first.number);
     line("with the check passed and no review, an administrator's merge is refused for the review alone", refusedBy(noReview) && /approving review/i.test(noReview.message) && !/status check/i.test(noReview.message), `HTTP ${noReview.status}: ${noReview.message}`);
 
-    // A review with the check missing cannot be observed on a commit the check already ran on; it is not claimed.
     // The merge that succeeds once both are met is not made here: a merge goes only through the supported
     // review and approval path, never from this script.
   }

@@ -16,6 +16,7 @@ import type { TeardownHold } from "./wire.js";
 import { BUILD_LIMITS } from "./limits.js";
 import { firstPrompt, repairPrompt } from "./prompt.js";
 import { PUBLISH_BUSY_MS, type BuildQueue, type Job } from "./queue.js";
+import { Slot } from "./slot.js";
 
 export interface BuildDeps {
   queue: BuildQueue;
@@ -65,6 +66,10 @@ export function messagePieces(text: string, size = PREVIEW_PIECE_CHARS): string[
 
 export class BuildService {
   private readonly running = new Map<string, AbortController>();
+  // The checker is used by one build or one publication at a time.
+  private readonly slot = new Slot();
+  // Publications asked for and not yet ended, including those still waiting for the checker.
+  private readonly publishing = new Set<string>();
 
   constructor(private readonly deps: BuildDeps) {}
 
@@ -112,6 +117,7 @@ export class BuildService {
         const kept = `${job.id} is done: a checked patch is kept on this machine (sha256 ${job.digest?.slice(0, 16)}, checked against main at ${job.base?.slice(0, 12)}).`;
         const publication = this.deps.queue.publication(job.id);
         if (publication?.state === "published") return `${kept} A draft pull request was opened: ${publication.url} ${calls}.`;
+        if (this.publishing.has(job.id) && publication?.state !== "sending") return `${kept} Publishing is waiting for its turn at the offline check${publication?.url ? `; a branch was last seen public, ${publication.url}` : ""}. ${calls}.`;
         if (publication?.state === "branch") return `${kept} A branch is public on GitHub, ${publication.url}, with no draft pull request yet. ${calls}.`;
         // Past the window in which a send is still held, a row left "sending" is a send whose end was never seen.
         if (publication?.state === "sending" && this.now - publication.updatedAt >= PUBLISH_BUSY_MS) return `${kept} Publishing was started and its end was never seen, so its result is not known${publication.url ? `; a branch was last seen public, ${publication.url}` : "; a branch may be public"}. Asking to publish again reads GitHub first. ${calls}.`;
@@ -181,7 +187,8 @@ export class BuildService {
 
   // The owner's typed confirmation: the first characters of the digest of the patch
   // they were shown whole. Nothing but a draft pull request can come of it.
-  async publish(id: string, ownerId: number, digest: string, messageId: number): Promise<string> {
+  // Answers at once with what the owner is told now, or with the work to run after.
+  private prepare(id: string, ownerId: number, digest: string, messageId: number): string | { job: Job; patch: string; run: () => Promise<string> } {
     const publication = this.deps.publish;
     if (!publication) return "Publishing is off on this install.";
     const job = this.deps.queue.get(id, ownerId);
@@ -192,13 +199,52 @@ export class BuildService {
     const patch = this.readKept(job);
     if (patch === undefined) return `The patch for ${id} is no longer here or is not the one that was checked, so nothing was sent.`;
     if (redact(patch) !== patch) return `${id}'s patch holds text that looks like one of my secrets, so nothing was sent.`;
+    const existing = this.deps.queue.publication(id);
+    if (existing?.state === "published") return `${id} already has its draft pull request: ${existing.url}`;
+    if (this.publishing.has(id)) return `${id} is being published now; ask again in a few minutes.`;
+    this.publishing.add(id);
+    // Its turn at the checker comes after every earlier use; the permit is made only once it has come.
+    const run = () => this.slot.use(undefined, () => this.send(job, patch)).then((text) => text!).finally(() => this.publishing.delete(id));
+    return { job, patch, run };
+  }
+
+  // The same, run to its end: what the owner is finally told.
+  async publish(id: string, ownerId: number, digest: string, messageId: number): Promise<string> {
+    const prepared = this.prepare(id, ownerId, digest, messageId);
+    return typeof prepared === "string" ? prepared : prepared.run();
+  }
+
+  // The owner's chat is not held while the recheck runs: they are told at once that it started, and again when it ends.
+  startPublish(id: string, ownerId: number, digest: string, messageId: number): { told: string; begin?: () => Promise<void> } {
+    const prepared = this.prepare(id, ownerId, digest, messageId);
+    if (typeof prepared === "string") return { told: prepared };
+    const { job } = prepared;
+    const told = `Publishing ${job.id} has started. The offline check runs again first, which can take up to about ${Math.ceil(PUBLISH_BUSY_MS / 60_000) - 1} minutes, after other checks have finished. I will message you when it ends; /build status ${job.id} shows where it is.`;
+    // Begun by the caller once `told` was sent, so the owner reads the two messages in order.
+    const begin = () =>
+      prepared
+        .run()
+        .catch((err) => {
+          log(`publish ${job.id} failed: ${errorText(err)}`);
+          return `The result of publishing ${job.id} is not known (it could not be completed). Asking again reads GitHub first and never opens a second draft.`;
+        })
+        .then((text) => this.tell(job, text));
+    return { told, begin };
+  }
+
+  private async send(job: Job, patch: string): Promise<string> {
+    const publication = this.deps.publish!;
+    const id = job.id;
+    const ownerId = job.ownerId;
+    // A secret may have been registered while this waited its turn.
+    if (redact(patch) !== patch) return `${id}'s patch holds text that looks like one of my secrets, so nothing was sent.`;
     const begun = this.deps.queue.beginPublish(id, this.now);
     if (begun.kind === "published") return `${id} already has its draft pull request: ${begun.url}`;
     if (begun.kind === "busy") return `${id} is being published now; ask again in a few minutes.`;
     let reply: PublishReply;
     try {
       const slug = (JSON.parse(readFileSync(join(this.deps.stateDir, "builds", id, "files.json"), "utf8")) as { slug: string }).slug;
-      const permit = mintPermit(publication.key, { job: id, digest: job.digest, base: job.base, slug, repo: publication.repo, owner: ownerId }, this.now);
+      const permit = mintPermit(publication.key, { job: id, digest: job.digest!, base: job.base!, slug, repo: publication.repo, owner: ownerId }, this.now);
       reply = await publication.client({ patch, permit }, AbortSignal.timeout(PUBLISH_WAIT_MS + 5_000));
     } catch (err) {
       log(`publish ${id} failed: ${errorText(err)}`);
@@ -307,8 +353,8 @@ export class BuildService {
           prompt = repairPrompt(first, parsed.reason);
           continue;
         }
-        const check = await this.deps.checker(parsed.edits, signal);
-        if (signal.aborted) continue;
+        const check = await this.slot.use(signal, () => this.deps.checker(parsed.edits, signal));
+        if (!check || signal.aborted) continue;
         // A check that could not be made is nothing new files can fix: no call is spent on it.
         if (!check.ok) return void (await end("stopped", `the offline check could not be made: ${check.message}.`));
         if (check.base !== this.deps.base) return void (await end("stopped", "the offline check ran against a commit of main other than the one this release pins."));

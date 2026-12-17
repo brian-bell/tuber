@@ -74,6 +74,13 @@ Docker. It installs the real unit into the container with systemd to show that t
 runner reaches no file, socket or network and that taking a restriction out changes
 the answer.
 
+Change `deploy/systemd/tuber-publish*` or the way the publisher reaches the offline check
+and also run `npm run check:publish-unit`, on the same kind of disposable VM and under the
+same rules. It installs the real publisher unit and the real check socket, with a stand-in
+for the guest (a container has no KVM), and runs the publisher's own client of the check as
+the unit's account to show that the socket is reachable, and that taking out the unit's
+group or its bind of that socket changes the answer.
+
 Change `deploy/systemd/tuber-claude@.service` and also run `npm run check:unit-probe`. It
 is not part of `npm test`: it applies the unit's own sandbox directives that a user
 manager can enforce to a harmless probe in a transient `systemd-run --user` unit,

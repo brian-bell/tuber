@@ -132,6 +132,8 @@ test("the owner is shown the whole patch, then names its digest, and one draft o
   assert.equal(s.sent.length, 0);
 
   await s.bot.handle(s.chat.says(`/build publish ${id} ${digest.slice(0, 8)}`));
+  assert.match(s.chat.texts.at(-1)!, /^Publishing bj_[0-9a-f]{12} has started\./);
+  await s.bot.idle();
 
   assert.match(s.chat.texts.at(-1)!, /^Opened the draft pull request for bj_[0-9a-f]{12}: https:\/\/github\.com\/brian-bell\/tuber\/pull\/1 It is a draft; nothing is merged or deployed\.$/);
   assert.equal(s.github.pulls.length, 1);
@@ -172,6 +174,7 @@ test("a confirmation before the patch was shown whole, or after a preview that d
   await shown(s, id);
   assert.equal(s.queue.previewed(id, digest, 1_000_000), true);
   await s.bot.handle(s.chat.says(command));
+  await s.bot.idle();
   assert.match(s.chat.texts.at(-1)!, /Opened the draft pull request/);
 });
 
@@ -186,6 +189,7 @@ test("a confirmation sent before the preview's last message, even if queued behi
   assert.match(s.chat.texts.at(-1)!, /You have not been shown .* patch yet/);
   assert.equal(s.sent.length, 0);
   await s.bot.handle(s.chat.says(`/build publish ${id} ${digest.slice(0, 8)}`));
+  await s.bot.idle();
   assert.match(s.chat.texts.at(-1)!, /Opened the draft pull request/);
 });
 
@@ -360,6 +364,7 @@ test("a send still in flight when the service stopped is asked about again once 
   const { id, digest } = await checked(first);
   await shown(first, id);
   void first.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(first.queue.publication(id)!.state, "sending");
   first.store.close();
 
@@ -392,6 +397,37 @@ test("a branch known to be public is not forgotten when a later try is refused",
   await s.bot.handle(s.chat.says(`/build status ${id}`));
   assert.match(s.chat.texts.at(-1)!, /its end was never seen, so its result is not known; a branch was last seen public, .*bj_x-1/);
 });
+
+// Intent: the owner chose to keep the chat responsive and queue checks one at a time (TUBE-53 decision "background-serial").
+test("a publication does not hold the chat, and a build's check waits for the checker while it runs", async () => {
+  let release: (reply: PublishReply) => void = () => {};
+  const held = new Promise<PublishReply>((resolve) => (release = resolve));
+  const s = setup({ client: () => held });
+  const { id, digest } = await checked(s);
+  await shown(s, id);
+
+  await s.bot.handle(s.chat.says(`/build publish ${id} ${digest.slice(0, 8)}`));
+  assert.match(s.chat.texts.at(-1)!, /^Publishing bj_[0-9a-f]{12} has started\./);
+  // The chat answers other commands while the recheck is still running.
+  await s.bot.handle(s.chat.says(`/build status ${id}`));
+  assert.match(s.chat.texts.at(-1)!, /Publishing is in progress now/);
+
+  // A second build's offline check queues behind the publication's.
+  await s.bot.handle(s.chat.says("/build list the second three links"));
+  const claimed = s.queue.claim(Date.now());
+  assert.equal(claimed.kind, "job");
+  let ended = false;
+  const run = s.build.run((claimed as { job: Parameters<typeof s.build.run>[0] }).job).then(() => (ended = true));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(ended, false);
+
+  release({ ok: true, created: true, url: "https://github.com/brian-bell/tuber/pull/9" } as PublishReply);
+  await run;
+  await s.bot.idle();
+  assert.equal(ended, true);
+  assert.match(s.chat.texts.join("\n"), /Opened the draft pull request for bj_[0-9a-f]{12}: https:\/\/github\.com\/brian-bell\/tuber\/pull\/9/);
+});
+
 
 // Intent: the approved plan's "preview" means the owner sees what would be public, so text the bot knows to
 // be one of its secrets is never sent in a message nor published. Last, since a registered secret stays registered.

@@ -167,7 +167,8 @@ export class Bot {
         if (command.action === "diff") {
           await this.preview(chatId, command.id);
         } else {
-          await this.deps.chat.sendMessage(chatId, command.action === "publish" ? await this.publish(command, messageId) : this.build(command, intake), { plain: true });
+          if (command.action === "publish") await this.publish(chatId, command, messageId);
+          else await this.deps.chat.sendMessage(chatId, this.build(command, intake), { plain: true });
         }
         return;
       case "delete": {
@@ -246,9 +247,19 @@ export class Bot {
   }
 
   // Only the owner's typed command reaches here: handle runs for the owner's private chat alone.
-  private async publish(command: Extract<Command, { kind: "build"; action: "publish" }>, messageId: number): Promise<string> {
+  // The recheck can take most of a quarter of an hour, so it runs beside the chat queue: the owner is told it started and, later, how it ended.
+  private async publish(chatId: number, command: Extract<Command, { kind: "build"; action: "publish" }>, messageId: number): Promise<void> {
     const service = this.deps.build;
-    return service ? service.publish(command.id, this.deps.ownerId, command.digest, messageId) : "Building is off on this install.";
+    if (!service) return void (await this.deps.chat.sendMessage(chatId, "Building is off on this install.", { plain: true }));
+    const { told, begin } = service.startPublish(command.id, this.deps.ownerId, command.digest, messageId);
+    // The start is told first; the run, and its own message at its end, follow.
+    // A failed send must not strand the work the service already holds a place for.
+    const sent = this.deps.chat.sendMessage(chatId, told, { plain: true });
+    if (!begin) return void (await sent);
+    await sent.catch((err) => log(`could not tell the owner publishing started: ${errorText(err)}`));
+    const done = begin();
+    this.running.add(done);
+    void done.finally(() => this.running.delete(done));
   }
 
   private build(command: Extract<Command, { kind: "build" }>, intake: string | undefined): string {
