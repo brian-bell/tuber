@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { SERVICE_HOLD_MS } from "../src/build/limits.js";
 import { exchange, TeardownHold } from "../src/build/wire.js";
 import { claudeArgs, claudeEnv, overageMark, REQUEST, runClaude, StreamJudge, type LauncherReply } from "../src/build/claude.js";
 import { editsDigest } from "../src/build/check.js";
@@ -528,6 +529,8 @@ test("the hold is saved before a request is sent, released only when the service
     await new Promise((resolve) => setTimeout(resolve, 50));
     abort.abort();
     await lost;
+    // The local socket's own close arrives after the wait is over and is not the service's.
+    await new Promise((resolve) => setTimeout(resolve, 150));
     assert.equal(new TeardownHold(store).active(), true, "a service not seen to close stays held, for a restarted process too");
 
     let connections = 0;
@@ -543,4 +546,16 @@ test("the hold is saved before a request is sent, released only when the service
     closing.server.close();
     silent.server.close();
   }
+});
+
+test("the hold the bot keeps for a lost service covers the unit's runtime, start and stop limits and a minute", () => {
+  const dir = join(ROOT, "deploy", "systemd");
+  const seconds = (unitFile: string) => {
+    const service = unit(join(dir, unitFile)).get("Service")!;
+    const value = (name: string) => Number(service.find((line) => line.startsWith(`${name}=`))!.split("=")[1]);
+    return value("RuntimeMaxSec") + value("TimeoutStartSec") + value("TimeoutStopSec") + 60;
+  };
+
+  assert.equal(SERVICE_HOLD_MS.launcher, seconds("tuber-claude@.service") * 1000);
+  assert.equal(SERVICE_HOLD_MS.check, seconds("tuber-build-check@.service") * 1000);
 });

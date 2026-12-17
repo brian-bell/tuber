@@ -17,6 +17,9 @@ StandardOutput=socket
 StandardError=null
 # A job's 15 minutes, and a minute to start and end.
 RuntimeMaxSec=960
+# Start and stop are bounded too: the bot holds the next job for all three, and a minute.
+TimeoutStartSec=60
+TimeoutStopSec=60
 MemoryMax=2G
 MemorySwapMax=0
 TasksMax=256

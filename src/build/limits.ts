@@ -22,3 +22,12 @@ export const BUILD_LIMITS = {
 
 // The only Claude Code version the launcher will run.
 export const CLAUDE_VERSION = "2.1.351";
+
+// How long a launcher or an offline check may still be running after its caller
+// lost it: the unit's runtime limit, its start and stop timeouts, and a minute.
+// deploy/systemd/tuber-claude@.service and tuber-build-check@.service set the
+// same three numbers, and a test holds them together.
+export const SERVICE_HOLD_MS = {
+  launcher: (960 + 60 + 60 + 60) * 1000,
+  check: (660 + 60 + 60 + 60) * 1000,
+} as const;

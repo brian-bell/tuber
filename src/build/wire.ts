@@ -71,8 +71,13 @@ export function exchange(socketPath: string, request: string, options: WireOptio
     });
     // Whether the service was seen to close: only then is its guest or process known to be gone.
     let closed = false;
+    // Once only: destroying the socket here brings its own close event, which says
+    // nothing about the service.
+    let settled = false;
     const settle = () => {
-      // Nothing was sent unless the connection was made; otherwise the service is gone only once seen to close.
+      if (settled) return;
+      settled = true;
+      // Nothing was sent unless the connection was made; otherwise the service is gone only once the peer is seen to close.
       if (closed || !connected) options.hold?.on.release();
       clearTimeout(timer);
       clearTimeout(teardown);
@@ -111,7 +116,7 @@ export function exchange(socketPath: string, request: string, options: WireOptio
       settle();
     });
     socket.on("close", () => {
-      closed = true;
+      closed = !settled;
       settle();
     });
   });

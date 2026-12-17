@@ -1,5 +1,5 @@
 import { REPLY, type LauncherReply, type LauncherRequest } from "./claude.js";
-import { BUILD_LIMITS } from "./limits.js";
+import { BUILD_LIMITS, SERVICE_HOLD_MS } from "./limits.js";
 import { exchange, type TeardownHold } from "./wire.js";
 import { CHECK_REPLY, editsBytes, type CheckReply, type Checker } from "./check.js";
 
@@ -16,7 +16,7 @@ const failed = (message: string): LauncherReply => ({ ok: false, stop: "failed",
 export function socketLauncher(socketPath: string, hold?: TeardownHold): Launcher {
   return async (request, signal) => {
     // The launcher's own limit comes first; the extra time is for one that never answers.
-    const wire = await exchange(socketPath, JSON.stringify(request), { limit: BUILD_LIMITS.answerBytes + 4096, timeoutMs: request.timeoutMs + 15_000, signal, ...(hold ? { hold: { on: hold, ms: 17 * 60_000 } } : {}) });
+    const wire = await exchange(socketPath, JSON.stringify(request), { limit: BUILD_LIMITS.answerBytes + 4096, timeoutMs: request.timeoutMs + 15_000, signal, ...(hold ? { hold: { on: hold, ms: SERVICE_HOLD_MS.launcher } } : {}) });
     if (wire.kind === "cancelled") return { ok: false, stop: "cancelled", message: "cancelled" };
     if (wire.kind === "timeout") return { ok: false, stop: "timeout", message: "the launcher did not answer" };
     if (wire.kind === "failed") {
@@ -40,7 +40,7 @@ export function socketLauncher(socketPath: string, hold?: TeardownHold): Launche
 export function socketChecker(socketPath: string, timeoutMs: number, hold?: TeardownHold): Checker {
   const unavailable = (message: string): CheckReply => ({ ok: false, message });
   return async (edits, signal) => {
-    const wire = await exchange(socketPath, editsBytes(edits), { limit: 200_000, timeoutMs, signal, ...(hold ? { hold: { on: hold, ms: 12 * 60_000 } } : {}) });
+    const wire = await exchange(socketPath, editsBytes(edits), { limit: 200_000, timeoutMs, signal, ...(hold ? { hold: { on: hold, ms: SERVICE_HOLD_MS.check } } : {}) });
     if (wire.kind === "cancelled") return unavailable("cancelled");
     if (wire.kind === "timeout") return unavailable("the offline check did not answer");
     if (wire.kind === "failed") {
