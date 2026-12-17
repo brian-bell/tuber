@@ -593,3 +593,6 @@ fi
 
 sudo -u tuber /usr/local/bin/tuber-run status || true
 [ -z "$failed" ] || die "the bot did not start; see journalctl -u tuber"
+# After everything else is done and shown, so a broken reader is a failed setup
+# the caller sees in the exit status, not only a line above the rest.
+[ "$verdict" = ok ] || die "the status reader did not answer"

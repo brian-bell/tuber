@@ -220,7 +220,8 @@ is `/var/lib/tuber-status-home`, its shell `/bin/sh` and its password locked.
 Setup checks that `tuber-status` is in no other group and cannot read `/etc/tuber`
 or `/var/lib/tuber` before it installs a key, and ends by running the reader once
 as `tuber-status`: it says it answered only when the answer shows the status
-folder read, every timer found and the release known.
+folder read, every timer found and the release known; otherwise setup ends with
+an error, after everything else is done.
 
 ## A paid trial run
 
