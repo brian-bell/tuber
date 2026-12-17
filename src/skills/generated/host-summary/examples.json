@@ -1,0 +1,9 @@
+{
+  "examples": [
+    {
+      "name": "links are counted by site, the busiest first",
+      "input": "https://www.example.com/a https://example.com/b https://paulgraham.com/x",
+      "output": ["example.com: 2", "paulgraham.com: 1"]
+    }
+  ]
+}

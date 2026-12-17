@@ -9,6 +9,8 @@ export type Command =
   | { kind: "sweep" }
   | { kind: "senders"; list: "skip" | "keep"; action?: "add" | "remove"; name?: string }
   | { kind: "model"; spec: string | undefined }
+  // Only the explicit /skill form: a skill never runs from ordinary words.
+  | { kind: "skill"; action: "list" } | { kind: "skill"; action: "run"; slug: string; text: string } | { kind: "skill"; action: "usage" }
   | { kind: "help" }
   | { kind: "free"; text: string };
 
@@ -53,6 +55,14 @@ export function parseCommand(text: string): Command {
     const list = edit[1]!.toLowerCase() as "skip" | "keep";
     const action = edit[2]?.toLowerCase() as "add" | "remove" | undefined;
     return action ? { kind: "senders", list, action, name: edit[3]!.trim() } : { kind: "senders", list };
+  }
+
+  // Before the link check: a link inside /skill run is that skill's input, not an import.
+  if (/^\/skill(?:\s|$)/i.test(trimmed)) {
+    if (/^\/skill\s+list$/i.test(trimmed)) return { kind: "skill", action: "list" };
+    const run = /^\/skill\s+run\s+([A-Za-z0-9-]+)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+    if (run) return { kind: "skill", action: "run", slug: run[1]!.toLowerCase(), text: run[2] ?? "" };
+    return { kind: "skill", action: "usage" };
   }
 
   const model = /^\/?model(?:\s+(\S+:\S+|anthropic|openai|google|xai))?$/i.exec(trimmed);

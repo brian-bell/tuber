@@ -22,3 +22,25 @@ test("words around it go to the model instead", () => {
     assert.equal(parseCommand(text).kind, "free", text);
   }
 });
+
+// Intent: the TUBE-40 plan, "invoke them with /skill run <slug>": skills run only
+// from the explicit /skill command, and a link inside it is the skill's input.
+test("only /skill list and /skill run <name> <text> name a skill", () => {
+  assert.deepEqual(parseCommand("/skill list"), { kind: "skill", action: "list" });
+  assert.deepEqual(parseCommand("/skill run Numbered-Links https://a.com/x\nhttps://b.com/y"), {
+    kind: "skill",
+    action: "run",
+    slug: "numbered-links",
+    text: "https://a.com/x\nhttps://b.com/y",
+  });
+  assert.deepEqual(parseCommand("/skill run numbered-links"), { kind: "skill", action: "run", slug: "numbered-links", text: "" });
+  assert.deepEqual(parseCommand("/skill"), { kind: "skill", action: "usage" });
+  assert.deepEqual(parseCommand("/skill remove numbered-links"), { kind: "skill", action: "usage" });
+  for (const text of ["skill list", "run the numbered-links skill", "please /skill list"]) {
+    assert.equal(parseCommand(text).kind, "free", text);
+  }
+});
+
+test("a bare link still imports", () => {
+  assert.deepEqual(parseCommand("https://paulgraham.com/greatwork.html"), { kind: "import", urls: ["https://paulgraham.com/greatwork.html"] });
+});

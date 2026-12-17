@@ -7,6 +7,7 @@ import { Importer } from "../src/importer.js";
 import { suiteVersion } from "../src/model/checks.js";
 import type { ModelSpec } from "../src/model/providers.js";
 import { config, FakeChat, Gmail, ledger, Library, OWNER } from "./fakes.js";
+import { loadSkills, SKILLS_DIR } from "../src/skills/registry.js";
 import { newsletter } from "./mail.js";
 import { calls, callsThenSays, overloaded, says } from "./models.js";
 import { addFailed, ARTICLE, DISCOURSE, MEDIUM, page } from "./recorded.js";
@@ -24,6 +25,7 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
   const store = ledger();
   if (options.checked !== false) store.recordCheck("anthropic:claude-opus-5-5", suiteVersion(), true, "2026-12-15T00:00:00Z");
   const settings = config(options.env);
+  const skills = loadSkills(SKILLS_DIR);
   const model = options.model ?? new MockLanguageModelV4();
   const gate = new DeleteGate(library, store, settings.readingLiteUrl);
   const asked: string[] = [];
@@ -33,6 +35,7 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
     client: library,
     importer: new Importer(library, store, { baseUrl: settings.readingLiteUrl, sleep: async () => {} }),
     gate,
+    skills,
     ledger: store,
     ownerId: OWNER,
     fetchPage: async (url) => {
@@ -501,4 +504,48 @@ test("a repair closes an open delete question like any other message", async () 
   await bot.handle(chat.says("yes"));
 
   assert.deepEqual(library.deleted, []);
+});
+
+// Intent: the TUBE-40 plan, "invoke them with /skill run <slug>", with "a plain
+// link uses no model" and "only the owner's next chat message can confirm" kept.
+test("/skill list and /skill run answer the owner with a preview, using no model and saving nothing", async () => {
+  const { bot, chat, library, model } = setup();
+
+  await bot.handle(chat.says("/skill list"));
+  await bot.handle(chat.says("/skill run numbered-links https://paulgraham.com/greatwork.html https://paulgraham.com/greatwork.html https://example.com/a"));
+  await bot.handle(chat.says("/skill run missing-skill hello"));
+
+  assert.match(chat.texts[0]!, /^Skills \(run one with \/skill run <name> <text>\):\nhost-summary 1\.0\.0: .*\nnumbered-links 1\.0\.0: /);
+  assert.equal(chat.texts[1], "Numbered links (preview, nothing saved)\n1. https://paulgraham.com/greatwork.html\n2. https://example.com/a");
+  assert.match(chat.texts[2]!, /There is no skill called missing-skill/);
+  assert.deepEqual(library.submitted, []);
+  assert.deepEqual(library.deleted, []);
+  assert.equal(model.doGenerateCalls.length, 0);
+});
+
+test("a stranger's /skill run gets no answer", async () => {
+  const { bot, chat } = setup();
+
+  await bot.handle(chat.says("/skill run numbered-links https://a.com/x", 999));
+
+  assert.deepEqual(chat.texts, []);
+});
+
+test("a skill run is not a yes: it closes a pending delete question and deletes nothing", async () => {
+  const { bot, chat, library } = setup();
+  await bot.handle(chat.says("delete https://readinglite.ai/readings/rd_essay"));
+
+  await bot.handle(chat.says("/skill run numbered-links https://a.com/x"));
+  await bot.handle(chat.says("yes"));
+
+  assert.deepEqual(library.deleted, []);
+});
+
+test("a bot with no skills installed says so", async () => {
+  const { bot, chat } = setup();
+  (bot as unknown as { deps: { skills?: unknown } }).deps.skills = undefined;
+
+  await bot.handle(chat.says("/skill list"));
+
+  assert.deepEqual(chat.texts, ["No skills are installed."]);
 });

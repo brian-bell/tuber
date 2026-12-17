@@ -22,10 +22,18 @@ the tests; `npm run build` only builds.
 - The agent never sends mail. It archives and marks read an email only when its
   full text is staged or saved, and never trashes or deletes one.
 - A model asked about an email sees its sender and subject, nothing else.
+- A skill is run only by the owner's explicit `/skill run`, shows a preview and
+  has no other effect. Its transform runs in a child process with an empty
+  environment, no files and no child processes, never in the process that holds
+  the tokens; skills come only from the installed release.
 - Paywalled text comes only from the owner's own mail: no cookies, archive sites
   or mirrors.
 
 ## Tests
+
+Every skill under `src/skills/generated/` has examples, and `test/skills.test.ts`
+runs them all. Change a skill's `transform.ts` and its hash in `manifest.json`
+together.
 
 Each test file names the rule it tests. `test/fakes.ts` stands in for
 reading-lite, Telegram and Gmail; keep its behaviour matching theirs.

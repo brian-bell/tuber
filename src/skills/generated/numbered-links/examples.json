@@ -1,0 +1,10 @@
+{
+  "examples": [
+    {
+      "name": "a repeated link is listed once, in order",
+      "input": "Read https://paulgraham.com/greatwork.html and (https://example.com/a). Again: https://paulgraham.com/greatwork.html.",
+      "output": ["1. https://paulgraham.com/greatwork.html", "2. https://example.com/a"]
+    },
+    { "name": "text with no link gives an empty list", "input": "nothing to see here", "output": [] }
+  ]
+}

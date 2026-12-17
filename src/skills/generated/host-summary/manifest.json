@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "slug": "host-summary",
+  "version": "1.0.0",
+  "title": "Links by site",
+  "description": "Counts the links in your text for each site. Saves nothing.",
+  "effect": "preview",
+  "input": { "maxChars": 20000 },
+  "steps": [{ "op": "extract-links" }, { "op": "transform", "from": "links", "to": "lines" }],
+  "transform": { "file": "transform.ts", "sha256": "a8a1ef4bd3936b008ec63d50091a3b8fb8daaa1cd041b4bfe10462d5bc60d00e" },
+  "examples": "examples.json"
+}

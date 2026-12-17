@@ -10,6 +10,8 @@ import { errorText, log } from "./log.js";
 import { runTurn, type AgentDeps, type Exchange } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
+import { SkillError } from "./skills/runtime.js";
+import { listSkills, runNamed, type Library } from "./skills/registry.js";
 import { editSenders, judgeWith } from "./newsletters.js";
 import { browserFetch, type Fetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
@@ -29,6 +31,7 @@ sweep: take the newsletters out of your Gmail inbox now
 skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
 keep: whose mail is always imported; keep add <sender>, keep remove <sender>
 model: which model reads your messages; model <provider:name> changes it
+/skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
 Anything else goes to the model.`;
 
 const HISTORY = 6;
@@ -46,6 +49,8 @@ export interface BotDeps {
   modelFor?: (spec: ModelSpec) => Model;
   // The owner's Gmail, when they have signed in to Google.
   mailbox?: Mailbox | undefined;
+  // The skills installed with this version; none when absent.
+  skills?: Library;
   // Called once, when the bot first reads from the chat.
   ready?: () => void;
   now?: () => number;
@@ -143,6 +148,9 @@ export class Bot {
       case "model":
         await send(await this.chooseModel(command.spec));
         return;
+      case "skill":
+        await send(await this.skill(command));
+        return;
       case "delete": {
         const question = await this.deps.gate.ask(command.id);
         this.deps.gate.asked(await send(question));
@@ -172,6 +180,18 @@ export class Bot {
         this.deps.gate.asked(sent);
         return;
       }
+    }
+  }
+
+  private async skill(command: Extract<Command, { kind: "skill" }>): Promise<string> {
+    const library = this.deps.skills ?? { skills: [], problems: [] };
+    if (command.action === "usage") return "/skill list shows the installed skills; /skill run <name> <text> runs one.";
+    if (command.action === "list") return listSkills(library);
+    try {
+      return await runNamed(library, command.slug, command.text);
+    } catch (err) {
+      if (err instanceof SkillError) return `${command.slug} did not run: ${err.message}`;
+      throw err;
     }
   }
 

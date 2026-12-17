@@ -38,6 +38,21 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
 
 The bot answers only your Telegram account, in your private chat with it.
 
+## Skills
+
+A skill is a small, reviewed folder under `src/skills/generated/<slug>/`: a
+`manifest.json`, an `examples.json` and, optionally, a `transform.ts`. Send
+`/skill list` to see what the installed version has and `/skill run <name> <text>`
+to run one; it replies with a preview and saves nothing. Skills use no model and
+cannot reach your library, mail, the network or any token. Their steps come from a
+fixed list (`extract-links`, `split-lines`, `unique`, `take`, `number`) plus one
+optional transform, a TypeScript function from typed JSON to a list of lines, run
+in a separate process with no environment, files or child processes. The manifest
+names its format `schema` (1), the skill's own `version`, its one `effect`
+(`preview`) and the hash of its transform; anything else is refused when the skill
+loads, as is output that is not at most 50 plain lines. A skill exists only once a
+version carrying it is installed. The tests run every skill's examples.
+
 ## Repairing a failed reading
 
 The reason reading-lite recorded picks the fix:
