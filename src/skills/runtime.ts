@@ -67,8 +67,9 @@ export async function runSkill(skill: Skill, text: string, run: Transform): Prom
   return lines.data;
 }
 
-// The host of each link as the URL standard reads it, so user names, ports and
-// bracketed addresses are not part of it; a link that is not a URL is left out.
+// The host of each link as the URL standard reads it: user names and ports are not
+// part of it and an IPv6 address keeps its brackets. A link that is not a URL is
+// left out.
 function hostnames(links: string[]): string[] {
   return links.flatMap((link) => {
     try {

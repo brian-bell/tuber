@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatPreview, runSkill, type Skill } from "./runtime.js";
 import { describeIssues, EXAMPLES, MANIFEST, type Examples } from "./schema.js";
@@ -49,6 +49,8 @@ function readBounded(path: string): Buffer {
 const text = (bytes: Buffer): string => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 
 export function loadSkill(folder: string, slug: string): InstalledSkill {
+  // A link in the path would let the files read below come from outside the release.
+  if (realpathSync(folder) !== resolve(folder)) throw new Error("the skill folder is reached through a link");
   const parsed = MANIFEST.safeParse(JSON.parse(text(readBounded(join(folder, "manifest.json")))));
   if (!parsed.success) throw new Error(describeIssues(parsed.error));
   const manifest = parsed.data;
@@ -71,6 +73,10 @@ export function loadSkills(transform: Transform, root: string = SKILLS_DIR): Lib
   const library: Library = { skills: [], problems: [], transform };
   let folders: string[];
   try {
+    if (realpathSync(root) !== resolve(root)) {
+      library.problems.push({ folder: ".", reason: "the skills folder is reached through a link, so none are read" });
+      return library;
+    }
     folders = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   } catch {
     return library;

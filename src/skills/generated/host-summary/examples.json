@@ -9,7 +9,7 @@
       ]
     },
     {
-      "name": "user names, ports and bracketed addresses are not part of the site",
+      "name": "user names and ports are dropped; an IPv6 address keeps brackets",
       "input": "http://user:pw@a.com:8080/x http://[2001:db8::1]/y http://[2001:db8::1]/z",
       "output": [
         "[2001:db8::1]: 2",

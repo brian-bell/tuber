@@ -182,6 +182,7 @@ fi
 say "Accounts"
 id tuber >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --shell /usr/sbin/nologin tuber
 id tuber-build >/dev/null 2>&1 || useradd --system --user-group --home-dir "$BUILD_HOME" --shell /usr/sbin/nologin tuber-build
+id tuber-skill >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin tuber-skill
 id tuber-browser >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin tuber-browser
 install -d -o tuber -g tuber -m 0700 "$STATE"
 install -d -o tuber-build -g tuber-build -m 0700 "$BUILD_HOME"

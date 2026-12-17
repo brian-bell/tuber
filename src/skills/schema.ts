@@ -83,7 +83,7 @@ export function nextType(type: ValueType, step: Step): ValueType | null {
     case "split-lines":
       return type === "text" ? "lines" : null;
     case "hostnames":
-      return type === "links" ? "links" : null;
+      return type === "links" ? "lines" : null;
     case "unique":
     case "take":
       return type === "text" ? null : (type satisfies ListType);

@@ -235,7 +235,7 @@ test("with no skill runner installed, a transform skill does not run and says so
 test("a transform that throws gives a plain failure, not the owner's data", async () => {
   const root = withTransform('export function transform(links: string[]): string[] { throw new Error("boom"); }');
 
-  await assert.rejects(runDemo(root), /transform threw: boom/);
+  await assert.rejects(runDemo(root), /the transform threw/);
 });
 
 test("text longer than a skill reads is refused before anything runs", async () => {
@@ -257,31 +257,34 @@ const net = require("node:net");
 const fs = require("node:fs");
 const os = require("node:os");
 const [port, socket, file] = process.argv.slice(1);
+const abstract = "\\0tuber-ipc-fixture";
 const tries = {
   tcp: (done) => net.connect(Number(port), "127.0.0.1").on("connect", () => done("reached")).on("error", (e) => done(e.code)),
+  abstract: (done) => net.connect(abstract).on("connect", () => done("reached")).on("error", (e) => done(e.code)),
   unix: (done) => net.connect(socket).on("connect", () => done("reached")).on("error", (e) => done(e.code)),
 };
 const out = { file: "", secretEnv: "TUBER_TEST_SECRET" in process.env, interfaces: [] };
 try { out.interfaces = Object.keys(os.networkInterfaces()); } catch (e) { out.interfaces = ["blocked"]; }
 try { out.file = fs.readFileSync(file, "utf8"); } catch (e) { out.file = e.code; }
-tries.tcp((tcp) => tries.unix((unix) => { out.tcp = tcp; out.unix = unix; console.log(JSON.stringify(out)); process.exit(0); }));
+tries.tcp((tcp) => tries.unix((unix) => tries.abstract((abs) => { out.tcp = tcp; out.unix = unix; out.abstract = abs; console.log(JSON.stringify(out)); process.exit(0); })));
 `;
 
 async function probe(sandboxed: boolean): Promise<Record<string, unknown>> {
-  // Not under /tmp, which the unit gives each run a private copy of.
-  const folder = mkdtempSync(join(process.cwd(), ".probe-"));
+  const folder = mkdtempSync(join(tmpdir(), "tuber-fixture-"));
   const secretFile = join(folder, "token.txt");
   const socketPath = join(folder, "agent.sock");
   writeFileSync(secretFile, "disposable-token");
   const tcp = createServer((c) => c.end());
   const unix = createServer((c) => c.end());
+  const abstract = createServer((c) => c.end());
+  await new Promise<void>((r) => abstract.listen("\0tuber-ipc-fixture", r));
   await Promise.all([new Promise<void>((r) => tcp.listen(0, "127.0.0.1", r)), new Promise<void>((r) => unix.listen(socketPath, r))]);
   const port = (tcp.address() as { port: number }).port;
   process.env.TUBER_TEST_SECRET = "disposable-secret";
   try {
     const command = [process.execPath, "-e", PROBE, String(port), socketPath, secretFile];
     const child = sandboxed
-      ? spawn("systemd-run", ["--user", "--pipe", "--wait", "--quiet", ...unitProperties([folder]), ...command], { stdio: ["ignore", "pipe", "pipe"] })
+      ? spawn("systemd-run", ["--user", "--pipe", "--wait", "--quiet", ...unitProperties(), ...command], { stdio: ["ignore", "pipe", "pipe"] })
       : spawn(command[0]!, command.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
@@ -294,6 +297,7 @@ async function probe(sandboxed: boolean): Promise<Record<string, unknown>> {
     delete process.env.TUBER_TEST_SECRET;
     tcp.close();
     unix.close();
+    abstract.close();
     rmSync(folder, { recursive: true, force: true });
   }
 }
@@ -303,15 +307,17 @@ test("with no sandbox the probe reaches a local server, a socket and a file", as
 
   assert.equal(seen.tcp, "reached");
   assert.equal(seen.unix, "reached");
+  assert.equal(seen.abstract, "reached");
   assert.equal(seen.file, "disposable-token");
   assert.equal(seen.secretEnv, true);
 });
 
-test("under the unit's directives the same probe reaches no network, socket or file", { skip: systemdRunUsable() ? false : "no per-user systemd here" }, async () => {
+test("under the unit's directives the same probe reaches no network, socket, abstract socket or file", { skip: systemdRunUsable() ? false : "no per-user systemd here" }, async () => {
   const seen = await probe(true);
 
   assert.equal(seen.tcp === "reached", false, `loopback: ${String(seen.tcp)}`);
   assert.equal(seen.unix === "reached", false, `socket: ${String(seen.unix)}`);
+  assert.equal(seen.abstract === "reached", false, `abstract socket: ${String(seen.abstract)}`);
   assert.notEqual(seen.file, "disposable-token");
   assert.equal(seen.secretEnv, false);
   assert.deepEqual((seen.interfaces as string[]).filter((name) => name !== "lo" && name !== "blocked"), []);
@@ -331,4 +337,54 @@ test("under the unit's directives a run that takes more memory than the unit all
   assert.notEqual(beyond.status, 0);
   assert.match(beyond.stderr, /oom-kill/);
   assert.doesNotMatch(beyond.stdout, /allocated/);
+});
+
+test("under the unit's directives the real service runs a transform skill and refuses what a transform cannot be trusted to give", { skip: systemdRunUsable() ? false : "no per-user systemd here" }, async () => {
+  const isolated = await startService(true);
+  try {
+    const library = loadSkills(isolated.transform, SKILLS_DIR);
+    for (const skill of library.skills) assert.deepEqual(await checkExamples(skill, isolated.transform), [], skill.manifest.slug);
+
+    const cases: Record<string, [string, RegExp]> = {
+      "a thrown null": ["export function transform(l: string[]): string[] { throw null; }", /transform threw/],
+      "a thrown undefined": ["export function transform(l: string[]): string[] { throw undefined; }", /transform threw/],
+      "a result that is not JSON": ["export function transform(l: string[]): string[] { return [1n] as unknown as string[]; }", /cannot be sent as JSON/],
+      "a circular result": ["export function transform(l: string[]): string[] { const a: unknown[] = []; a.push(a); return a as unknown as string[]; }", /cannot be sent as JSON/],
+    };
+    for (const [name, [source, message]] of Object.entries(cases)) {
+      const loaded = loadSkills(isolated.transform, withTransform(source));
+      await assert.rejects(runNamed(loaded, "demo", "https://a.com/x"), (err: unknown) => err instanceof SkillError && message.test(err.message), name);
+    }
+  } finally {
+    await isolated.close();
+  }
+});
+
+// Intent: the plan's "generated code must not execute in Tuber's credential-bearing
+// process": what the runner service answers is data from generated code, so a
+// reply of any other shape is an ordinary skill error and never stops the bot.
+test("an answer from the runner that is not a reply is a skill error, not a crash", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "tuber-fake-runner-"));
+  const answers = ["null", "[]", '{"ok":true}', '{"ok":false,"code":"other","error":"x"}', '{"ok":true,"output":"[1', "", '{"ok":true,"output":"[\\"x\\"]","extra":1}'];
+  for (const [index, answer] of answers.entries()) {
+    const path = join(folder, `${index}.sock`);
+    const server = createServer((connection) => connection.on("data", () => {}).on("end", () => connection.end(answer)));
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+    const library = loadSkills(socketTransform(path), SKILLS_DIR);
+    try {
+      await assert.rejects(runNamed(library, "host-summary", "https://a.com/x"), (err: unknown) => err instanceof SkillError && err.code === "failed", answer);
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test("a registry reached through a link, or a skill folder that is one, reads nothing", () => {
+  const real = install(MANIFEST);
+  const link = join(mkdtempSync(join(tmpdir(), "tuber-link-")), "generated");
+  symlinkSync(real, link);
+
+  assert.deepEqual(loadSkills(service.transform, link).skills, []);
+  assert.match(loadSkills(service.transform, link).problems[0]?.reason ?? "", /reached through a link/);
+  assert.deepEqual(loadSkills(service.transform, real).problems, []);
 });

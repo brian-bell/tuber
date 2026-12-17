@@ -38,8 +38,22 @@ async function transform(): Promise<HostReply> {
     return { ok: false, code: "failed", error: "a transform file must export function transform and nothing else" };
   }
   Object.assign(context, { __transform: entry, __input: request.input });
-  const output: unknown = vm.runInContext("JSON.stringify(__transform(JSON.parse(__input)))", context, { timeout });
-  const text = typeof output === "string" ? output : "null";
+  // The guest's own exceptions and results never leave it as objects: it answers
+  // with a string, so nothing it throws or returns is read here.
+  const answer: unknown = vm.runInContext(
+    `(function () {
+      let result;
+      try { result = __transform(JSON.parse(__input)); } catch (err) { return "T"; }
+      try { const json = JSON.stringify(result); return typeof json === "string" ? "J" + json : "N"; } catch (err) { return "N"; }
+    })()`,
+    context,
+    { timeout },
+  );
+  if (answer === "T") return { ok: false, code: "failed", error: "the transform threw" };
+  if (typeof answer !== "string" || !answer.startsWith("J")) {
+    return { ok: false, code: "invalid-output", error: "the transform's result cannot be sent as JSON" };
+  }
+  const text = answer.slice(1);
   if (Buffer.byteLength(text) > LIMITS.transformOutputBytes) {
     return { ok: false, code: "output-too-large", error: "the transform gave too much output" };
   }
@@ -48,20 +62,16 @@ async function transform(): Promise<HostReply> {
 
 async function main(): Promise<void> {
   let reply: HostReply;
+  const started = performance.now();
   try {
     reply = await transform();
-  } catch (err) {
-    if ((err as { code?: string }).code === "ERR_SCRIPT_EXECUTION_TIMEOUT") {
-      reply = { ok: false, code: "timeout", error: "the transform ran out of time" };
-    } else {
-      let message = "the transform threw";
-      try {
-        message += `: ${String((err as { message?: unknown }).message).slice(0, 120)}`;
-      } catch {
-        // A message that cannot be read is not worth more than this.
-      }
-      reply = { ok: false, code: "failed", error: message };
-    }
+  } catch {
+    // Nothing the guest threw is read, not even its type: a deadline is told
+    // by the clock, and anything else is only that the file did not run.
+    reply =
+      performance.now() - started >= LIMITS.transformMs
+        ? { ok: false, code: "timeout", error: "the transform ran out of time" }
+        : { ok: false, code: "failed", error: "the transform file could not be loaded" };
   }
   process.stdout.write(JSON.stringify(reply), () => process.exit(0));
 }

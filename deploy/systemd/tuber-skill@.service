@@ -3,8 +3,8 @@ Description=Tuber's skill runner, for one transform
 CollectMode=inactive-or-failed
 
 [Service]
-# A throwaway account: it owns no file and shares nothing with the agent or the browser.
-DynamicUser=yes
+# An account of its own: it owns no file and shares nothing with the agent or the browser.
+User=tuber-skill
 ExecStart=/opt/tuber/node/bin/node --permission --allow-fs-read=/opt/tuber --experimental-vm-modules --disable-warning=ExperimentalWarning --max-old-space-size=96 --disallow-code-generation-from-strings /opt/tuber/live/current/dist/src/skills/host.js
 StandardInput=socket
 StandardOutput=socket
@@ -16,14 +16,19 @@ TasksMax=16
 LimitNOFILE=64
 LimitCORE=0
 
-# A transform is generated code: no network at all, not even loopback, and none of
-# the agent's files, sockets or the other services' sockets.
+# A transform is generated code. It sees an empty root holding only what node needs
+# to start, so no file or socket of the agent or of any service exists for it; it
+# has no network and no new connection, bind or listen of any kind. The request
+# socket it was started with is the one thing it can talk to.
+TemporaryFileSystem=/:ro
+# No ProtectSystem or ProtectHome, and no DynamicUser: each remounts the real root
+# over the empty one, and the tests show the whole root then visible.
+BindReadOnlyPaths=-/usr -/lib -/lib64 -/bin -/sbin -/etc/ld.so.cache -/opt/tuber
 PrivateNetwork=yes
+PrivateIPC=yes
 RestrictAddressFamilies=AF_UNIX
-InaccessiblePaths=-/etc/tuber -/var/lib/tuber -/run/tuber -/run/tuber-browser.sock -/run/tuber-skill.sock -/home -/root -/srv -/mnt -/media
 NoNewPrivileges=yes
 CapabilityBoundingSet=
-ProtectSystem=strict
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
@@ -41,3 +46,5 @@ LockPersonality=yes
 UMask=0077
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+SystemCallFilter=~connect bind listen accept accept4
+SystemCallErrorNumber=EPERM

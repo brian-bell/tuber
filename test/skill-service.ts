@@ -25,11 +25,13 @@ function hostCommand(): string[] {
 }
 
 // The unit's sandbox directives as systemd-run properties. What differs here is
-// only what a per-user manager cannot do (a throwaway account, the socket as
-// standard input) and the paths of this checkout, never what the unit forbids.
-export function unitProperties(hideExtra: string[] = []): string[] {
-  const skipped = new Set(["DynamicUser", "ExecStart", "StandardInput", "StandardOutput", "StandardError"]);
-  const properties: string[] = [];
+// only what a per-user manager cannot do (its own account, the socket as
+// standard input), where this checkout's node and files are bound in place of
+// /opt/tuber, and a shared /tmp so that the disposable fixtures are hidden by the
+// unit's empty root and nothing else.
+export function unitProperties(): string[] {
+  const skipped = new Set(["User", "ExecStart", "StandardInput", "StandardOutput", "StandardError", "PrivateTmp"]);
+  const properties: string[] = ["-p", "PrivateTmp=no"];
   let inService = false;
   for (const raw of readFileSync(UNIT, "utf8").split("\n")) {
     const line = raw.trim();
@@ -38,8 +40,7 @@ export function unitProperties(hideExtra: string[] = []): string[] {
     const [key, ...rest] = line.split("=");
     if (skipped.has(key!)) continue;
     let value = rest.join("=");
-    // The node under test lives in a home folder, which the unit hides.
-    if (key === "InaccessiblePaths") value = [...value.split(" ").filter((path) => path !== "-/home"), ...hideExtra].join(" ");
+    if (key === "BindReadOnlyPaths") value = value.replace("-/opt/tuber", `${dirname(dirname(process.execPath))} ${ROOT}`);
     properties.push("-p", `${key}=${value}`);
   }
   return properties;

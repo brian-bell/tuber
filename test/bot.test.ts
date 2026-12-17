@@ -25,9 +25,9 @@ before(async () => {
 });
 after(() => service.close());
 
-function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number; ready?: () => void; mailbox?: Gmail; skills?: Skills } = {}) {
+function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number; ready?: () => void; mailbox?: Gmail; skills?: Skills; library?: Library } = {}) {
   const opened: string[] = [];
-  const library = new Library();
+  const library = options.library ?? new Library();
   const chat = new FakeChat();
   const store = ledger();
   if (options.checked !== false) store.recordCheck("anthropic:claude-opus-5-5", suiteVersion(), true, "2026-12-15T00:00:00Z");
@@ -515,22 +515,60 @@ test("a repair closes an open delete question like any other message", async () 
 
 // Intent: the TUBE-40 plan, "invoke them with /skill run <slug>", with "a plain
 // link uses no model" and "only the owner's next chat message can confirm" kept.
-test("/skill run answers the owner with a plain-text preview, using no model and saving nothing", async () => {
-  const { bot, chat, library, model } = setup();
+// Every method the bot calls on the library, so a skill that touches it is seen.
+function watched(): { library: Library; touched: string[] } {
+  const touched: string[] = [];
+  const target = new Library();
+  const library = new Proxy(target, {
+    get(object, key, receiver) {
+      const value = Reflect.get(object, key, receiver) as unknown;
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        touched.push(String(key));
+        return (value as (...a: unknown[]) => unknown).apply(object, args);
+      };
+    },
+  });
+  return { library, touched };
+}
 
+test("/skill run answers with a plain-text preview, through no model and no library call", async () => {
+  const { library, touched } = watched();
+  const { bot, chat, model } = setup({ library });
+
+  // numbered-links runs inside the bot; host-summary is the one that starts the skill runner.
   await bot.handle(chat.says("/skill run numbered-links https://paulgraham.com/greatwork.html https://paulgraham.com/greatwork.html https://example.com/a"));
+  await bot.handle(chat.says("/skill run numbered-links no links here"));
   await bot.handle(chat.says("/skill run host-summary https://www.a.com/1 http://[2001:db8::1]/2 https://a.com/3"));
   await bot.handle(chat.says("/skill run missing-skill hello"));
 
   assert.deepEqual(chat.texts, [
     "Numbered links (preview, nothing saved)\n1. https://paulgraham.com/greatwork.html\n2. https://example.com/a",
+    "Numbered links (preview, nothing saved)\nNothing to show.",
     "Links by site (preview, nothing saved)\na.com: 2\n[2001:db8::1]: 1",
     "There is no skill called missing-skill. /skill list shows what is installed.",
   ]);
-  assert.deepEqual(chat.sent.map((message) => message.plain), [true, true, true]);
-  assert.deepEqual(library.submitted, []);
-  assert.deepEqual(library.deleted, []);
+  assert.deepEqual(chat.sent.map((message) => message.plain), [true, true, true, true]);
+  assert.deepEqual(touched, []);
   assert.equal(model.doGenerateCalls.length, 0);
+});
+
+test("a transform that throws nothing readable or returns what cannot be sent is refused through the bot", async () => {
+  const cases: [string, string][] = [
+    ["throw null;", "demo did not run: step 2 (transform): the transform threw."],
+    ["throw undefined;", "demo did not run: step 2 (transform): the transform threw."],
+    ["return [1n] as unknown as string[];", "demo did not run: step 2 (transform): the transform's result cannot be sent as JSON."],
+  ];
+  for (const [body, reply] of cases) {
+    const { library, touched } = watched();
+    const skills = loadSkills(service.transform, withTransform(`export function transform(links: string[]): string[] { ${body} }`));
+    const { bot, chat } = setup({ skills, library });
+
+    await bot.handle(chat.says("/skill run demo https://a.com/x"));
+
+    assert.deepEqual(chat.texts, [reply], body);
+    assert.deepEqual(touched, [], body);
+  }
 });
 
 test("a skill whose transform gives output that is not plain lines is refused through the bot, and nothing from it is shown", async () => {
