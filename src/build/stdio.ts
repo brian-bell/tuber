@@ -13,12 +13,13 @@ export function readRequestLine(stream: NodeJS.ReadableStream, limit: number): P
       if (done) return;
       text += decoder.write(chunk);
       const end = text.indexOf("\n");
-      if (end >= 0) {
-        done = true;
-        resolve(text.slice(0, end));
-      } else if (text.length > limit) {
+      // The limit holds for the line however its newline arrives.
+      if (Buffer.byteLength(end >= 0 ? text.slice(0, end) : text) > limit) {
         done = true;
         reject(new Error("the request is too large"));
+      } else if (end >= 0) {
+        done = true;
+        resolve(text.slice(0, end));
       }
     });
     stream.on("end", () => !done && reject(new Error("the request has no end")));

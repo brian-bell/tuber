@@ -29,12 +29,14 @@ function token(): string | undefined {
 async function main(): Promise<void> {
   const bin = process.env.TUBER_CLAUDE_BIN;
   const home = process.env.TUBER_CLAUDE_HOME;
+  const markFile = process.env.TUBER_CLAUDE_OVERAGE_MARK ?? "/etc/tuber-claude/no-overage";
   const credentials = token();
   // The unit's own settings, read before the environment is judged and not part
   // of what Claude Code is given.
   const environment = { ...process.env };
   delete environment.TUBER_CLAUDE_BIN;
   delete environment.TUBER_CLAUDE_HOME;
+  delete environment.TUBER_CLAUDE_OVERAGE_MARK;
   delete environment.CREDENTIALS_DIRECTORY;
   let reply: LauncherReply;
   try {
@@ -44,7 +46,7 @@ async function main(): Promise<void> {
     // Anything arriving or ending on the connection after the request is the
     // caller leaving.
     onHangup(process.stdin, () => gone.abort());
-    reply = await runClaude(request, { bin, home, token: credentials, environment, signal: gone.signal });
+    reply = await runClaude(request, { bin, home, markFile, token: credentials, environment, signal: gone.signal });
   } catch {
     reply = { ok: false, stop: "failed", message: "the launcher could not read a request" };
   }

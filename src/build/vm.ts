@@ -44,7 +44,10 @@ const unavailable = (message: string): CheckReply => ({ ok: false, message });
 // A result is trusted only when it is the guest's last word: complete, of the
 // exact shape, and for the bytes this host sent.
 export function parseSerial(serial: string, expectedDigest: string): CheckReply {
-  const line = serial.split("\n").reverse().find((l) => l.startsWith("TUBER-RESULT "));
+  // Only a finished line counts: output cut off mid-line is not a result.
+  const lines = serial.split("\n");
+  lines.pop();
+  const line = lines.reverse().find((l) => l.startsWith("TUBER-RESULT "));
   if (!line) return unavailable("the guest gave no result");
   let answer;
   try {
@@ -71,7 +74,8 @@ export async function checkInVm(
     return await new Promise<CheckReply>((resolve) => {
       if (options.signal.aborted) return resolve(unavailable("cancelled"));
       const child = spawn(options.qemu, qemuArgs(options.image, file), { env: {}, stdio: ["ignore", "pipe", "ignore"] });
-      let serial = "";
+      const serial: Buffer[] = [];
+      let bytes = 0;
       let cut: string | undefined;
       let exited = false;
       const end = (why: string) => {
@@ -88,16 +92,16 @@ export async function checkInVm(
         options.signal.removeEventListener("abort", abort);
         resolve(reply);
       };
-      child.stdout.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => {
-        serial += chunk;
-        if (serial.length > MAX_SERIAL_BYTES) end("the guest wrote too much");
+      child.stdout.on("data", (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes > MAX_SERIAL_BYTES) return end("the guest wrote too much");
+        serial.push(chunk);
       });
       child.on("error", () => done(unavailable("the guest could not be started")));
       child.on("close", (code) => {
         if (cut) return done(unavailable(cut));
         if (code !== 0) return done(unavailable("the guest did not stop cleanly"));
-        done(parseSerial(serial, editsDigest(parsed.data)));
+        done(parseSerial(Buffer.concat(serial).toString("utf8"), editsDigest(parsed.data)));
       });
     });
   } finally {

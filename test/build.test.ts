@@ -13,7 +13,7 @@ import { parseEdits, patchDigest, renderPatch, type Edits } from "../src/build/e
 import { BUILD_LIMITS } from "../src/build/limits.js";
 import { firstPrompt } from "../src/build/prompt.js";
 import { BuildQueue, type Claimed, type Job } from "../src/build/queue.js";
-import { BuildService } from "../src/build/service.js";
+import { BuildService, expireBuilds } from "../src/build/service.js";
 import { parseCommand } from "../src/command.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
@@ -122,6 +122,7 @@ function setup(options: { launcher?: Launcher; checker?: Checker; build?: boolea
     chat,
     stateDir: state,
     skillsDir: SKILLS_DIR,
+    base: BASE,
     ...(options.wallMs ? { wallMs: options.wallMs } : {}),
     ...(options.now ? { now: options.now } : {}),
   });
@@ -560,4 +561,126 @@ test("/build is parsed only from its explicit form", () => {
   for (const text of ["build make a skill", "can you /build a thing", "make me a skill"]) {
     assert.equal(parseCommand(text).kind === "build", false, text);
   }
+});
+
+// Two updates in one poll, in the owner's order: a cancel then the same ask again.
+function batch(chat: FakeChat, updates: ReturnType<FakeChat["says"]>[], stop: AbortController) {
+  let served = false;
+  chat.getUpdates = async () => {
+    if (served) return stop.abort(), [];
+    served = true;
+    return updates;
+  };
+}
+
+test("an update whose build intake fails is read again, and neither cursor passes it", async () => {
+  const { bot, chat, store, build } = setup();
+  const typed = chat.says("/build list the first links");
+  const offsets: (number | undefined)[] = [];
+  const stop = new AbortController();
+  let polls = 0;
+  chat.getUpdates = async (offset) => {
+    offsets.push(offset);
+    return ++polls <= 2 ? [typed] : (stop.abort(), []);
+  };
+  const real = build.submit.bind(build);
+  let failed = false;
+  build.submit = (input) => {
+    if (!failed) {
+      failed = true;
+      throw new Error("the ledger is locked");
+    }
+    return real(input);
+  };
+
+  await bot.listen(stop.signal);
+
+  assert.deepEqual(offsets, [0, 0, typed.update_id + 1], "the failed update was fetched again from the same place");
+  assert.equal(jobs(store), 1, "and made one job when it went through");
+});
+
+test("build commands change the queue in the order the owner sent them", async () => {
+  const { bot, chat, queue, store } = setup();
+  await bot.handle(chat.says("/build list the first links"));
+  const first = /bj_[0-9a-f]{12}/.exec(chat.texts[0]!)![0];
+  const stop = new AbortController();
+  batch(chat, [chat.says(`/build cancel ${first}`), chat.says("/build list the first links")], stop);
+
+  await bot.listen(stop.signal);
+
+  assert.equal(queue.get(first, OWNER)!.state, "cancelled");
+  assert.equal(jobs(store), 2, "the repeat after the cancel is a new job, not a join of the cancelled one");
+  assert.match(chat.texts.at(-1)!, /^Queued as bj_/);
+});
+
+test("a forwarded or inline-bot /build cancel cancels nothing, while its status still answers", async () => {
+  const { bot, chat, queue } = setup();
+  await bot.handle(chat.says("/build list the first links"));
+  const id = /bj_[0-9a-f]{12}/.exec(chat.texts[0]!)![0];
+
+  for (const mark of ["forward_origin", "via_bot"] as const) {
+    const update = chat.says(`/build cancel ${id}`);
+    (update.message as unknown as Record<string, unknown>)[mark] = mark === "via_bot" ? { id: 1, is_bot: true } : { type: "user" };
+    await bot.handle(update);
+  }
+  const status = chat.says(`/build status ${id}`);
+  status.message!.forward_origin = { type: "user" };
+  await bot.handle(status);
+
+  assert.equal(queue.get(id, OWNER)!.state, "queued");
+  assert.match(chat.texts.at(-1)!, /is waiting/);
+});
+
+test("a check that reports another commit of main than the one pinned is not a checked patch", async () => {
+  const { bot, chat, queue, build } = setup({
+    checker: async (edits) => ({ ok: true, passed: true, diagnostics: "", base: "f".repeat(40), editsDigest: editsDigest(edits) }),
+  });
+  await bot.handle(chat.says("/build list the first links"));
+  const id = /bj_[0-9a-f]{12}/.exec(chat.texts[0]!)![0];
+
+  await build.run(take(queue));
+
+  const job = queue.get(id, OWNER)!;
+  assert.equal(job.state, "stopped");
+  assert.match(job.reason, /other than the one this release pins/);
+  assert.equal(job.digest, null);
+});
+
+test("a check that could not be made never sends the request to Claude again", async () => {
+  let calls = 0;
+  const { bot, chat, queue, build } = setup({
+    launcher: async (request, signal) => (calls++, answers(GOOD).launcher(request, signal)),
+    checker: async () => ({ ok: false, message: "the guest could not be started" }),
+  });
+  await bot.handle(chat.says("/build list the first links"));
+  const id = /bj_[0-9a-f]{12}/.exec(chat.texts[0]!)![0];
+
+  await build.run(take(queue));
+
+  assert.equal(calls, 1);
+  assert.equal(queue.get(id, OWNER)!.state, "stopped");
+});
+
+test("a fault while the build route starts is logged and does not stop the loop's caller", async () => {
+  const { queue, build } = setup();
+  queue.interrupted = () => {
+    throw new Error("the ledger is locked");
+  };
+  const stop = new AbortController();
+  stop.abort();
+
+  await build.drain(stop.signal);
+});
+
+test("patches past their keeping time are removed by expireBuilds with no build service at all", () => {
+  const { queue, state, store } = setup();
+  const now = Date.now();
+  store.database.prepare("INSERT INTO build_jobs (id, owner_id, chat_id, ask, ask_hash, state, reason, calls, created_at, finished_at, digest, base) VALUES ('bj_aaaaaaaaaaaa', ?, ?, '', '', 'checked', 'ok', 1, ?, ?, 'd', 'b')").run(OWNER, OWNER, now - 9 * 86_400_000, now - 8 * 86_400_000);
+  mkdirSync(join(state, "builds", "bj_aaaaaaaaaaaa"), { recursive: true });
+  writeFileSync(join(state, "builds", "bj_aaaaaaaaaaaa", "patch.diff"), "x");
+
+  expireBuilds(queue, state, now);
+
+  assert.equal(existsSync(join(state, "builds", "bj_aaaaaaaaaaaa")), false);
+  assert.equal(queue.get("bj_aaaaaaaaaaaa", OWNER), undefined);
 });

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { claudeArgs, claudeEnv, OVERAGE_MARK, REQUEST, runClaude, StreamJudge, type LauncherReply } from "../src/build/claude.js";
+import { claudeArgs, claudeEnv, overageMark, REQUEST, runClaude, StreamJudge, type LauncherReply } from "../src/build/claude.js";
 import { editsDigest } from "../src/build/check.js";
 import { socketChecker, socketLauncher } from "../src/build/clients.js";
 import { EDITS_JSON_SCHEMA } from "../src/build/edits.js";
@@ -64,15 +64,18 @@ process.stdin.on("end", () => {
 }
 
 const request = (scenario: string, timeoutMs = 10_000) => ({ prompt: `SCENARIO: ${scenario}\nwrite a skill`, schema: EDITS_JSON_SCHEMA as Record<string, unknown>, timeoutMs });
-// A home where the owner has verified paid overage off for the pinned version.
-const home = () => {
-  const dir = mkdtempSync(join(tmpdir(), "launcher-home-"));
-  writeFileSync(join(dir, OVERAGE_MARK), `${CLAUDE_VERSION}\n`);
-  return dir;
+// The default token of these runs, and the file where the rollout has verified
+// paid overage off for the pinned version and that token.
+const TOKEN = "sub-token-for-claude-only";
+const markFor = (token: string, text = overageMark(token)) => {
+  const file = join(mkdtempSync(join(tmpdir(), "overage-mark-")), "no-overage");
+  writeFileSync(file, `${text}\n`);
+  return file;
 };
+const home = () => mkdtempSync(join(tmpdir(), "launcher-home-"));
 const clean = { PATH: process.env.PATH ?? "" };
 const run = (fake: ReturnType<typeof fakeClaude>, scenario: string, options: { environment?: NodeJS.ProcessEnv; timeoutMs?: number; signal?: AbortSignal; token?: string } = {}) =>
-  runClaude(request(scenario, options.timeoutMs), { bin: fake.bin, home: home(), environment: options.environment ?? clean, signal: options.signal ?? new AbortController().signal, ...(options.token ? { token: options.token } : {}) });
+  runClaude(request(scenario, options.timeoutMs), { bin: fake.bin, home: home(), markFile: markFor(options.token ?? TOKEN), token: options.token ?? TOKEN, environment: options.environment ?? clean, signal: options.signal ?? new AbortController().signal });
 
 test("a call runs Claude Code in restricted print mode, tools and settings off, with only its own environment", async () => {
   const fake = fakeClaude();
@@ -159,6 +162,14 @@ test("an abort ends a running call", async () => {
   assert.throws(() => process.kill(fake.record()!.pid, 0));
 });
 
+// The environment systemd gives the launcher: the sign-in token in its credentials
+// folder and the root-owned mark verifying paid overage off for that token.
+function launcherEnv(bin: string): NodeJS.ProcessEnv {
+  const credentials = mkdtempSync(join(tmpdir(), "launcher-credentials-"));
+  writeFileSync(join(credentials, "claude-token"), TOKEN);
+  return { ...clean, TUBER_CLAUDE_BIN: bin, TUBER_CLAUDE_HOME: home(), CREDENTIALS_DIRECTORY: credentials, TUBER_CLAUDE_OVERAGE_MARK: markFor(TOKEN) };
+}
+
 // The launcher as systemd runs it: a connection becomes its standard input and output.
 function listen(env: NodeJS.ProcessEnv, program = DIST): Promise<{ path: string; server: Server }> {
   const path = join(mkdtempSync(join(tmpdir(), "launcher-sock-")), "claude.sock");
@@ -171,7 +182,7 @@ function listen(env: NodeJS.ProcessEnv, program = DIST): Promise<{ path: string;
 
 test("over the socket: an answer comes back, and closing the connection ends the call", async () => {
   const fake = fakeClaude();
-  const { path, server } = await listen({ ...clean, TUBER_CLAUDE_BIN: fake.bin, TUBER_CLAUDE_HOME: home() });
+  const { path, server } = await listen(launcherEnv(fake.bin));
   try {
     const call = socketLauncher(path);
     const answered: LauncherReply = await call(request("ok"), new AbortController().signal);
@@ -179,7 +190,7 @@ test("over the socket: an answer comes back, and closing the connection ends the
 
     const hung = fakeClaude();
     server.close();
-    const second = await listen({ ...clean, TUBER_CLAUDE_BIN: hung.bin, TUBER_CLAUDE_HOME: home() });
+    const second = await listen(launcherEnv(hung.bin));
     try {
       const abort = new AbortController();
       const pending = socketLauncher(second.path)(request("hang"), abort.signal);
@@ -243,16 +254,21 @@ test("the launcher request is bounded and the call is given a minimal environmen
   assert.equal(claudeEnv("/h", undefined).CLAUDE_CODE_OAUTH_TOKEN, undefined);
 });
 
-test("no call is made until paid overage is verified off for this version, and a result needs a stated sign-in", async () => {
-  for (const mark of [undefined, "2.1.350\n", ""]) {
+test("no call is made until paid overage is verified off for this version and this token, and a result needs a stated sign-in", async () => {
+  const cases: [string, string, string | undefined][] = [
+    ["no file", join(tmpdir(), "no-such-overage-mark"), TOKEN],
+    ["another version", markFor(TOKEN, overageMark(TOKEN).replace(CLAUDE_VERSION, "2.1.350")), TOKEN],
+    ["another token", markFor(TOKEN), "a-replaced-token"],
+    ["empty file", markFor(TOKEN, ""), TOKEN],
+    ["no token to name", markFor(TOKEN), undefined],
+  ];
+  for (const [name, markFile, token] of cases) {
     const fake = fakeClaude();
-    const dir = mkdtempSync(join(tmpdir(), "launcher-home-"));
-    if (mark !== undefined) writeFileSync(join(dir, OVERAGE_MARK), mark);
 
-    const outcome = await runClaude(request("ok"), { bin: fake.bin, home: dir, environment: clean, signal: new AbortController().signal });
+    const outcome = await runClaude(request("ok"), { bin: fake.bin, home: home(), markFile, ...(token ? { token } : {}), environment: clean, signal: new AbortController().signal });
 
-    assert.equal((outcome as { stop: string }).stop, "overage", String(mark));
-    assert.equal(fake.record(), undefined, "Claude Code was not started");
+    assert.equal((outcome as { stop: string }).stop, "overage", name);
+    assert.equal(fake.record(), undefined, `${name}: Claude Code was not started`);
   }
   const judge = new StreamJudge();
   judge.push('{"type":"result","subtype":"success","is_error":false,"structured_output":{"slug":"x"}}');
@@ -327,6 +343,7 @@ test("over the check service's socket, cancelling ends the guest and removes its
 
     writeFileSync(join(qemu.dir, "mode"), "hang");
     const abort = new AbortController();
+    rmSync(join(qemu.dir, "pid.txt"), { force: true });
     const pending = socketChecker(path, 20_000)(EDITS, abort.signal);
     while (qemu.read("mode") !== "hang" || !existsSync(join(qemu.dir, "pid.txt")) || qemu.read("pid.txt") === "") await new Promise((resolve) => setTimeout(resolve, 20));
     const before = qemu.read("pid.txt").trim();
@@ -334,7 +351,7 @@ test("over the check service's socket, cancelling ends the guest and removes its
     const input = qemu.read("file.txt").trim();
     abort.abort();
     assert.equal((await pending).ok, false);
-    for (let wait = 0; wait < 50 && (existsSync(input) || isAlive(Number(qemu.read("pid.txt").trim()))); wait++) await new Promise((resolve) => setTimeout(resolve, 100));
+    // No waiting: the caller is told only once the service has torn the guest down.
     assert.equal(existsSync(input), false, "the input is gone");
     assert.equal(isAlive(Number(qemu.read("pid.txt").trim())), false, `the guest ${before} is gone`);
   } finally {
@@ -394,4 +411,78 @@ test("a request line is decoded as a stream, so a character split between chunks
   stream.write(bytes.subarray(cut));
 
   assert.equal(await line, '{"ask":"café ☕"}');
+});
+
+// A service on a socket that answers as `behave` says, and records when its
+// client's half-close arrived and when it finished closing.
+function wireServer(behave: (socket: import("node:net").Socket, log: { left?: number; closed?: number }) => void): Promise<{ path: string; server: Server; log: { left?: number; closed?: number } }> {
+  const path = join(mkdtempSync(join(tmpdir(), "wire-sock-")), "s.sock");
+  const log: { left?: number; closed?: number } = {};
+  // As systemd gives a service its connection: a caller's half-close is not the end of the service's side.
+  const server = createServer({ allowHalfOpen: true }, (socket) => {
+    socket.on("error", () => {});
+    socket.resume();
+    behave(socket, log);
+  });
+  return new Promise((resolve) => server.listen(path, () => resolve({ path, server, log })));
+}
+
+test("a cancelled call is over for the caller only after the service has finished tearing down", async () => {
+  const wire = await wireServer((socket, log) => {
+    socket.on("end", () => {
+      log.left = Date.now();
+      setTimeout(() => {
+        log.closed = Date.now();
+        socket.end('{"ok":false,"stop":"cancelled","message":"cancelled"}\n');
+      }, 300);
+    });
+  });
+  try {
+    const abort = new AbortController();
+    const pending = socketLauncher(wire.path)(request("hang"), abort.signal);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    abort.abort();
+
+    const reply = await pending;
+    const returned = Date.now();
+
+    assert.equal((reply as { stop: string }).stop, "cancelled");
+    assert.ok(wire.log.closed !== undefined && returned >= wire.log.closed, "the caller waited for the service's teardown");
+  } finally {
+    wire.server.close();
+  }
+});
+
+test("an answer is one whole line within the cap: cut-short, doubled and oversized answers are not answers", async () => {
+  const answers: [string, string][] = [
+    ["cut short", '{"ok":true,"passed":true'],
+    ["two lines", '{"ok":false,"message":"a"}\n{"ok":false,"message":"b"}\n'],
+    ["oversized", `${"x".repeat(300_000)}\n`],
+  ];
+  for (const [name, text] of answers) {
+    const wire = await wireServer((socket) => socket.end(text));
+    try {
+      const checked = await socketChecker(wire.path, 5_000)(EDITS, new AbortController().signal);
+      assert.equal(checked.ok, false, `check: ${name}`);
+      const launched = await socketLauncher(wire.path)(request("ok"), new AbortController().signal);
+      assert.equal(launched.ok, false, `launcher: ${name}`);
+    } finally {
+      wire.server.close();
+    }
+  }
+});
+
+test("a request line over the limit is refused even when its newline arrives in the same chunk", async () => {
+  const stream = new PassThrough();
+  const line = readRequestLine(stream, 10);
+
+  stream.write(`${"x".repeat(50)}\n`);
+
+  await assert.rejects(line, /too large/);
+});
+
+test("a guest's result counts only when its line was finished", () => {
+  const result = `TUBER-RESULT ${JSON.stringify({ passed: true, diagnostics: "", base: "a".repeat(40), editsDigest: "b".repeat(64) })}`;
+  assert.equal(parseSerial(`${result}\n`, "b".repeat(64)).ok, true);
+  assert.equal(parseSerial(result, "b".repeat(64)).ok, false);
 });

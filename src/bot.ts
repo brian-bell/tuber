@@ -203,20 +203,25 @@ export class Bot {
   private typedCommand(message: TelegramMessage): Command {
     let command = parseCommand(textOf(message));
     const typed = message.forward_origin === undefined && message.forward_date === undefined && message.via_bot === undefined;
-    if (!typed && command.kind === "skill") command = { kind: "skill", action: "forwarded" };
-    if (!typed && command.kind === "build" && command.action === "start") command = { kind: "build", action: "forwarded" };
+    // Listing skills and reading a job's status change nothing, so they answer
+    // whoever wrote the message.
+    if (!typed && command.kind === "skill" && command.action === "run") command = { kind: "skill", action: "forwarded" };
+    if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel")) command = { kind: "build", action: "forwarded" };
     return command;
   }
 
-  // The durable part of a build request, done before the cursor moves past its
-  // update: a crash after it replays the update onto the same job, and a crash
-  // before it replays the update onto a new one. Nothing else is done here.
+  // Every change a build command makes to the queue, done in Telegram order and
+  // before the cursor moves past its update: a crash after it replays the update
+  // onto the same job, and a crash before it replays the update onto a new one.
+  // Its answer is what the owner is told; nothing else is done here.
   admit(update: TelegramUpdate): string | undefined {
     const message = update.message;
     const service = this.deps.build;
     if (!message || !service || message.chat.type !== "private" || message.from?.id !== this.deps.ownerId) return undefined;
     const command = this.typedCommand(message);
-    if (command.kind !== "build" || command.action !== "start") return undefined;
+    if (command.kind !== "build") return undefined;
+    if (command.action === "cancel") return service.cancel(command.id, this.deps.ownerId);
+    if (command.action !== "start") return undefined;
     return service.submit({
       source: `telegram:${this.deps.config.telegramToken?.split(":")[0] ?? ""}:${update.update_id}`,
       ownerId: this.deps.ownerId,
@@ -238,7 +243,6 @@ export class Bot {
       case "status":
         return service.status(command.id, this.deps.ownerId);
       case "cancel":
-        return service.cancel(command.id, this.deps.ownerId);
       case "start":
         return intake ?? "That request was not saved, so nothing was queued.";
     }
@@ -383,11 +387,12 @@ export class Bot {
           ready = true;
         }
         for (const update of updates) {
-          offset = update.update_id + 1;
-          // A build request is saved first, so the cursor never passes an update
-          // whose job was not written. Then the cursor, before handling: a crash
-          // must not replay a "yes" after restart.
+          // A build command is saved first, so neither cursor passes an update
+          // whose effect was not written; a failure here polls the update again.
+          // Then the cursor, before handling: a crash must not replay a "yes"
+          // after restart.
           const intake = this.admit(update);
+          offset = update.update_id + 1;
           this.deps.ledger.setSetting(cursor, String(offset));
           void this.handle(update, intake);
         }

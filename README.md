@@ -78,14 +78,20 @@ holds your Claude subscription sign-in: pinned to one version, in restricted pri
 mode with tools, settings, plugins and sessions off, and never with an API key.
 It stops at the plan limit, at a sign-in that has lapsed, and when Claude Code
 reports paid overage in use, and no other provider is tried. Claude Code says so
-only once a call is under way, so the launcher makes no call until the
-`no-overage-verified` file in its home names the pinned version, which the rollout
-writes after checking that the account has paid overage off. What it returns is only the files of
+only once a call is under way, and Tuber cannot see the account's settings, so
+the launcher makes no call until a root-owned file it cannot write,
+`/etc/tuber-claude/no-overage`, names the pinned version and the sha256 of the
+subscription token it was given (made with `claude setup-token`). You write that
+file after confirming in the Claude account's own settings that extra paid usage is
+off; a new version or a new token needs it written again, and without it the
+route stays off. What it returns is only the files of
 one new skill, which are checked and sent to an offline test VM, run by
 `tuber-build-check@.service` as an account of its own with KVM and no credentials,
 with no network and no shared folder. A job ends as a checked patch kept privately
 under the state folder for seven days, with the commit of main it was checked
-against and the digest of the files checked; nothing is published, and you apply
+against and the digest of the files checked. `TUBER_BUILD_BASE` names the commit
+the check's image was made from, and a check that reports another is refused.
+Expired patches are removed even while the route is off. Nothing is published, and you apply
 it yourself. Setup copies the service files but does not
 enable them, create the account or turn the route on.
 

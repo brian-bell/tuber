@@ -21,6 +21,9 @@ export interface BuildDeps {
   wallMs?: number;
   // The release's own skills: examples to show Claude and slugs a build must not reuse.
   skillsDir: string;
+  // The commit of main the offline check's image is pinned to by the rollout; a
+  // check that reports another is not a check of this release's tree.
+  base: string;
   now?: () => number;
 }
 
@@ -103,10 +106,15 @@ export class BuildService {
 
   // Runs until the signal: one job at a time, as the daily start limit allows.
   async drain(signal: AbortSignal): Promise<void> {
-    for (const job of this.deps.queue.interrupted(this.now)) {
-      await this.tell(job, `${job.id} was interrupted by a restart. Its result is unknown, so it was not run again.`);
+    // A fault here is the build route's alone: chat goes on without it.
+    try {
+      for (const job of this.deps.queue.interrupted(this.now)) {
+        await this.tell(job, `${job.id} was interrupted by a restart. Its result is unknown, so it was not run again.`);
+      }
+      this.expire();
+    } catch (err) {
+      log(`build startup failed: ${errorText(err)}`);
     }
-    this.expire();
     while (!signal.aborted) {
       try {
         this.expire();
@@ -123,16 +131,7 @@ export class BuildService {
   // Removes what is past its keeping time, and any patch folder that no job
   // owns or that was left half written by a stop.
   private expire(): void {
-    const builds = join(this.deps.stateDir, "builds");
-    for (const id of this.deps.queue.purge(this.now)) rmSync(join(builds, id), { recursive: true, force: true });
-    const owned = this.deps.queue.patches();
-    let names: string[] = [];
-    try {
-      names = readdirSync(builds);
-    } catch {
-      return;
-    }
-    for (const name of names) if (!owned.has(name)) rmSync(join(builds, name), { recursive: true, force: true });
+    expireBuilds(this.deps.queue, this.deps.stateDir, this.now);
   }
 
   async run(job: Job, outer?: AbortSignal): Promise<void> {
@@ -177,6 +176,7 @@ export class BuildService {
         if (signal.aborted) continue;
         // A check that could not be made is nothing new files can fix: no call is spent on it.
         if (!check.ok) return void (await end("stopped", `the offline check could not be made: ${check.message}.`));
+        if (check.base !== this.deps.base) return void (await end("stopped", "the offline check ran against a commit of main other than the one this release pins."));
         if (check.editsDigest !== editsDigest(parsed.edits)) return void (await end("stopped", "the offline check did not report the files it was given."));
         if (!check.passed) {
           prompt = repairPrompt(first, `the offline check failed:\n${cleanDiagnostics(check.diagnostics)}`);
@@ -215,4 +215,20 @@ export class BuildService {
     renameSync(partial, folder);
     return digest;
   }
+}
+
+// Removes what is past its keeping time, and any patch folder that no job owns
+// or that was left half written by a stop. It needs no Claude call and no
+// service, so it runs whether or not the build route is on.
+export function expireBuilds(queue: BuildQueue, stateDir: string, now: number): void {
+  const builds = join(stateDir, "builds");
+  for (const id of queue.purge(now)) rmSync(join(builds, id), { recursive: true, force: true });
+  const owned = queue.patches();
+  let names: string[] = [];
+  try {
+    names = readdirSync(builds);
+  } catch {
+    return;
+  }
+  for (const name of names) if (!owned.has(name)) rmSync(join(builds, name), { recursive: true, force: true });
 }

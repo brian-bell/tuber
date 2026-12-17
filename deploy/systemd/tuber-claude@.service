@@ -7,6 +7,10 @@ CollectMode=inactive-or-failed
 # owns nothing of Tuber's and Tuber's account cannot read its home.
 User=tuber-claude
 Environment=TUBER_CLAUDE_BIN=/opt/tuber-claude/claude TUBER_CLAUDE_HOME=/var/lib/tuber-claude
+# Root-owned and read-only here: the file that says paid overage is off for this
+# token, which the call itself could otherwise write. Only the rollout writes it.
+Environment=TUBER_CLAUDE_OVERAGE_MARK=/etc/tuber-claude/no-overage
+LoadCredential=claude-token:/etc/tuber-claude/claude-token
 ExecStart=/opt/tuber/node/bin/node --disable-warning=ExperimentalWarning /opt/tuber/live/current/dist/src/build/launcher.js
 StandardInput=socket
 StandardOutput=socket
@@ -22,7 +26,7 @@ LimitCORE=0
 # the network, and its own home. The files and sockets of the agent, of the
 # browser and skill services and of the setup are not there.
 TemporaryFileSystem=/:ro
-BindReadOnlyPaths=-/usr -/lib -/lib64 -/bin -/sbin -/etc/ld.so.cache -/etc/ssl -/etc/ca-certificates -/etc/resolv.conf -/etc/hosts -/etc/nsswitch.conf -/etc/host.conf -/etc/localtime -/run/systemd/resolve -/opt/tuber -/opt/tuber-claude
+BindReadOnlyPaths=-/usr -/lib -/lib64 -/bin -/sbin -/etc/ld.so.cache -/etc/ssl -/etc/ca-certificates -/etc/resolv.conf -/etc/hosts -/etc/nsswitch.conf -/etc/host.conf -/etc/localtime -/run/systemd/resolve -/opt/tuber -/opt/tuber-claude -/etc/tuber-claude
 BindPaths=/var/lib/tuber-claude
 # Private networks, the tailnet and the host's own link-local range are not
 # reachable. Naming Claude's own hosts needs the host firewall, by account: the

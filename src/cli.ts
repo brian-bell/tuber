@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Bot } from "./bot.js";
 import { socketChecker, socketLauncher } from "./build/clients.js";
 import { BuildQueue } from "./build/queue.js";
-import { BuildService } from "./build/service.js";
+import { BuildService, expireBuilds } from "./build/service.js";
 import { loadConfig, type Config } from "./config.js";
 import { DeleteGate } from "./gate.js";
 import { GmailClient } from "./gmail.js";
@@ -257,17 +257,37 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     const runtime = env.RUNTIME_DIRECTORY;
     const chat = new TelegramClient(config.telegramUrl, config.telegramToken);
     // Only when the owner has turned the route on, with the launcher and the
-    // offline check installed beside it.
-    const build = config.build
-      ? new BuildService({
-          queue: new BuildQueue(ledger.database),
+    // offline check installed beside it. A fault in setting it up leaves chat
+    // running with the route off.
+    let build: BuildService | undefined;
+    let expiry: NodeJS.Timeout | undefined;
+    try {
+      const queue = new BuildQueue(ledger.database);
+      // Private patches expire whether or not builds are on.
+      const expire = () => {
+        try {
+          expireBuilds(queue, config.stateDir, Date.now());
+        } catch (err) {
+          log(`build cleanup failed: ${errorText(err)}`);
+        }
+      };
+      expire();
+      expiry = setInterval(expire, 60 * 60_000);
+      expiry.unref();
+      if (config.build) {
+        build = new BuildService({
+          queue,
           launcher: socketLauncher(config.claudeSocket),
           checker: socketChecker(config.buildCheckSocket, 12 * 60_000),
           chat,
           stateDir: config.stateDir,
           skillsDir: SKILLS_DIR,
-        })
-      : undefined;
+          base: config.buildBase!,
+        });
+      }
+    } catch (err) {
+      log(`build setup failed: ${errorText(err)}`);
+    }
     const bot = new Bot({
       ...(build ? { build } : {}),
       ...(runtime ? { ready: () => writeFileSync(join(runtime, "ready"), COMMIT) } : {}),
@@ -284,9 +304,10 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     const stop = new AbortController();
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => stop.abort());
     log("tuber is listening");
-    const building = build?.drain(stop.signal);
+    const building = build?.drain(stop.signal).catch((err) => log(`build route stopped: ${errorText(err)}`));
     await bot.listen(stop.signal);
     await building;
+    clearInterval(expiry);
     return 0;
   } finally {
     ledger.close();

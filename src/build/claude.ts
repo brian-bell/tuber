@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -134,19 +135,28 @@ export interface RunOptions {
   // The launcher's own home, which holds Claude Code's sign-in.
   home: string;
   token?: string | undefined;
+  // The root-owned file that verifies paid overage off; see overageVerified.
+  markFile: string;
   environment?: NodeJS.ProcessEnv;
   signal: AbortSignal;
 }
 
-// Whether the owner has verified, for this account and this Claude Code version,
-// that paid overage is off. Claude Code tells of overage only once a call is
-// under way, which is too late to be the only guard, so an unattended call is not
-// started without this mark, which only the rollout writes.
-export const OVERAGE_MARK = "no-overage-verified";
+// The gate on every unattended call. Claude Code tells of paid overage only once
+// a call is under way, which is too late to be the only guard, so no call is made
+// unless a file the launcher cannot write says that, for this Claude Code version
+// and this exact subscription token, the owner confirmed in the account's own
+// settings that paid overage is off. It reads "<version> <sha256 of the token>":
+// a different version or a replaced token reads as unverified. Without a token
+// there is no credential to name, so unattended use stays off. Only the rollout
+// writes the file, as root, outside the launcher's home.
+export function overageMark(token: string): string {
+  return `${CLAUDE_VERSION} ${createHash("sha256").update(token).digest("hex")}`;
+}
 
-export function overageVerified(home: string): boolean {
+export function overageVerified(markFile: string, token: string | undefined): boolean {
+  if (!token) return false;
   try {
-    return readFileSync(join(home, OVERAGE_MARK), "utf8").trim() === CLAUDE_VERSION;
+    return readFileSync(markFile, "utf8").trim() === overageMark(token);
   } catch {
     return false;
   }
@@ -230,8 +240,8 @@ export async function runClaude(request: LauncherRequest, options: RunOptions): 
   const environment = options.environment ?? process.env;
   const foreign = foreignVariables(environment);
   if (foreign.length > 0) return stop("apikey", `the launcher's environment holds ${foreign[0]}, which could change how Claude Code signs in`);
-  if (!overageVerified(options.home)) {
-    return stop("overage", "paid overage has not been verified off for this account, so no unattended call is made");
+  if (!overageVerified(options.markFile, options.token)) {
+    return stop("overage", "paid overage has not been verified off for this subscription token, so no unattended call is made");
   }
   const env = claudeEnv(options.home, options.token);
   // Claude Code's version, which must be the pinned one before anything is sent.
