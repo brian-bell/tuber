@@ -206,6 +206,22 @@ test("a file with the right job name but not a whole run and history is unreadab
   assert.equal(reads({ ...whole, last: { ...whole.last, outcome: "great" } }), "unreadable");
   assert.equal(reads({ ...whole, last: { ...whole.last, lines: [1] } }), "unreadable");
   assert.equal(reads({ ...whole, outcomes: Array.from({ length: 11 }, () => summary) }), "unreadable");
+  // A history whose newest outcome is not the last run's is two stories, not one.
+  assert.equal(reads({ ...whole, outcomes: [{ ...summary, outcome: "failed" }] }), "unreadable");
+  assert.equal(reads({ ...whole, outcomes: [{ ...summary, started: "2026-12-17T16:59:00.000Z" }] }), "unreadable");
+  assert.equal(reads({ ...whole, outcomes: [{ ...summary, finished: "2026-12-17T17:02:00.000Z" }] }), "unreadable");
+});
+
+test("a long title is cut inside its link text, so the address after it stays whole", async (t) => {
+  const dir = folder(t);
+  const url = "https://reading.example.com/inbox/in_0123456789abcdef";
+  const line = `Staged: [${"A very long title ".repeat(40)}](${url})`;
+  await recordRun(dir, "videos", async () => result([line, "Staged: [Short](https://reading.example.com/inbox/in_1)"]));
+  const [long, short] = last(dir, "videos").last.lines;
+  assert.ok(long!.endsWith(`](${url})`), long);
+  assert.ok(long!.length <= 500);
+  assert.match(long!, /^Staged: \[A very long title/);
+  assert.equal(short, "Staged: [Short](https://reading.example.com/inbox/in_1)");
 });
 
 test("a record that cannot be written does not fail the sweep", async () => {

@@ -160,9 +160,20 @@ test("the updater is late when its last trigger is over 35 minutes old, or its f
   assert.equal((await job(dir, "updater", "2026-12-17T09:32:00.000Z")).late, true);
 
   // Booted 2026-11-28 about 00:29 UTC, with no trigger yet: due 2 minutes on.
-  const fresh = without("LastTriggerUSec");
+  const fresh = (unit: string, text: string) =>
+    without("LastTriggerUSec")(unit, text).replace(/ExecMainStartTimestamp=.*/, "ExecMainStartTimestamp=");
   assert.equal((await job(dir, "updater", "2026-11-28T00:55:00.000Z", fresh)).late, false);
   assert.equal((await job(dir, "updater", "2026-11-28T01:05:00.000Z", fresh)).late, true);
+});
+
+test("the updater's deadline counts from the service's own start, which a start by hand moves", async (t) => {
+  const dir = folder(t);
+  // The timer last fired at 08:55:36, but the service was started again at 09:30.
+  const byHand = (unit: string, text: string) =>
+    unit.endsWith(".service") ? text.replace("ExecMainStartTimestamp=Thu 2026-12-17 08:55:36 UTC", "ExecMainStartTimestamp=Thu 2026-12-17 09:30:00 UTC") : text;
+  assert.equal((await job(dir, "updater", "2026-12-17T09:50:00.000Z")).late, true);
+  assert.equal((await job(dir, "updater", "2026-12-17T09:50:00.000Z", byHand)).late, false);
+  assert.equal((await job(dir, "updater", "2026-12-17T10:10:00.000Z", byHand)).late, true);
 });
 
 test("what cannot be learned stays unknown, never late or on time", async (t) => {

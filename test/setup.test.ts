@@ -186,7 +186,7 @@ test("a status key file is checked like the key, and one key is taken, once, and
   const run = (...args: string[]) => spawnSync("bash", [script, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
 
   assert.match(run("--status-key-file", file("good", `${KEY} tuber sweeps panel\n`)).stderr, /run with sudo/);
-  for (const path of [file("two", `${KEY}\n${KEY}\n`), file("blank-line", `${KEY}\n\n`), file("crlf", `${KEY}\r\n`), file("options", `command="/bin/sh" ${KEY}\n`), file("big", "x".repeat(2000)), join(dir, "missing")]) {
+  for (const path of [file("two", `${KEY}\n${KEY}\n`), file("blank-line", `${KEY}\n\n`), file("crlf", `${KEY}\r\n`), file("options", `command="/bin/sh" ${KEY}\n`), file("big", "x".repeat(2000)), file("nul", `${KEY}\0\n`), file("nul-only-tail", `${KEY}\n\0`), join(dir, "missing")]) {
     const { status, stderr } = run("--status-key-file", path);
     assert.equal(status, 1, path);
     assert.match(stderr, /--status-key(-file)? (takes|must be)/);
@@ -197,6 +197,27 @@ test("a status key file is checked like the key, and one key is taken, once, and
   assert.match(run("--status-key-file", file("a", KEY), "--status-key-file", file("b", KEY)).stderr, /give one key, once/);
   // A file with no final line break is one line as well.
   assert.match(run("--status-key-file", file("no-newline", KEY)).stderr, /run with sudo/);
+});
+
+// Intent: the review settled that setup's closing check rejects a well-formed
+// answer that leaves out a job, not only a reader that does not answer.
+const checkScript = fileURLToPath(new URL("../../deploy/status-answer-check.cjs", import.meta.url));
+const job = (name: string, extra: object = {}) => ({ name, systemd: "ok", timer: { loaded: true }, record: "ok", ...extra });
+const whole = () => ({ statusDirectory: "ok", jobs: [job("newsletters"), job("videos"), job("updater", { release: { commit: "abc" } })] });
+const verdictOf = (answer: unknown) => {
+  const reply = { jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: JSON.stringify(answer) }] } };
+  return spawnSync("node", [checkScript], { encoding: "utf8", input: `${JSON.stringify(reply)}\n` }).stdout.trim();
+};
+
+test("setup's closing check accepts a whole answer and names what a well-formed one lacks", () => {
+  assert.equal(verdictOf(whole()), "ok");
+  const noVideos = { ...whole(), jobs: whole().jobs.filter((j) => j.name !== "videos") };
+  assert.match(verdictOf(noVideos), /does not hold videos once/);
+  assert.match(verdictOf({ ...whole(), jobs: [] }), /does not hold newsletters once.*videos.*updater/);
+  assert.match(verdictOf({ ...whole(), jobs: [...whole().jobs, job("videos")] }), /does not hold videos once/);
+  assert.match(verdictOf({ statusDirectory: "ok" }), /no jobs/);
+  assert.match(verdictOf({ ...whole(), jobs: [job("newsletters", { record: "unreadable" }), job("videos"), job("updater", { release: { commit: "a" } })] }), /newsletters record is not whole/);
+  assert.match(spawnSync("node", [checkScript], { encoding: "utf8", input: "" }).stdout, /no answer to the question/);
 });
 
 test("--keep-settings goes with no trial", () => {

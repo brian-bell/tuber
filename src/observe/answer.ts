@@ -195,19 +195,22 @@ async function show(source: Systemctl, unit: string): Promise<Show | undefined> 
   }
 }
 
-// The earliest time the timer was due that no trigger has served since, or null
+// The earliest time the timer was due that no trigger or start has served since, or null
 // when none is owed yet, or undefined when that cannot be told: no schedule, or
 // the timer never started. Systemd's own next time is no help: it moves on when a
 // slot is missed, or is empty when the timer is stopped. The newest slot would
 // not do either, since each new slot would hide an older one still unserved.
-async function firstUnserved(timer: Show, sources: Sources, now: Date): Promise<string | null | undefined> {
+async function firstUnserved(timer: Show, service: Show, sources: Sources, now: Date): Promise<string | null | undefined> {
   const dues: string[] = [];
   const all = schedules(timer);
   if (all.length === 0) return undefined;
   // A timer that was never started owes nothing: it is off, not late.
   const entered = parseTime(one(timer, "ActiveEnterTimestamp"));
   if (!entered) return undefined;
-  const last = parseTime(one(timer, "LastTriggerUSec"));
+  // The service's own start counts as well as the timer's trigger: a start by hand
+  // re-arms OnUnitActiveSec from that moment, whatever the timer last fired.
+  const starts = [parseTime(one(timer, "LastTriggerUSec")), parseTime(one(service, "ExecMainStartTimestamp")), parseTime(one(service, "ActiveEnterTimestamp"))].filter((time) => time !== undefined);
+  const last = starts.sort().at(-1);
   const enteredMono = Number(one(timer, "ActiveEnterTimestampMonotonic"));
   const base = new Date(Math.max(Date.parse(entered), last ? Date.parse(last) : 0)).toISOString();
   for (const entry of all) {
@@ -251,7 +254,7 @@ export async function sweepsAnswer(sources: Sources = DEFAULTS): Promise<{ statu
       const status = one(u, "ExecMainStatus");
       let due: string | null | undefined;
       try {
-        due = asked ? await firstUnserved(t, sources, now) : undefined;
+        due = asked ? await firstUnserved(t, u, sources, now) : undefined;
       } catch {
         due = undefined;
       }

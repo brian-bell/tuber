@@ -60,7 +60,8 @@ test("a run counts its videos by what happened to each", async () => {
   stuck.youtube.save(PLAYLIST_TITLE, NASA, NASA_TITLE);
   stuck.youtube.refuseRemoval = "Google answered HTTP 503: backend error";
   const stuckRun = await stuck.sweep();
-  assert.deepEqual(stuckRun.counts, { "not-removed": 1 });
+  // The import is counted beside the failed removal, not instead of it.
+  assert.deepEqual(stuckRun.counts, { imported: 1, "not-removed": 1 });
   // The chat gets the reading's summary line; the record gets only the title, the link and a bounded reason.
   assert.match(stuckRun.lines[0]!, /staged in your inbox/);
   assert.deepEqual(stuckRun.status, [`Staged, but removing it from the playlist failed: ${NASA_LINK} (status 503)`]);

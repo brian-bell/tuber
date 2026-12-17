@@ -57,6 +57,11 @@ const LEFT = ["problem", "temporary-failure", "not-removed", "cut-off", "empty",
 export class Tally {
   readonly counts: Record<string, number> = {};
   readonly status: string[] = [];
+  // Counts a thing that happened without a line of its own, such as an import
+  // whose removal then failed and has the line.
+  count(kind: string): void {
+    this.counts[kind] = (this.counts[kind] ?? 0) + 1;
+  }
   add(kind: string, line: string): void {
     this.counts[kind] = (this.counts[kind] ?? 0) + 1;
     this.status.push(line);
@@ -103,7 +108,10 @@ function isJobFile(value: unknown, job: Job): value is JobFile {
   if (!Object.values(counts).every((n) => Number.isInteger(n))) return false;
   if (!Array.isArray(lines) || lines.length > MAX_LINES || !lines.every((line) => typeof line === "string")) return false;
   if (error !== undefined && typeof error !== "string") return false;
-  return Array.isArray(file?.outcomes) && file.outcomes.length >= 1 && file.outcomes.length <= KEPT_OUTCOMES && file.outcomes.every(isSummary);
+  if (!Array.isArray(file?.outcomes) || file.outcomes.length < 1 || file.outcomes.length > KEPT_OUTCOMES || !file.outcomes.every(isSummary)) return false;
+  // The newest outcome is the last run's own, so the two cannot tell different stories.
+  const [newest] = file.outcomes;
+  return newest!.started === last.started && newest!.finished === last.finished && newest!.outcome === last.outcome;
 }
 
 const fileOf = (dir: string, job: Job) => join(dir, `${job}.json`);
@@ -176,7 +184,13 @@ async function save(dir: string, record: RunRecord): Promise<void> {
   }
 }
 
-const tidy = (lines: string[]) => lines.slice(0, MAX_LINES).map((line) => redact(line).replace(/\s+/g, " ").slice(0, MAX_LINE_LENGTH));
+// A long title is cut inside its link text, so the address after it stays whole;
+// cutting the line itself could end it in the middle of the address.
+const MAX_LABEL_LENGTH = 120;
+const clipLabels = (line: string) =>
+  line.replace(/\[([^\]]*)\]\(([^)\s]*)\)/g, (_, label: string, url: string) =>
+    `[${label.length > MAX_LABEL_LENGTH ? `${label.slice(0, MAX_LABEL_LENGTH - 1)}…` : label}](${url})`);
+const tidy = (lines: string[]) => lines.slice(0, MAX_LINES).map((line) => clipLabels(redact(line).replace(/\s+/g, " ")).slice(0, MAX_LINE_LENGTH));
 
 // Runs one sweep and records it, a thrown error included, which still reaches the
 // caller. The record of a failed run keeps what finished before the failure.

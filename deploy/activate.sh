@@ -109,7 +109,7 @@ point "$previous"
 if restart; then
   printf '%s\n' "$candidate" | builder tee "$build/failed" >/dev/null
   if [ -d "$(dirname "$failed_file")" ]; then
-    { printf '{"commit":"%s","at":"%s"}\n' "$candidate" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$failed_file.tmp" &&
+    { rm -f "$failed_file.tmp" && printf '{"commit":"%s","at":"%s"}\n' "$candidate" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$failed_file.tmp" &&
       chmod 0644 "$failed_file.tmp" && mv "$failed_file.tmp" "$failed_file"; } 2>/dev/null || true
   fi
   echo "activate: back on the previous version; $candidate is not tried again" >&2

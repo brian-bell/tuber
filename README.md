@@ -183,7 +183,9 @@ video with no transcript, a failed import or removal. The status lines are made
 for the record from titles, links and outcomes, not copied from the chat, and a
 failure is named by a fixed reason (`status 429`, `sign-in`, `not set up`,
 `timeout`, `network` or `other`), never by the service's own words. A video that reading-lite already
-had is counted as `already-saved`, not `imported`. A job keeps its last run whole
+had is counted as `already-saved`, not `imported`; an import whose removal from
+the playlist then failed is counted as imported and as `not-removed`. A title too
+long for a line is cut inside its link text, so the address stays whole. A job keeps its last run whole
 and the outcomes of its last 10 runs in one file, `<job>.json`. The folder
 belongs to `tuber` and only the group `tuber-status` can read it.
 
@@ -195,10 +197,11 @@ for the updater, the release `/opt/tuber/live/current` points to and when it
 switched, and the last install that was rolled back (a marker `activate.sh`
 leaves in `/var/lib/tuber-status-home`, which only root can change). A timer is
 late when the first slot nothing has served since was due more than 30 minutes
-ago, so a newer slot does not hide an older one, also when
+ago, counting from the later of the timer's last trigger and the service's own
+start (a start by hand moves the updater's next run), so a newer slot does not hide an older one, also when
 systemd has moved on or the timer is stopped; it is unknown for a timer that
-never started or cannot be read. A job whose record file is damaged says so
-instead of reading as one that never ran. It runs as the account `tuber-status`, which cannot read
+never started or cannot be read. A job whose record file is damaged, or whose history does not begin with its
+last run, says so instead of reading as one that never ran. It runs as the account `tuber-status`, which cannot read
 `/etc/tuber/tuber.env` or `/var/lib/tuber`, and opens no port.
 
 Setup gives one SSH key the right to start the reader and nothing else, from
@@ -214,12 +217,15 @@ ssh tuber-status@<machine> -i <private key>    # speaks MCP on its input and out
 Only one `ssh-ed25519` public key is taken, given once, by either option. A value
 with options, a newline or a second key is refused, and so is a file with more
 than one line, a blank second line included. A file may end with one line break. Its comment, which may hold spaces, is dropped: only the
-key itself is written into the line. Without the option the key already installed is kept.
+key itself is written into the line. Without the option the key already installed is kept only when it is exactly
+the line setup writes for one key; any other file there is removed. Setup also
+empties a reused `tuber-status` home of everything but that file and the marker,
+and refuses a home or `.ssh` that is a link. A file holding a null byte is refused.
 An account named `tuber-status` that setup did not make is refused unless its home
 is `/var/lib/tuber-status-home`, its shell `/bin/sh` and its password locked.
 Setup checks that `tuber-status` is in no other group and cannot read `/etc/tuber`
 or `/var/lib/tuber` before it installs a key, and ends by running the reader once
-as `tuber-status`: it says it answered only when the answer shows the status
+as `tuber-status`: it says it answered only when the answer holds the newsletter, video and updater jobs once each and shows the status
 folder read, every timer found and the release known; otherwise setup ends with
 an error, after everything else is done.
 

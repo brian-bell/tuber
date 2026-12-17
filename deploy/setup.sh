@@ -86,7 +86,12 @@ if [ -n "$STATUS_KEY_FILE" ]; then
   # trailing x keeps command substitution from stripping any further line breaks,
   # so a second line, even an empty one, is seen and refused by the key check.
   [ -f "$STATUS_KEY_FILE" ] && [ "$(wc -c <"$STATUS_KEY_FILE")" -le 1000 ] || die "--status-key-file must be a file holding one key"
-  content="$(cat -- "$STATUS_KEY_FILE"; printf x)" || die "--status-key-file cannot be read"
+  # Bytes, not characters, and one read of the size and one of the content: a
+  # null byte, which the shell would drop, or a file that changed in between,
+  # makes the two disagree.
+  size="$(wc -c <"$STATUS_KEY_FILE")"
+  content="$(LC_ALL=C cat -- "$STATUS_KEY_FILE"; printf x)" || die "--status-key-file cannot be read"
+  [ "$(LC_ALL=C; echo "${#content}")" = "$((size + 1))" ] || die "--status-key-file must be a file holding one key"
   content="${content%x}"
   STATUS_KEY="${content%$'\n'}"
 fi
@@ -287,17 +292,46 @@ status_isolated() {
 say "Status reader"
 # Before any key can reach this account, so a reused account is checked too.
 status_isolated
-# Owned by root, so the account cannot change the command its key starts.
+# Owned by root, so the account cannot change the command its key starts. A home
+# that was there before is not trusted: sshd reads keys, an rc file and the
+# environment from it, and root writes the failed-install marker into it.
+for dir in "$STATUS_HOME" "$STATUS_HOME/.ssh"; do
+  [ ! -L "$dir" ] || die "$dir is a link; remove it"
+  [ ! -e "$dir" ] || [ -d "$dir" ] || die "$dir is not a folder; remove it"
+done
 install -d -o root -g root -m 0755 "$STATUS_HOME" "$STATUS_HOME/.ssh"
+# Only the key file and the marker belong here, so nothing else is left that the
+# account could have placed before.
+find "$STATUS_HOME" -mindepth 1 -maxdepth 1 ! -name .ssh ! -name updater-failed.json -exec rm -rf -- {} +
+find "$STATUS_HOME/.ssh" -mindepth 1 -maxdepth 1 ! -name authorized_keys -exec rm -rf -- {} +
+[ ! -L "$STATUS_HOME/updater-failed.json" ] || rm -f "$STATUS_HOME/updater-failed.json"
+keys_file="$STATUS_HOME/.ssh/authorized_keys"
 if [ -n "$STATUS_LINE" ]; then
   keys="$(mktemp "$STATUS_HOME/.ssh/.keys.XXXXXX")"
   printf '%s\n' "$STATUS_LINE" >"$keys"
   ssh-keygen -lf "$keys" >/dev/null 2>&1 || { rm -f "$keys"; die "--status-key is not a usable public key"; }
   chmod 0644 "$keys"
-  mv "$keys" "$STATUS_HOME/.ssh/authorized_keys"
+  mv "$keys" "$keys_file"
   echo "One key may now start the status reader, from tailnet addresses only."
-elif [ -e "$STATUS_HOME/.ssh/authorized_keys" ]; then
-  echo "The status key already installed is kept."
+elif [ -e "$keys_file" ] || [ -L "$keys_file" ]; then
+  # Kept only when it is exactly what this script writes for one key: the same
+  # line, rebuilt from that key, and nothing else. Any other file could start
+  # another command, or from another address.
+  kept=""
+  if [ -f "$keys_file" ] && [ ! -L "$keys_file" ] && [ "$(wc -l <"$keys_file")" = 1 ] && [ "$(wc -c <"$keys_file")" -le 1000 ]; then
+    line="$(cat -- "$keys_file")"
+    if [[ $line =~ \ (ssh-ed25519\ AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})\ tuber-sweeps$ ]]; then
+      [ "$("$(dirname "${BASH_SOURCE[0]}")/status-line.sh" "${BASH_REMATCH[1]}" 2>/dev/null || true)" = "$line" ] && kept=yes
+    fi
+  fi
+  if [ -n "$kept" ]; then
+    chown root:root "$keys_file"
+    chmod 0644 "$keys_file"
+    echo "The status key already installed is kept."
+  else
+    rm -rf -- "$keys_file"
+    echo "The key file there was not one this script wrote, so it was removed. Run again with --status-key to let one read the sweeps."
+  fi
 else
   echo "No status key yet. Run again with --status-key to let one read the sweeps."
 fi
@@ -571,19 +605,7 @@ verdict="$(
     printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sweeps","arguments":{}}}'
     sleep 3
   } | timeout 20 sudo -u tuber-status /usr/local/bin/tuber-sweeps 2>/dev/null |
-    "$OPT/node/bin/node" -e '
-      const lines = require("node:fs").readFileSync(0, "utf8").split("\n").filter(Boolean);
-      const reply = lines.map((l) => { try { return JSON.parse(l); } catch { return {}; } }).find((m) => m.id === 2);
-      if (!reply || reply.error || reply.result?.isError) { console.log("no answer to the question"); process.exit(0); }
-      const answer = JSON.parse(reply.result.content[0].text);
-      const bad = [];
-      if (answer.statusDirectory !== "ok") bad.push("it cannot read the status folder");
-      for (const job of answer.jobs) {
-        if (job.systemd !== "ok" || !job.timer.loaded) bad.push(`systemd does not know ${job.name}`);
-        if (job.record === "unreadable") bad.push(`the ${job.name} record is not whole`);
-      }
-      if (!answer.jobs.find((j) => j.name === "updater")?.release) bad.push("it does not know the release");
-      console.log(bad.length ? bad.join("; ") : "ok");' || true
+    "$OPT/node/bin/node" "$HERE/deploy/status-answer-check.cjs" 2>/dev/null || true
 )"
 if [ "$verdict" = ok ]; then
   echo "The status reader answered."

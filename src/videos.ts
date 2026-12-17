@@ -108,6 +108,8 @@ export async function sweepVideos(deps: VideoSweepDeps, tally = new Tally()): Pr
       ledger.recordVideo(videoId, "removed");
       tally.add(fresh ? "imported" : "already-saved", `${did} and removed from the playlist: ${video}`);
     } catch (err) {
+      // The import happened and is counted as one; the failed removal is counted beside it.
+      tally.count(fresh ? "imported" : "already-saved");
       tally.add("not-removed", `${did}, but removing it from the playlist failed: ${video} (${reasonOf(err)})`);
       report(
         "not-removed",
