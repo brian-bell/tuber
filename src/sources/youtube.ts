@@ -28,6 +28,7 @@ interface Info {
   chapters?: { start_time: number; title: string }[] | null;
   subtitles?: Record<string, unknown> | null;
   automatic_captions?: Record<string, unknown> | null;
+  formats?: { language?: string | null; language_preference?: number | null }[] | null;
 }
 
 export interface Track {
@@ -37,18 +38,30 @@ export interface Track {
 
 const base = (language: string) => language.split("-")[0]!.toLowerCase();
 
+// yt-dlp's language_preference for the audio track YouTube calls the original.
+const ORIGINAL_AUDIO = 10;
+
 // The video's own language first, as written by a person, then as YouTube heard
 // it. A machine translation of captions is not a transcript and is never taken.
+//
+// A video YouTube dubbed into other languages lists what it heard in every dub,
+// each marked -orig like the original's. yt-dlp's language is then no guide: it
+// labels a format whose audio track YouTube did not name with the first of
+// those YouTube lists. Only its mark on the original audio track is kept, and
+// without that mark the English track is taken.
 export function chooseTrack(info: Info): Track | null {
   const manual = Object.keys(info.subtitles ?? {}).filter((language) => language !== "live_chat");
   const auto = Object.keys(info.automatic_captions ?? {});
-  const heard = auto.find((language) => language.endsWith("-orig"));
-  const spoken = info.language ?? heard?.replace(/-orig$/, "");
+  const heard = auto.filter((language) => language.endsWith("-orig"));
+  const heardIn = (language: string) => heard.find((h) => h === `${language}-orig`) ?? heard.find((h) => base(h) === base(language));
+  const language = heard.length > 1 ? info.formats?.find((format) => format.language_preference === ORIGINAL_AUDIO)?.language : info.language;
+  const original = (language ? heardIn(language) : undefined) ?? heardIn("en") ?? heard[0];
+  const spoken = language ?? original?.replace(/-orig$/, "");
   const written = (language: string) => manual.find((m) => m === language) ?? manual.find((m) => base(m) === base(language));
   const own = spoken ? written(spoken) : undefined;
   if (own) return { language: own, auto: false };
-  const original = heard ?? auto.find((language) => language === spoken);
-  if (original) return { language: original, auto: true };
+  const asr = original ?? auto.find((language) => language === spoken);
+  if (asr) return { language: asr, auto: true };
   const other = written("en") ?? manual[0];
   return other ? { language: other, auto: false } : null;
 }
@@ -189,11 +202,14 @@ interface InvidiousCaption {
   url?: string;
 }
 
-// Invidious names no spoken language; an auto-generated track shows it.
+// Invidious names no spoken language; an auto-generated track shows it. A dubbed
+// video has one for every dub, and Invidious does not say which is the original,
+// so English is taken among them.
 export function chooseInvidious(captions: InvidiousCaption[]): InvidiousCaption | null {
   const isAuto = (caption: InvidiousCaption) => /auto-generated/i.test(caption.label);
   const manual = captions.filter((caption) => !isAuto(caption));
-  const auto = captions.find(isAuto);
+  const heard = captions.filter(isAuto);
+  const auto = heard.find((caption) => base(caption.languageCode) === "en") ?? heard[0];
   const written = (language: string) => manual.find((caption) => base(caption.languageCode) === base(language));
   return (auto ? (written(auto.languageCode) ?? auto) : (written("en") ?? manual[0])) ?? null;
 }
