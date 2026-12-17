@@ -27,10 +27,10 @@ test("a newsletter is staged under the post's address, then archived and reporte
   const { deps, library, gmail } = setup();
   gmail.deliver(newsletter());
 
-  assert.deepEqual(await sweep(deps), ["[On keeping a notebook](https://readinglite.ai/inbox/in_new1)"]);
+  assert.deepEqual((await sweep(deps)).lines, ["[On keeping a notebook](https://readinglite.ai/inbox/in_new1)"]);
   assert.match(library.stagedFor(POST_URL)!, /a second place to look/);
   assert.deepEqual(gmail.archived, ["msg1"]);
-  assert.deepEqual(await sweep(deps), []);
+  assert.deepEqual((await sweep(deps)).lines, []);
 });
 
 test("skipped senders and ordinary mail stay in the inbox, unread and unmentioned", async () => {
@@ -41,7 +41,7 @@ test("skipped senders and ordinary mail stay in the inbox, unread and unmentione
     mail({ id: "friend", from: "A Friend <friend@example.com>", html: "<p>Lunch?</p>" }),
   );
 
-  assert.deepEqual(await sweep(deps), []);
+  assert.deepEqual((await sweep(deps)).lines, []);
   assert.deepEqual(library.inbox, []);
   assert.deepEqual(gmail.archived, []);
   // Their text is never downloaded.
@@ -54,7 +54,7 @@ test("a kept sender's mail is imported even when the rules would leave it", asyn
   // Neither List-Unsubscribe nor List-Id: the rules take this for mail to the owner.
   gmail.deliver(mail({ from: "Garden Notes <post@garden.example>", subject: "Pruning in winter", html: `<p>${PARAGRAPH}</p>` }));
 
-  assert.equal((await sweep(deps)).length, 1);
+  assert.equal((await sweep(deps)).lines.length, 1);
   assert.deepEqual(library.inbox.map((item) => item.title), ["Pruning in winter"]);
   assert.deepEqual(gmail.archived, ["msg1"]);
 });
@@ -63,10 +63,10 @@ test("an email that stops at a paywall stays, and is mentioned once", async () =
   const { deps, library, gmail } = setup();
   gmail.deliver(newsletter({ body: `<p>${PARAGRAPH}</p>${PAYWALL}` }));
 
-  assert.deepEqual(await sweep(deps), [
+  assert.deepEqual((await sweep(deps)).lines, [
     'Stops at a paywall, so it stays in your Gmail inbox: "On keeping a notebook" from Ada Writes',
   ]);
-  assert.deepEqual(await sweep(deps), []);
+  assert.deepEqual((await sweep(deps)).lines, []);
   assert.deepEqual(library.inbox, []);
   assert.deepEqual(gmail.archived, []);
 });
@@ -76,7 +76,7 @@ test("a post already saved is not staged again, and its email is archived", asyn
   library.add({ id: "rd_old", status: "ready", url: POST_URL, title: "On keeping a notebook" });
   gmail.deliver(newsletter());
 
-  assert.deepEqual(await sweep(deps), [
+  assert.deepEqual((await sweep(deps)).lines, [
     "Already in your library: [On keeping a notebook](https://readinglite.ai/readings/rd_old)",
   ]);
   assert.deepEqual(library.inbox, []);
@@ -99,7 +99,7 @@ test("an email too long for the inbox is cut short, says so and stays", async ()
   const { deps, library, gmail } = setup();
   gmail.deliver(newsletter({ body: `<p>${PARAGRAPH}</p>`.repeat(1_500) }));
 
-  const [line] = await sweep(deps);
+  const [line] = (await sweep(deps)).lines;
 
   assert.match(line!, /^Too long for the inbox/);
   const staged = library.stagedFor(POST_URL)!;
@@ -117,12 +117,44 @@ test("a failed import keeps the email, is told once and is tried again", async (
     throw new ReadingLiteError(429, "inbox_full");
   };
 
-  assert.deepEqual(await sweep(deps), ['Could not import "On keeping a notebook" from Ada Writes: inbox_full']);
-  assert.deepEqual(await sweep(deps), []);
+  assert.deepEqual((await sweep(deps)).lines, ['Could not import "On keeping a notebook" from Ada Writes: inbox_full']);
+  assert.deepEqual((await sweep(deps)).lines, []);
   assert.deepEqual(gmail.archived, []);
   library.importMarkdown = stage;
-  assert.equal((await sweep(deps)).length, 1);
+  assert.equal((await sweep(deps)).lines.length, 1);
   assert.deepEqual(gmail.archived, ["msg1"]);
+});
+
+// Intent: the status records count each run by the kind of thing that happened
+// to each email, not by reading the chat's words.
+test("a run counts its emails by what happened to each", async () => {
+  const { deps, library, gmail } = setup();
+  gmail.deliver(
+    newsletter({ id: "new" }),
+    newsletter({ id: "paywalled", body: `<p>${PARAGRAPH}</p>${PAYWALL}`, subject: "A closed one" }),
+  );
+  library.add({ id: "rd_old", status: "ready", url: POST_URL, title: "On keeping a notebook" });
+
+  const first = await sweep(deps);
+  assert.deepEqual(first.counts, { "cut-off": 1, exists: 1 });
+  assert.deepEqual([...first.status].sort(), [
+    "Already in the library: [On keeping a notebook](https://readinglite.ai/readings/rd_old)",
+    'Stops at a paywall, left in the Gmail inbox: "A closed one" from Ada Writes',
+  ]);
+  assert.deepEqual((await sweep(deps)).counts, {});
+
+
+  const trouble = setup();
+  trouble.gmail.deliver(newsletter());
+  trouble.library.importMarkdown = async () => {
+    throw new ReadingLiteError(429, "inbox_full");
+  };
+  const told = await sweep(trouble.deps);
+  assert.deepEqual(told.counts, { problem: 1 });
+  assert.deepEqual(told.status, ['Could not import "On keeping a notebook" from Ada Writes: status 429']);
+  // The same trouble again adds no line to the chat, and is still counted and told.
+  const again = await sweep(trouble.deps);
+  assert.deepEqual([again.lines, again.counts, again.status.length], [[], { problem: 1 }, 1]);
 });
 
 test("a refused token stops the sweep instead of failing every email", async () => {
@@ -142,7 +174,7 @@ const unclear = () =>
 test("an unclear email stays without a model, and follows the model with one", async () => {
   const without = setup();
   without.gmail.deliver(unclear());
-  assert.deepEqual(await sweep(without.deps), []);
+  assert.deepEqual((await sweep(without.deps)).lines, []);
   assert.deepEqual(without.gmail.archived, []);
 
   let asked = 0;

@@ -1,0 +1,17 @@
+Normalized form: *-*-* 01,07,13,19:00:00 America/New_York
+    Next elapse: Mon 2026-12-14 06:00:00 UTC
+       From now: 3 days ago
+   Iteration #2: Mon 2026-12-14 12:00:00 UTC
+       From now: 2 days ago
+   Iteration #3: Mon 2026-12-14 18:00:00 UTC
+       From now: 2 days ago
+   Iteration #4: Tue 2026-12-15 00:00:00 UTC
+       From now: 2 days ago
+   Iteration #5: Tue 2026-12-15 06:00:00 UTC
+       From now: 2 days ago
+   Iteration #6: Tue 2026-12-15 12:00:00 UTC
+       From now: 1 day 20h ago
+   Iteration #7: Tue 2026-12-15 18:00:00 UTC
+       From now: 1 day 14h ago
+   Iteration #8: Wed 2026-12-16 00:00:00 UTC
+       From now: 1 day 8h ago

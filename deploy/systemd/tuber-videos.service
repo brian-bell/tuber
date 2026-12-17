@@ -15,7 +15,8 @@ UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
-ReadWritePaths=/var/lib/tuber
+# A "-": setup makes the status folder, which an older install lacks.
+ReadWritePaths=/var/lib/tuber -/var/lib/tuber-status
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

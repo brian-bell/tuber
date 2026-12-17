@@ -122,3 +122,108 @@ test("a Google client file that cannot be read is refused", () => {
   assert.equal(run.status, 1);
   assert.match(run.stderr, /--google-client-file cannot be read/);
 });
+
+// Intent: the approved plan for tuber's status panel: setup.sh --status-key
+// "refuses a value with options, newlines or more than one key, and writes the
+// authorized key line itself with restrict, from= the tailnet ranges and a fixed
+// command that starts the reader". The key is a real one made for this test.
+const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILCWE+GN+wk6PhOD2JqO4+YPVQ2pgEjcqIPpAzYwGifU";
+const line = fileURLToPath(new URL("../../deploy/status-line.sh", import.meta.url));
+const keyLine = (value: string) => spawnSync("bash", [line, value], { encoding: "utf8", env: { PATH: process.env.PATH } });
+
+test("a status key is written as one restricted line that starts only the reader, from the tailnet", () => {
+  // "tuber sweeps panel" is the comment the sweeps panel's key is made with.
+  for (const given of [KEY, `${KEY} me@laptop`, `${KEY} tuber sweeps panel`]) {
+    const { status, stdout } = keyLine(given);
+    assert.equal(status, 0, given);
+    assert.equal(
+      stdout,
+      `restrict,from="100.64.0.0/10,fd7a:115c:a1e0::/48",command="/usr/local/bin/tuber-sweeps" ${KEY} tuber-sweeps\n`,
+    );
+  }
+});
+
+test("a status key with options, a newline, a second key or another type is refused without printing it", () => {
+  for (const value of [
+    `command="/bin/sh" ${KEY}`,
+    `from="0.0.0.0/0" ${KEY}`,
+    `${KEY}\n${KEY}`,
+    `${KEY}\nrestrict ${KEY}`,
+    `${KEY} ${KEY}`,
+    `${KEY} me; rm -rf /`,
+    `${KEY} $(id)`,
+    `${KEY} "quoted"`,
+    `${KEY} ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7`,
+    `${KEY}\n`,
+    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7s3cretvalue",
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIs3cretvalue",
+    "",
+  ]) {
+    const { status, stdout, stderr } = keyLine(value);
+    assert.equal(status, 1, JSON.stringify(value));
+    assert.match(stderr, /--status-key takes one ssh-ed25519 public key/);
+    assert.equal(stdout, "");
+    assert.doesNotMatch(stderr, /s3cret|AAAA|restrict/);
+  }
+});
+
+test("setup refuses a bad status key before it needs root", () => {
+  const run = (value: string) => spawnSync("bash", [script, "--status-key", value], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  assert.match(run(`command="/bin/sh" ${KEY}`).stderr, /--status-key takes one/);
+  assert.match(run(KEY).stderr, /run with sudo/);
+});
+
+// Intent: the review settled that the key goes to setup as data, in a file, and
+// that a rerun answers no question, so it can change neither the model nor the
+// Google sign-in.
+test("a status key file is checked like the key, and one key is taken, once, and a file holds exactly one line", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-setup-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = (name: string, content: string) => {
+    writeFileSync(join(dir, name), content);
+    return join(dir, name);
+  };
+  const run = (...args: string[]) => spawnSync("bash", [script, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
+
+  assert.match(run("--status-key-file", file("good", `${KEY} tuber sweeps panel\n`)).stderr, /run with sudo/);
+  for (const path of [file("two", `${KEY}\n${KEY}\n`), file("blank-line", `${KEY}\n\n`), file("crlf", `${KEY}\r\n`), file("options", `command="/bin/sh" ${KEY}\n`), file("big", "x".repeat(2000)), file("nul", `${KEY}\0\n`), file("nul-only-tail", `${KEY}\n\0`), join(dir, "missing")]) {
+    const { status, stderr } = run("--status-key-file", path);
+    assert.equal(status, 1, path);
+    assert.match(stderr, /--status-key(-file)? (takes|must be)/);
+    assert.doesNotMatch(stderr, /AAAA|restrict/);
+  }
+  // A well-formed key whose comment runs past 1000 bytes is refused for its size, not for its shape.
+  assert.match(run("--status-key-file", file("long-comment", `${KEY} ${"a".repeat(1000)}\n`)).stderr, /--status-key-file must be a file holding one key/);
+  assert.match(run("--status-key", KEY, "--status-key-file", file("good2", KEY)).stderr, /give one key, once/);
+  assert.match(run("--status-key", KEY, "--status-key", KEY).stderr, /give one key, once/);
+  assert.match(run("--status-key-file", file("a", KEY), "--status-key-file", file("b", KEY)).stderr, /give one key, once/);
+  // A file with no final line break is one line as well.
+  assert.match(run("--status-key-file", file("no-newline", KEY)).stderr, /run with sudo/);
+});
+
+// Intent: the review settled that setup's closing check rejects a well-formed
+// answer that leaves out a job, not only a reader that does not answer.
+const checkScript = fileURLToPath(new URL("../../deploy/status-answer-check.cjs", import.meta.url));
+const job = (name: string, extra: object = {}) => ({ name, systemd: "ok", timer: { loaded: true }, record: "ok", ...extra });
+const whole = () => ({ statusDirectory: "ok", jobs: [job("newsletters"), job("videos"), job("updater", { release: { commit: "abc" } })] });
+const verdictOf = (answer: unknown) => {
+  const reply = { jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: JSON.stringify(answer) }] } };
+  return spawnSync("node", [checkScript], { encoding: "utf8", input: `${JSON.stringify(reply)}\n` }).stdout.trim();
+};
+
+test("setup's closing check accepts a whole answer and names what a well-formed one lacks", () => {
+  assert.equal(verdictOf(whole()), "ok");
+  const noVideos = { ...whole(), jobs: whole().jobs.filter((j) => j.name !== "videos") };
+  assert.match(verdictOf(noVideos), /does not hold videos once/);
+  assert.match(verdictOf({ ...whole(), jobs: [] }), /does not hold newsletters once.*videos.*updater/);
+  assert.match(verdictOf({ ...whole(), jobs: [...whole().jobs, job("videos")] }), /does not hold videos once/);
+  assert.match(verdictOf({ statusDirectory: "ok" }), /no jobs/);
+  assert.match(verdictOf({ ...whole(), jobs: [job("newsletters", { record: "unreadable" }), job("videos"), job("updater", { release: { commit: "a" } })] }), /newsletters record is not whole/);
+  assert.match(spawnSync("node", [checkScript], { encoding: "utf8", input: "" }).stdout, /no answer to the question/);
+});
+
+test("--keep-settings goes with no trial", () => {
+  const { status, stderr } = spawnSync("bash", [script, "--keep-settings", "--trial"], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  assert.equal(status, 1);
+  assert.match(stderr, /--keep-settings asks nothing/);
+});

@@ -15,6 +15,7 @@ import { parseCommand } from "./command.js";
 import { editSenders, judgeWith } from "./newsletters.js";
 import { ReadingLiteClient, type ReadingLite } from "./readinglite.js";
 import { recover } from "./recover.js";
+import { recordRun, SetupFault, type Job, type SweepResult, type Tally } from "./record.js";
 import { browserFetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
@@ -45,8 +46,20 @@ const USAGE = `usage: tuber <command>
   google sign-in          sign in to Google and print the token (run by setup)
   bot                     answer the Telegram chat (run by the service)`;
 
+const NO_GMAIL = "Gmail is not set up: run the setup script to sign in to Google";
+
+// A setup fault is recorded as a failed run but never sent to the chat, which is
+// how it always behaved.
+function beforeSweep<T>(prepare: () => T): T {
+  try {
+    return prepare();
+  } catch (err) {
+    throw err instanceof SetupFault ? err : new SetupFault(errorText(err));
+  }
+}
+
 function readingLite(config: Config): ReadingLiteClient {
-  if (!config.readingLiteToken) throw new Error("TUBER_READINGLITE_TOKEN is not set");
+  if (!config.readingLiteToken) throw new SetupFault("TUBER_READINGLITE_TOKEN is not set");
   return new ReadingLiteClient(config.readingLiteUrl, config.readingLiteToken);
 }
 
@@ -94,25 +107,34 @@ function judgeFor(config: Config, ledger: Ledger) {
 
 // A sweep run by the timer: nobody is watching its log, so what changed, and what
 // stops it, go to the chat. The same trouble is told once a day.
-async function sweepAndTell(config: Config, ledger: Ledger, kind: "newsletter" | "video", run: () => Promise<string[]>): Promise<number> {
+async function sweepAndTell(
+  config: Config,
+  ledger: Ledger,
+  kind: "newsletter" | "video",
+  job: Job,
+  run: (tally: Tally) => Promise<SweepResult>,
+): Promise<number> {
   // Each kind keeps its own, so one sweep's success does not hide the other's trouble.
   const key = kind === "video" ? "video_sweep_trouble" : "sweep_trouble";
   const { telegramToken, telegramOwnerId } = config;
-  if (!telegramToken || !telegramOwnerId) throw new Error("--notify needs the Telegram token and account");
-  const chat = new TelegramClient(config.telegramUrl, telegramToken);
+  const chat = telegramToken && telegramOwnerId ? new TelegramClient(config.telegramUrl, telegramToken) : undefined;
   try {
-    const lines = await run();
+    const { lines } = await recordRun(config.statusDir, job, async (tally) => {
+      if (!chat) throw new SetupFault("--notify needs the Telegram token and account");
+      return run(tally);
+    });
     ledger.setSetting(key, "");
     if (lines.length === 0) return 0;
     console.log(lines.join("\n"));
-    await chat.sendMessage(telegramOwnerId, lines.join("\n"));
+    await chat!.sendMessage(telegramOwnerId!, lines.join("\n"));
     return 0;
   } catch (err) {
+    if (err instanceof SetupFault || !chat) throw err;
     // First, so the log keeps the cause when the message cannot be sent either.
     log(`the sweep failed: ${errorText(err)}`);
     const trouble = `${new Date().toISOString().slice(0, 10)} ${errorText(err)}`;
     if (ledger.setting(key) !== trouble) {
-      await chat.sendMessage(telegramOwnerId, `The ${kind} sweep failed: ${errorText(err)}`);
+      await chat.sendMessage(telegramOwnerId!, `The ${kind} sweep failed: ${errorText(err)}`);
       ledger.setSetting(key, trouble);
     }
     throw err;
@@ -161,40 +183,53 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       return 0;
     }
     if (command === "sweep" && rest[0] === "newsletters") {
-      if (!mailbox) throw new Error("Gmail is not set up: run the setup script to sign in to Google");
-      const judge = judgeFor(config, ledger);
       const baseUrl = config.readingLiteUrl;
-      // Listing needs no reading-lite token.
+      // Listing changes nothing and needs no reading-lite token, so it leaves no record.
       if (rest[1] === "--list") {
-        for (const line of await listSweep({ mailbox, ledger, baseUrl, judge })) console.log(line);
+        if (!mailbox) throw new Error(NO_GMAIL);
+        for (const line of await listSweep({ mailbox, ledger, baseUrl, judge: judgeFor(config, ledger) })) console.log(line);
         return 0;
       }
+      // Recorded from the first check, so a setup fault shows as a failed run.
+      const run = async (tally: Tally) => {
+        const deps = beforeSweep(() => {
+          if (!mailbox) throw new SetupFault(NO_GMAIL);
+          return { mailbox, client: readingLite(config), ledger, baseUrl, judge: judgeFor(config, ledger) };
+        });
+        return sweep(deps, tally);
+      };
+      if (rest[1] === "--notify") return await sweepAndTell(config, ledger, "newsletter", "newsletters", run);
+      console.log((await recordRun(config.statusDir, "newsletters", run)).lines.join("\n") || "Nothing changed.");
+      return 0;
+    }
+    const importerFor = () => {
       const client = readingLite(config);
-      const run = () => sweep({ mailbox, client, ledger, baseUrl, judge });
-      if (rest[1] === "--notify") return await sweepAndTell(config, ledger, "newsletter", run);
-      const lines = await run();
-      console.log(lines.join("\n") || "Nothing changed.");
-      return 0;
-    }
-    const client = readingLite(config);
-    const sources = new Fetchers({
-      toolsDir: config.toolsDir,
-      invidiousUrls: config.invidiousUrls,
-      captionModel: () => captionModel(config, ledger),
-    });
-    const baseUrl = config.readingLiteUrl;
-    const importer = new Importer(client, ledger, {
-      baseUrl,
-      sources,
-      recover: mailbox && ((raw, result) => recover({ mailbox, client, ledger, baseUrl }, raw, result)),
-    });
+      const sources = new Fetchers({
+        toolsDir: config.toolsDir,
+        invidiousUrls: config.invidiousUrls,
+        captionModel: () => captionModel(config, ledger),
+      });
+      const baseUrl = config.readingLiteUrl;
+      const importer = new Importer(client, ledger, {
+        baseUrl,
+        sources,
+        recover: mailbox && ((raw, result) => recover({ mailbox, client, ledger, baseUrl }, raw, result)),
+      });
+      return { client, importer };
+    };
     if (command === "sweep") {
-      if (!auth) throw new Error("Google is not set up: run the setup script to sign in to Google");
-      const run = () => sweepVideos({ google: auth, importer, ledger, playlistTitle: config.youtubePlaylist });
-      if (rest[1] === "--notify") return await sweepAndTell(config, ledger, "video", run);
-      console.log((await run()).join("\n") || "Nothing changed.");
+      const run = async (tally: Tally) => {
+        const deps = beforeSweep(() => {
+          if (!auth) throw new SetupFault("Google is not set up: run the setup script to sign in to Google");
+          return { google: auth, importer: importerFor().importer, ledger, playlistTitle: config.youtubePlaylist };
+        });
+        return sweepVideos(deps, tally);
+      };
+      if (rest[1] === "--notify") return await sweepAndTell(config, ledger, "video", "videos", run);
+      console.log((await recordRun(config.statusDir, "videos", run)).lines.join("\n") || "Nothing changed.");
       return 0;
     }
+    const { client, importer } = importerFor();
     if (command === "import") {
       const result = await importer.import(argument!);
       console.log(formatImport(result));
