@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { exchange, type TeardownHold } from "../build/wire.js";
+import { exchange, type TeardownHold, type Wire } from "../build/wire.js";
 import { SERVICE_HOLD_MS } from "../build/limits.js";
 import { PUBLISH_HOLD_MS, PUBLISH_WAIT_MS } from "./limits.js";
 import type { PublishReply, PublishRequest } from "./publisher.js";
@@ -17,27 +17,34 @@ const REPLY = z.union([
   z.strictObject({ ok: z.literal(false), kind: z.literal("branch"), branch: BRANCH, reason: z.string().max(300) }),
 ]);
 
+function parse(line: string): PublishReply | undefined {
+  try {
+    const reply = REPLY.safeParse(JSON.parse(line));
+    if (reply.success) return reply.data;
+  } catch {
+    /* not a reply */
+  }
+  return undefined;
+}
+
 export type PublisherClient = (request: PublishRequest, signal: AbortSignal) => Promise<PublishReply>;
 
 // With a hold, the checker the publisher uses is counted as occupied until the publisher is seen to have ended, or its time passes, even across a restart.
 export function socketPublisher(socketPath: string, hold?: TeardownHold): PublisherClient {
   const unknown = (reason: string): PublishReply => ({ ok: false, kind: "unknown", reason });
   return async (request, signal) => {
-    const wire = await exchange(socketPath, JSON.stringify(request), { limit: 8 * 1024, timeoutMs: PUBLISH_WAIT_MS, signal, ...(hold ? { hold: { on: hold, ms: PUBLISH_HOLD_MS } } : {}) });
-    // Only an answer shows the publisher's own check is over. The publisher closing without one, or being left, says nothing of its
-    // separate checker unit, which may still be stopping its guest: that stays occupied for its own teardown time.
-    if (hold && wire.kind !== "line" && !(wire.kind === "failed" && wire.reason === "missing")) hold.arm(SERVICE_HOLD_MS.check);
+    // Only a valid answer shows the publisher's own check is over. The publisher closing without one, or being left, says nothing of its
+    // separate checker unit, which may still be stopping its guest: that stays occupied for its own teardown time, set in the same
+    // write that ends the call's hold. A publisher that was never reached is the one case with nothing running.
+    const keep = (w: Wire) => (w.kind === "line" ? (parse(w.line) ? 0 : SERVICE_HOLD_MS.check) : w.kind === "failed" && w.reason === "missing" ? 0 : SERVICE_HOLD_MS.check);
+    const wire = await exchange(socketPath, JSON.stringify(request), { limit: 8 * 1024, timeoutMs: PUBLISH_WAIT_MS, signal, ...(hold ? { hold: { on: hold, ms: PUBLISH_HOLD_MS, keep } } : {}) });
     if (wire.kind === "cancelled") return unknown("cancelled before the publisher answered");
     if (wire.kind === "timeout") return unknown("the publisher did not answer, so a branch may already be public");
     if (wire.kind === "failed") {
       return wire.reason === "missing" ? { ok: false, kind: "refused", reason: "the publisher is not installed" } : unknown("the publisher ended without an answer, so a branch may already be public");
     }
-    try {
-      const reply = REPLY.safeParse(JSON.parse(wire.line));
-      if (reply.success) return reply.data;
-    } catch {
-      /* falls through */
-    }
+    const reply = parse(wire.line);
+    if (reply) return reply;
     return unknown("the publisher gave an answer that is not a reply");
   };
 }

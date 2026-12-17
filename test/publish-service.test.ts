@@ -8,7 +8,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseEdits, renderPatch, TOTAL_BYTES } from "../src/build/edits.js";
 import { SERVICE_HOLD_MS } from "../src/build/limits.js";
-import { TeardownHold } from "../src/build/wire.js";
+import { exchange, TeardownHold } from "../src/build/wire.js";
+import { ledgerHolds } from "../src/build/setup.js";
+import { ledger } from "./fakes.js";
 import { socketPublisher } from "../src/publish/client.js";
 import { PATCH_MAX_BYTES, PREVIEW_PIECES, PREVIEW_PIECE_CHARS, REQUEST_LINE_MAX_BYTES } from "../src/publish/limits.js";
 import { readPatch } from "../src/publish/patch.js";
@@ -182,6 +184,38 @@ test("a publisher that closes without an answer leaves the checker occupied, and
     assert.equal(launcher.active(), true);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+// Intent: the captain's choice to queue checks one at a time (TUBE-53 decision "background-serial"), across a stop: the record in the
+// ledger of a lost publisher is never cleared before its checker's teardown time is written, another service's end leaves it, and it
+// is read again after a restart whether or not publication is on.
+test("a lost publisher's hold in the ledger is never cleared, survives the launcher ending and a restart", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "tuber-publish-ledger-"));
+  const store = ledger();
+  const writes: string[] = [];
+  const set = store.setSetting.bind(store);
+  store.setSetting = (name, value) => {
+    if (name === "publish_hold_until") writes.push(value);
+    set(name, value);
+  };
+  const servers = [join(folder, "p.sock"), join(folder, "l.sock")].map((path) => ({ path, server: createServer({ allowHalfOpen: true }, (c) => c.once("data", () => c.end(path.endsWith("p.sock") ? `{"ok":false,\n` : "answer\n"))) }));
+  for (const { path, server } of servers) await new Promise<void>((resolve) => server.listen(path, resolve));
+  try {
+    const request = { patch: goodPatch(), permit: mintPermit(KEY, { job: "bj_0123456789ab", digest: "0".repeat(64), base: "1".repeat(40), slug: "first-links", repo: "brian-bell/tuber", owner: 1 }, Date.now()) };
+    const { hold, publishHold } = ledgerHolds(store);
+    // A framed line that is not a reply is not an answer.
+    await socketPublisher(servers[0]!.path, publishHold)(request, AbortSignal.timeout(5_000));
+    assert.equal(writes.includes("0"), false);
+    const launched = await exchange(servers[1]!.path, "{}", { hold: { on: hold, ms: 60_000 }, limit: 1024, timeoutMs: 5_000, signal: AbortSignal.timeout(5_000) });
+    assert.equal(launched.kind, "line");
+    assert.equal(hold.active(), false);
+    const restarted = ledgerHolds(store);
+    assert.equal(restarted.publishHold.active(), true);
+    assert.equal(restarted.publishHold.active(Date.now() + SERVICE_HOLD_MS.check + 1_000), false);
+  } finally {
+    for (const { server } of servers) await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(folder, { recursive: true, force: true });
   }
 });

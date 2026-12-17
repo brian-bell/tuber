@@ -30,10 +30,11 @@ import { EXAMPLES, MANIFEST } from "./skill-fixture.js";
 // TUBER_LIVE_ADMIN_TOKEN_FILE is the use of an administrator's own credential, declared in the request for
 // approval beforehand and left out unless that approval names it. With it, on the disposable repository only,
 // each prerequisite of a human merge is observed blocking with the other satisfied, on two pull requests in turn
-// (the publisher allows one open at a time): on the first, whose test check fails and stays failed, both missing
-// and then the review given (refused for the check alone); on the second, whose check passes and which no one
-// reviews (refused for the review alone). Before each request the state is read from GitHub for the exact head;
-// a read that fails or a state that is not the wanted one sends nothing and ends the run.
+// (the publisher allows one open at a time): on the first, whose check passes and which no one reviews (refused for
+// the review alone); on the second, opened only here with a test check that fails and stays failed, both missing
+// and then the review given (refused for the check alone). Before each request the pull request is read back as
+// ready, and the review and check are read from GitHub for its exact head; a read that fails or a state that is
+// not the wanted one sends nothing and ends the run. The App's own trial above opens an ordinary checked proposal.
 // Every one of these is a merge request that GitHub must refuse; were a rule wrong, it would merge into the
 // disposable repository's main, so this phase is a separately approved action and has not been run. It never
 // makes a merge that is meant to succeed: that goes through the supported review and approval path.
@@ -91,8 +92,7 @@ async function main(): Promise<void> {
     check: async (edits) => ({ ok: true, passed: true, diagnostics: "", base, editsDigest: editsDigest(edits) }),
     api: (access) => installationApi(settings, Date.now(), fetch, access),
   });
-  // Its example is wrong on purpose, so its test check fails and stays failed: a check that is not passing, and not merely not finished.
-  const request = requestFor("bj_000000000001", true);
+  const request = requestFor("bj_000000000001");
 
   const first = await publisher.publish(request);
   line("the real publisher opens one draft", first.ok, JSON.stringify(first));
@@ -153,18 +153,21 @@ async function main(): Promise<void> {
       console.log(JSON.stringify({ check: "admin proof", ok: false, detail: "not attempted: an earlier check failed" }));
       return;
     }
-    const pr = await call("GET", `/repos/${repo}/pulls/${first.number}`, undefined, admin);
-    const ready = await fetch(`${API}/graphql`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${admin}`, "user-agent": "tuber-live-check", "content-type": "application/json" },
-      body: JSON.stringify({ query: "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }", variables: { id: pr.json.node_id } }),
-    });
-    const after = await call("GET", `/repos/${repo}/pulls/${first.number}`, undefined, admin);
-    line("control: an administrator marks the draft ready, and GitHub says it is no longer a draft", ready.ok && (after.json as { draft?: boolean }).draft === false, `HTTP ${ready.status}, draft ${String((after.json as { draft?: boolean }).draft)}`);
-    // A merge request is sent only once GitHub says the draft is ready: a failed control ends the run first.
-    if (process.exitCode) return;
     // Each prerequisite of a human merge is observed with the other held as it should be. GitHub's own rule
     // violation text names what is missing, and a platform protection of the default branch would not use it.
+    // A draft is refused for being a draft whatever else is missing, so a merge request is sent only for a pull request GitHub reads back as ready.
+    const ready = async (number: number): Promise<boolean> => {
+      const pr = await call("GET", `/repos/${repo}/pulls/${number}`, undefined, admin);
+      const marked = await fetch(`${API}/graphql`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${admin}`, "user-agent": "tuber-live-check", "content-type": "application/json" },
+        body: JSON.stringify({ query: "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }", variables: { id: pr.json.node_id } }),
+      });
+      const after = await call("GET", `/repos/${repo}/pulls/${number}`, undefined, admin);
+      const done = marked.ok && (after.json as { draft?: boolean }).draft === false;
+      line(`control: an administrator marks pull request ${number} ready, and GitHub reads it back as not a draft`, done, `HTTP ${marked.status}, draft ${String((after.json as { draft?: boolean }).draft)}`);
+      return done;
+    };
     const attempt = async (number: number) => call("PUT", `/repos/${repo}/pulls/${number}/merge`, { merge_method: "squash" }, admin);
     const refusedBy = (got: { status: number; message: string }) => [403, 405, 409, 422].includes(got.status) && /rule violations?/i.test(got.message);
     // A read that does not answer 200 stops the run: a failed read is never taken as "no review" or "no check".
@@ -190,6 +193,8 @@ async function main(): Promise<void> {
     };
     // Nothing is sent unless the exact head is in the state wanted, read from GitHub just before.
     const inState = async (number: number, head: string, review: boolean, check: "success" | "failure"): Promise<boolean> => {
+      const pull = await api(`/repos/${repo}/pulls/${number}`);
+      if (pull.draft !== false || pull.head?.sha !== head) throw new Error(`pull request ${number} is not ready at the head the review and check are read for`);
       const given = await approved(number, head);
       const got = await concluded(head);
       const ok = given === review && got === check;
@@ -201,33 +206,35 @@ async function main(): Promise<void> {
       line(`control: pull request ${number} is closed, so the publisher may open the next`, got.status === 200, `HTTP ${got.status}`);
     };
 
-    // The publisher allows one open pull request, so the cases run on two in turn. The first holds a skill whose
-    // example is wrong, so its test check settles on failure and stays there: with the review given, the check is
-    // the only thing missing for as long as the request is made.
+    // The publisher allows one open pull request, so the cases run on two in turn. Before each request the pull request is
+    // read back as ready, with the head the review and the check are read for.
     const headOf = async (branch: string) => String(((await read.get(`/repos/${repo}/git/ref/heads/${branch}`)).json as { object: { sha: string } }).object.sha);
+    // The first holds a good skill, and no one reviews it: with the check passed, the review is the only thing missing.
     const head = await headOf(first.branch);
-    if (!(await inState(first.number, head, false, "failure"))) return;
-    const both = await attempt(first.number);
+    if (!(await ready(first.number)) || !(await inState(first.number, head, false, "success"))) return;
+    const noReview = await attempt(first.number);
+    line("with the check passed and no review, an administrator's merge is refused for the review alone", refusedBy(noReview) && /approving review/i.test(noReview.message) && !/status check/i.test(noReview.message), `HTTP ${noReview.status}: ${noReview.message}`);
+    await close(first.number);
+    if (process.exitCode) return;
+
+    // The second holds a skill whose example is wrong on purpose, so its test check settles on failure and stays there:
+    // with the review given, the check is the only thing missing for as long as the request is made. It is opened here
+    // and not in the App's own trial, which shows an ordinary checked proposal.
+    const second = await publisher.publish(requestFor("bj_000000000002", true));
+    line("the real publisher opens the second draft once the first is closed", second.ok, JSON.stringify(second));
+    if (!second.ok) return;
+    const secondHead = await headOf(second.branch);
+    if (!(await ready(second.number)) || !(await inState(second.number, secondHead, false, "failure"))) return;
+    const both = await attempt(second.number);
     const bothNamed = refusedBy(both) && /approving review/i.test(both.message) && /status check/i.test(both.message);
     line("an administrator's merge with no review and a failing check is refused by the rules, naming both", bothNamed, `HTTP ${both.status}: ${both.message}`);
     // The first denial has to name both prerequisites; anything else means the rules are not what they should be.
     if (!bothNamed) return;
-    const review = await call("POST", `/repos/${repo}/pulls/${first.number}/reviews`, { event: "APPROVE", commit_id: head }, admin);
+    const review = await call("POST", `/repos/${repo}/pulls/${second.number}/reviews`, { event: "APPROVE", commit_id: secondHead }, admin);
     line("control: the administrator approves the exact head", review.status === 200, `HTTP ${review.status}`);
-    if (process.exitCode || !(await inState(first.number, head, true, "failure"))) return;
-    const checkOnly = await attempt(first.number);
+    if (process.exitCode || !(await ready(second.number)) || !(await inState(second.number, secondHead, true, "failure"))) return;
+    const checkOnly = await attempt(second.number);
     line("with the review given and the check failing, an administrator's merge is refused for the check alone", refusedBy(checkOnly) && /status check/i.test(checkOnly.message) && !/approving review/i.test(checkOnly.message), `HTTP ${checkOnly.status}: ${checkOnly.message}`);
-    await close(first.number);
-    if (process.exitCode) return;
-
-    // The second holds a good skill, and no one reviews it: with the check passed, the review is the only thing missing.
-    const second = await publisher.publish(requestFor("bj_000000000002", false));
-    line("the real publisher opens the second draft once the first is closed", second.ok, JSON.stringify(second));
-    if (!second.ok) return;
-    const secondHead = await headOf(second.branch);
-    if (!(await inState(second.number, secondHead, false, "success"))) return;
-    const noReview = await attempt(second.number);
-    line("with the check passed and no review, an administrator's merge is refused for the review alone", refusedBy(noReview) && /approving review/i.test(noReview.message) && !/status check/i.test(noReview.message), `HTTP ${noReview.status}: ${noReview.message}`);
     await close(second.number);
 
     // The merge that succeeds once both are met is not made here: a merge goes only through the supported

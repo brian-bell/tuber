@@ -53,7 +53,8 @@ function setup(options: { lose?: boolean; client?: PublisherClient; publishing?:
     stateDir: options.state ?? mkdtempSync(join(tmpdir(), "tuber-state-")),
     skillsDir: SKILLS_DIR,
     base: github.base,
-    ...(options.publishing === false ? {} : { publish: { client, key: KEY, repo: REPO, ...(options.publishHold ? { hold: options.publishHold } : {}) } }),
+    ...(options.publishHold ? { publishHold: options.publishHold } : {}),
+    ...(options.publishing === false ? {} : { publish: { client, key: KEY, repo: REPO } }),
   });
   const bot = new Bot({
     config: settings,

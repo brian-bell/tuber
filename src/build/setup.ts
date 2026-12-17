@@ -33,20 +33,20 @@ export function setupBuild(config: Config, ledger: Ledger, chat: Chat): { build?
     } else if (config.build && !/^[0-9a-f]{40}$/.test(base)) {
       log("TUBER_BUILD_BASE must be the 40-character commit of main the offline check's image was made from; the build route stays off");
     } else if (config.build) {
-      // Kept in the ledger, so a restart does not forget a service that may still be running.
-      const hold = new TeardownHold({ read: () => Number(ledger.setting("build_hold_until") ?? 0), write: (until) => ledger.setSetting("build_hold_until", String(until)) });
+      const { hold, publishHold } = ledgerHolds(ledger);
       return {
         stop,
         build: new BuildService({
           queue,
           hold,
+          publishHold,
           launcher: socketLauncher(config.claudeSocket, hold),
           checker: socketChecker(config.buildCheckSocket, 12 * 60_000, hold),
           chat,
           stateDir: config.stateDir,
           skillsDir: SKILLS_DIR,
           base,
-          ...publication(config, ledger),
+          ...publication(config, publishHold),
         }),
       };
     }
@@ -56,9 +56,16 @@ export function setupBuild(config: Config, ledger: Ledger, chat: Chat): { build?
   return { stop };
 }
 
+// Kept in the ledger, so a restart does not forget a service that may still be running. Each service has its own, because one ending
+// must not clear what another may still occupy, and the publisher's is read whether or not publication is on.
+export function ledgerHolds(ledger: Ledger): { hold: TeardownHold; publishHold: TeardownHold } {
+  const kept = (name: string) => new TeardownHold({ read: () => Number(ledger.setting(name) ?? 0), write: (until) => ledger.setSetting(name, String(until)) });
+  return { hold: kept("build_hold_until"), publishHold: kept("publish_hold_until") };
+}
+
 // Publication is a second setting on top of the build route, and an unset or mistyped
 // one leaves it off: a patch then stays a private file, as it was.
-function publication(config: Config, ledger: Ledger): Pick<import("./service.js").BuildDeps, "publish"> {
+function publication(config: Config, hold: TeardownHold): Pick<import("./service.js").BuildDeps, "publish"> {
   if (config.publishSetting === undefined) return {};
   if (config.publishSetting !== "confirm-diff") {
     log("TUBER_PUBLISH must be confirm-diff, or not set; publication stays off");
@@ -68,7 +75,5 @@ function publication(config: Config, ledger: Ledger): Pick<import("./service.js"
     log("TUBER_PUBLISH_PERMIT_KEY must be at least 32 characters and TUBER_PUBLISH_REPO owner/name; publication stays off");
     return {};
   }
-  // Its own hold, kept in the ledger like the launcher's: one service ending must not clear what another may still occupy.
-  const hold = new TeardownHold({ read: () => Number(ledger.setting("publish_hold_until") ?? 0), write: (until) => ledger.setSetting("publish_hold_until", String(until)) });
-  return { publish: { client: socketPublisher(config.publishSocket, hold), key: config.publishPermitKey, repo: config.publishRepo, hold } };
+  return { publish: { client: socketPublisher(config.publishSocket, hold), key: config.publishPermitKey, repo: config.publishRepo } };
 }

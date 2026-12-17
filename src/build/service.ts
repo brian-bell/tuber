@@ -36,6 +36,9 @@ export interface BuildDeps {
   retryMs?: number;
   // Set by the clients when a service was lost with its end unseen; nothing starts meanwhile.
   hold?: TeardownHold;
+  // Whether a publisher, and the offline check it asked for, may still be running after it was lost. Read whether or not publication is on
+  // now, since a restart with it off must not forget a checker that is still stopping.
+  publishHold?: TeardownHold;
   now?: () => number;
   // Publication of a checked patch as a draft; absent when it is off.
   publish?: {
@@ -43,8 +46,6 @@ export interface BuildDeps {
     // Shared with the publisher, which checks every permit made with it.
     key: string;
     repo: string;
-    // Whether the publisher, and the offline check it asked for, may still be running after it was lost.
-    hold?: TeardownHold;
   };
 }
 
@@ -76,7 +77,7 @@ export class BuildService {
   constructor(private readonly deps: BuildDeps) {
     this.slot = new Slot(() => {
       const now = (deps.now ?? Date.now)();
-      return Boolean(deps.hold?.active(now) || deps.publish?.hold?.active(now));
+      return Boolean(deps.hold?.active(now) || deps.publishHold?.active(now));
     });
   }
 

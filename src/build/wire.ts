@@ -26,10 +26,12 @@ export class TeardownHold {
     this.store?.write(this.until);
   }
   // A failed release leaves the hold armed, which is the safe side.
-  release(): void {
-    this.until = 0;
+  // With keepMs, the one write that ends the call's own hold leaves the hold armed for that long, so there is no moment between the two
+  // where a stop would lose the record.
+  release(keepMs = 0, now = Date.now()): void {
+    this.until = keepMs > 0 ? now + keepMs : 0;
     try {
-      this.store?.write(0);
+      this.store?.write(this.until);
     } catch {
       /* stays armed until its time passes */
     }
@@ -42,7 +44,8 @@ export class TeardownHold {
 export interface WireOptions {
   // Armed before the request is sent, for as long as the service may run, and
   // released once the service is seen to close.
-  hold?: { on: TeardownHold; ms: number };
+  // keep: how long to stay armed after the service is seen to close, judged from what it answered; none when the answer shows it is done.
+  hold?: { on: TeardownHold; ms: number; keep?: (answer: Wire) => number };
   // The most bytes of answer that are read.
   limit: number;
   // After which the service is left and the call is a timeout.
@@ -78,12 +81,13 @@ export function exchange(socketPath: string, request: string, options: WireOptio
       if (settled) return;
       settled = true;
       // Nothing was sent unless the connection was made; otherwise the service is gone only once the peer is seen to close.
-      if (closed || !connected) options.hold?.on.release();
+      const result = outcome ?? answered();
+      if (closed || !connected) options.hold?.on.release(connected ? (options.hold.keep?.(result) ?? 0) : 0);
       clearTimeout(timer);
       clearTimeout(teardown);
       options.signal.removeEventListener("abort", abort);
       socket.destroy();
-      resolve(outcome ?? answered());
+      resolve(result);
     };
     // Whole means exactly one line with its newline: a connection cut short, or a
     // second line, is not an answer.
