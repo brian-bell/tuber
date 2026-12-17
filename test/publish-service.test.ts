@@ -13,6 +13,7 @@ import { ledgerHolds } from "../src/build/setup.js";
 import { ledger } from "./fakes.js";
 import { socketPublisher } from "../src/publish/client.js";
 import { PATCH_MAX_BYTES, PREVIEW_PIECES, PREVIEW_PIECE_CHARS, REQUEST_LINE_MAX_BYTES } from "../src/publish/limits.js";
+import { CHECK_NOT_MADE } from "../src/publish/publisher.js";
 import { readPatch } from "../src/publish/patch.js";
 import { mintPermit } from "../src/publish/permit.js";
 import { goodPatch, EXAMPLES, MANIFEST } from "./skill-fixture.js";
@@ -216,6 +217,29 @@ test("a lost publisher's hold in the ledger is never cleared, survives the launc
     assert.equal(restarted.publishHold.active(Date.now() + SERVICE_HOLD_MS.check + 1_000), false);
   } finally {
     for (const { server } of servers) await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+// Intent: the captain's choice to queue checks one at a time (TUBE-53 decision "background-serial"): a valid refusal that says the
+// publisher's check gave no answer does not show its checker stopped, so the hold stays, while another valid refusal ends it.
+test("a valid refusal that the check gave no answer keeps the checker occupied; another refusal does not", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "tuber-publish-noanswer-"));
+  const path = join(folder, "p.sock");
+  const reasons = [`${CHECK_NOT_MADE}: the offline check did not answer`, "the offline check does not pass on these files"];
+  const server = createServer({ allowHalfOpen: true }, (connection) => {
+    connection.once("data", () => connection.end(`${JSON.stringify({ ok: false, kind: "refused", reason: reasons.shift() })}\n`));
+  });
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  try {
+    const request = { patch: goodPatch(), permit: mintPermit(KEY, { job: "bj_0123456789ab", digest: "0".repeat(64), base: "1".repeat(40), slug: "first-links", repo: "brian-bell/tuber", owner: 1 }, Date.now()) };
+    const hold = new TeardownHold();
+    await socketPublisher(path, hold)(request, AbortSignal.timeout(5_000));
+    assert.equal(hold.active(), true);
+    await socketPublisher(path, hold)(request, AbortSignal.timeout(5_000));
+    assert.equal(hold.active(), false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(folder, { recursive: true, force: true });
   }
 });

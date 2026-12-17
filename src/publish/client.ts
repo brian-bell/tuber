@@ -2,7 +2,7 @@ import { z } from "zod";
 import { exchange, type TeardownHold, type Wire } from "../build/wire.js";
 import { SERVICE_HOLD_MS } from "../build/limits.js";
 import { PUBLISH_HOLD_MS, PUBLISH_WAIT_MS } from "./limits.js";
-import type { PublishReply, PublishRequest } from "./publisher.js";
+import { CHECK_NOT_MADE, type PublishReply, type PublishRequest } from "./publisher.js";
 
 // Tuber's side of the publisher's socket. The publisher is not trusted to answer
 // well: its line is parsed, and anything else is an unknown result, which is
@@ -33,10 +33,17 @@ export type PublisherClient = (request: PublishRequest, signal: AbortSignal) => 
 export function socketPublisher(socketPath: string, hold?: TeardownHold): PublisherClient {
   const unknown = (reason: string): PublishReply => ({ ok: false, kind: "unknown", reason });
   return async (request, signal) => {
-    // Only a valid answer shows the publisher's own check is over. The publisher closing without one, or being left, says nothing of its
+    // Only a valid answer that is not about an unanswered check shows the publisher's own check is over. The publisher closing without one, or being left, says nothing of its
     // separate checker unit, which may still be stopping its guest: that stays occupied for its own teardown time, set in the same
     // write that ends the call's hold. A publisher that was never reached is the one case with nothing running.
-    const keep = (w: Wire) => (w.kind === "line" ? (parse(w.line) ? 0 : SERVICE_HOLD_MS.check) : w.kind === "failed" && w.reason === "missing" ? 0 : SERVICE_HOLD_MS.check);
+    // A valid refusal that says the check gave no answer is no proof of it either: the publisher saw no teardown of the checker.
+    const keep = (w: Wire) => {
+      if (w.kind === "line") {
+        const reply = parse(w.line);
+        return reply && !(reply.ok === false && reply.kind === "refused" && reply.reason.startsWith(CHECK_NOT_MADE)) ? 0 : SERVICE_HOLD_MS.check;
+      }
+      return w.kind === "failed" && w.reason === "missing" ? 0 : SERVICE_HOLD_MS.check;
+    };
     const wire = await exchange(socketPath, JSON.stringify(request), { limit: 8 * 1024, timeoutMs: PUBLISH_WAIT_MS, signal, ...(hold ? { hold: { on: hold, ms: PUBLISH_HOLD_MS, keep } } : {}) });
     if (wire.kind === "cancelled") return unknown("cancelled before the publisher answered");
     if (wire.kind === "timeout") return unknown("the publisher did not answer, so a branch may already be public");

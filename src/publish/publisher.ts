@@ -7,6 +7,9 @@ import { checkPermit, type Permit } from "./permit.js";
 import { Ambiguous, type Access, type Api } from "./github.js";
 import { BRANCH_PREFIX, verifyProtection } from "./protection.js";
 
+// Begins the refusal for a check that gave no answer: its own unit may still be stopping its guest, which the caller keeps in mind.
+export const CHECK_NOT_MADE = "the offline check could not be made";
+
 // The one thing the publisher does: turn a confirmed, checked skill patch into
 // one draft pull request on a branch of its own. It never merges, never writes to
 // main or to any ref outside tuber-auto/, and never repeats a write whose outcome
@@ -129,7 +132,7 @@ export class Publisher {
 
     // The tests are run again on these exact files, against the commit named, before any write.
     const check = await this.deps.check(edits, AbortSignal.timeout(CHECK_WAIT_MS));
-    if (!check.ok) throw new Refuse(`the offline check could not be made: ${check.message}`);
+    if (!check.ok) throw new Refuse(`${CHECK_NOT_MADE}: ${check.message}`);
     if (!check.passed) throw new Refuse("the offline check does not pass on these files");
     if (check.base !== permit.base) throw new Refuse("the offline check ran against another commit of main than the patch's");
     if (check.editsDigest !== editsDigest(edits)) throw new Refuse("the offline check did not report the files in the patch");

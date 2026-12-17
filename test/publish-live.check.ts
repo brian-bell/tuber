@@ -168,7 +168,8 @@ async function main(): Promise<void> {
       line(`control: an administrator marks pull request ${number} ready, and GitHub reads it back as not a draft`, done, `HTTP ${marked.status}, draft ${String((after.json as { draft?: boolean }).draft)}`);
       return done;
     };
-    const attempt = async (number: number) => call("PUT", `/repos/${repo}/pulls/${number}/merge`, { merge_method: "squash" }, admin);
+    // The request names the head that was inspected, so GitHub refuses it if the head has moved: a refusal is then about that head.
+    const attempt = async (number: number, head: string) => call("PUT", `/repos/${repo}/pulls/${number}/merge`, { merge_method: "squash", sha: head }, admin);
     const refusedBy = (got: { status: number; message: string }) => [403, 405, 409, 422].includes(got.status) && /rule violations?/i.test(got.message);
     // A read that does not answer 200 stops the run: a failed read is never taken as "no review" or "no check".
     const api = async (path: string): Promise<any> => {
@@ -193,10 +194,11 @@ async function main(): Promise<void> {
     };
     // Nothing is sent unless the exact head is in the state wanted, read from GitHub just before.
     const inState = async (number: number, head: string, review: boolean, check: "success" | "failure"): Promise<boolean> => {
+      // The check is waited for first, so that everything else is read as close to the request as can be.
+      const got = await concluded(head);
       const pull = await api(`/repos/${repo}/pulls/${number}`);
       if (pull.draft !== false || pull.head?.sha !== head) throw new Error(`pull request ${number} is not ready at the head the review and check are read for`);
       const given = await approved(number, head);
-      const got = await concluded(head);
       const ok = given === review && got === check;
       line(`control: the exact head has the review ${given ? "given" : "absent"} and the test check ${got}`, ok, `wanted review ${review ? "given" : "absent"}, check ${check}`);
       return ok;
@@ -212,7 +214,7 @@ async function main(): Promise<void> {
     // The first holds a good skill, and no one reviews it: with the check passed, the review is the only thing missing.
     const head = await headOf(first.branch);
     if (!(await ready(first.number)) || !(await inState(first.number, head, false, "success"))) return;
-    const noReview = await attempt(first.number);
+    const noReview = await attempt(first.number, head);
     line("with the check passed and no review, an administrator's merge is refused for the review alone", refusedBy(noReview) && /approving review/i.test(noReview.message) && !/status check/i.test(noReview.message), `HTTP ${noReview.status}: ${noReview.message}`);
     await close(first.number);
     if (process.exitCode) return;
@@ -225,7 +227,7 @@ async function main(): Promise<void> {
     if (!second.ok) return;
     const secondHead = await headOf(second.branch);
     if (!(await ready(second.number)) || !(await inState(second.number, secondHead, false, "failure"))) return;
-    const both = await attempt(second.number);
+    const both = await attempt(second.number, secondHead);
     const bothNamed = refusedBy(both) && /approving review/i.test(both.message) && /status check/i.test(both.message);
     line("an administrator's merge with no review and a failing check is refused by the rules, naming both", bothNamed, `HTTP ${both.status}: ${both.message}`);
     // The first denial has to name both prerequisites; anything else means the rules are not what they should be.
@@ -233,7 +235,7 @@ async function main(): Promise<void> {
     const review = await call("POST", `/repos/${repo}/pulls/${second.number}/reviews`, { event: "APPROVE", commit_id: secondHead }, admin);
     line("control: the administrator approves the exact head", review.status === 200, `HTTP ${review.status}`);
     if (process.exitCode || !(await ready(second.number)) || !(await inState(second.number, secondHead, true, "failure"))) return;
-    const checkOnly = await attempt(second.number);
+    const checkOnly = await attempt(second.number, secondHead);
     line("with the review given and the check failing, an administrator's merge is refused for the check alone", refusedBy(checkOnly) && /status check/i.test(checkOnly.message) && !/approving review/i.test(checkOnly.message), `HTTP ${checkOnly.status}: ${checkOnly.message}`);
     await close(second.number);
 
