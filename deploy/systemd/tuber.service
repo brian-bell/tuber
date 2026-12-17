@@ -36,7 +36,8 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-SystemCallFilter=@system-service
+# @pkey: Deno, which yt-dlp runs, is killed without it.
+SystemCallFilter=@system-service @pkey
 
 [Install]
 WantedBy=multi-user.target
