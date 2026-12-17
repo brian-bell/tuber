@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseEdits, renderPatch, TOTAL_BYTES } from "../src/build/edits.js";
+import { SERVICE_HOLD_MS } from "../src/build/limits.js";
 import { TeardownHold } from "../src/build/wire.js";
 import { socketPublisher } from "../src/publish/client.js";
 import { PATCH_MAX_BYTES, PREVIEW_PIECES, PREVIEW_PIECE_CHARS, REQUEST_LINE_MAX_BYTES } from "../src/publish/limits.js";
@@ -145,6 +146,40 @@ test("the publisher's call keeps the checker's hold armed until the publisher is
     answer();
     assert.equal((await call).ok, false);
     assert.equal(hold.active(), false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+// Intent: the captain's choice to queue checks one at a time (TUBE-53 decision "background-serial"): a publisher that closes without
+// an answer says nothing of its separate checker unit, so that stays occupied for its own teardown time, and apart from the launcher's hold.
+test("a publisher that closes without an answer leaves the checker occupied, and an answered one does not", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "tuber-publish-silent-"));
+  const path = join(folder, "p.sock");
+  const answers: (string | undefined)[] = [undefined, `${JSON.stringify({ ok: false, kind: "refused", reason: "x" })}\n`];
+  const server = createServer({ allowHalfOpen: true }, (connection) => {
+    connection.once("data", () => {
+      const answer = answers.shift();
+      if (answer) connection.write(answer);
+      connection.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  try {
+    const request = { patch: goodPatch(), permit: mintPermit(KEY, { job: "bj_0123456789ab", digest: "0".repeat(64), base: "1".repeat(40), slug: "first-links", repo: "brian-bell/tuber", owner: 1 }, Date.now()) };
+    const launcher = new TeardownHold();
+    launcher.arm(60_000);
+    const hold = new TeardownHold();
+    await socketPublisher(path, hold)(request, AbortSignal.timeout(5_000));
+    assert.equal(hold.active(), true);
+    assert.equal(hold.active(Date.now() + SERVICE_HOLD_MS.check + 1_000), false);
+    // Another service's end does not clear it, nor does this one clear the launcher's.
+    launcher.release();
+    assert.equal(hold.active(), true);
+    launcher.arm(60_000);
+    await socketPublisher(path, hold)(request, AbortSignal.timeout(5_000));
+    assert.equal(launcher.active(), true);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(folder, { recursive: true, force: true });

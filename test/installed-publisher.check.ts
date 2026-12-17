@@ -20,6 +20,8 @@ import { fileURLToPath } from "node:url";
 // run; it reports the digest of the files it was given). The checker unit has only its
 // KVM device and group lines changed, in a drop-in.
 //
+// The running container has no network at all (an image pull or build is separate), so a missing fake cannot reach GitHub.
+//
 // The container is privileged with a writable cgroup mount, so it must never run on a
 // daemon that holds anything else; it refuses to start under the same rules as
 // `npm run check:skill-unit`: TUBER_UNIT_CHECK_DOCKER_HOST names the ssh:// Docker of a
@@ -101,7 +103,7 @@ function start(): void {
       timeout: 900_000,
     });
   }
-  docker("run", "-d", "--name", NAME, "--label", LABEL, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/run/lock", IMAGE);
+  docker("run", "-d", "--network", "none", "--name", NAME, "--label", LABEL, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/run/lock", IMAGE);
   for (let i = 0; i < 60; i++) {
     const state = spawnSync("docker", ["exec", NAME, "systemctl", "is-system-running"], { encoding: "utf8", env: DOCKER_ENV, timeout: CALL_MS }).stdout.trim();
     if (state === "running" || state === "degraded") return;

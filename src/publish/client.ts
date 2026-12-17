@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { exchange, type TeardownHold } from "../build/wire.js";
+import { SERVICE_HOLD_MS } from "../build/limits.js";
 import { PUBLISH_HOLD_MS, PUBLISH_WAIT_MS } from "./limits.js";
 import type { PublishReply, PublishRequest } from "./publisher.js";
 
@@ -23,6 +24,9 @@ export function socketPublisher(socketPath: string, hold?: TeardownHold): Publis
   const unknown = (reason: string): PublishReply => ({ ok: false, kind: "unknown", reason });
   return async (request, signal) => {
     const wire = await exchange(socketPath, JSON.stringify(request), { limit: 8 * 1024, timeoutMs: PUBLISH_WAIT_MS, signal, ...(hold ? { hold: { on: hold, ms: PUBLISH_HOLD_MS } } : {}) });
+    // Only an answer shows the publisher's own check is over. The publisher closing without one, or being left, says nothing of its
+    // separate checker unit, which may still be stopping its guest: that stays occupied for its own teardown time.
+    if (hold && wire.kind !== "line" && !(wire.kind === "failed" && wire.reason === "missing")) hold.arm(SERVICE_HOLD_MS.check);
     if (wire.kind === "cancelled") return unknown("cancelled before the publisher answered");
     if (wire.kind === "timeout") return unknown("the publisher did not answer, so a branch may already be public");
     if (wire.kind === "failed") {

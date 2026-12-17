@@ -17,15 +17,22 @@ export class Slot {
     let finish!: () => void;
     const mine = new Promise<void>((resolve) => (finish = resolve));
     this.tail = Promise.all([before, mine]).then(() => undefined);
+    let leave = () => {};
     try {
       const aborted = new Promise<"aborted">((resolve) => {
-        if (signal?.aborted) resolve("aborted");
-        else signal?.addEventListener("abort", () => resolve("aborted"), { once: true });
+        if (signal?.aborted) return resolve("aborted");
+        const onAbort = () => resolve("aborted");
+        signal?.addEventListener("abort", onAbort, { once: true });
+        // A signal that lives as long as the service must not keep one listener for each use that has come and gone.
+        leave = () => signal?.removeEventListener("abort", onAbort);
       });
-      if ((await Promise.race([before.then(() => "turn" as const), aborted])) === "aborted") return undefined;
+      const turn = await Promise.race([before.then(() => "turn" as const), aborted]);
+      if (turn === "aborted") return undefined;
+      leave();
       while (this.busy?.() && !signal?.aborted) await delay(this.pollMs, undefined, signal ? { signal } : undefined).catch(() => {});
       return signal?.aborted ? undefined : await work();
     } finally {
+      leave();
       finish();
     }
   }

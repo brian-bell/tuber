@@ -43,6 +43,8 @@ export interface BuildDeps {
     // Shared with the publisher, which checks every permit made with it.
     key: string;
     repo: string;
+    // Whether the publisher, and the offline check it asked for, may still be running after it was lost.
+    hold?: TeardownHold;
   };
 }
 
@@ -72,7 +74,10 @@ export class BuildService {
   private readonly publishing = new Set<string>();
 
   constructor(private readonly deps: BuildDeps) {
-    this.slot = new Slot(() => deps.hold?.active((deps.now ?? Date.now)()) ?? false);
+    this.slot = new Slot(() => {
+      const now = (deps.now ?? Date.now)();
+      return Boolean(deps.hold?.active(now) || deps.publish?.hold?.active(now));
+    });
   }
 
   private get now(): number {
@@ -252,7 +257,7 @@ export class BuildService {
     try {
       const slug = (JSON.parse(readFileSync(join(this.deps.stateDir, "builds", id, "files.json"), "utf8")) as { slug: string }).slug;
       const permit = mintPermit(publication.key, { job: id, digest: job.digest!, base: job.base!, slug, repo: publication.repo, owner: ownerId }, this.now);
-      // A stopping service ends the wait; the row stays "sending" and the next ask reads GitHub first.
+      // A stopping service ends the wait. The client answers "cancelled", which is recorded as unknown (a branch last seen stays on record), and the next ask reads GitHub first.
       reply = await publication.client({ patch, permit }, AbortSignal.any([AbortSignal.timeout(PUBLISH_WAIT_MS + 5_000), ...(stop ? [stop] : [])]));
     } catch (err) {
       log(`publish ${id} failed: ${errorText(err)}`);

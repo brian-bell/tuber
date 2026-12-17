@@ -46,7 +46,7 @@ export function setupBuild(config: Config, ledger: Ledger, chat: Chat): { build?
           stateDir: config.stateDir,
           skillsDir: SKILLS_DIR,
           base,
-          ...publication(config, hold),
+          ...publication(config, ledger),
         }),
       };
     }
@@ -58,7 +58,7 @@ export function setupBuild(config: Config, ledger: Ledger, chat: Chat): { build?
 
 // Publication is a second setting on top of the build route, and an unset or mistyped
 // one leaves it off: a patch then stays a private file, as it was.
-function publication(config: Config, hold: TeardownHold): Pick<import("./service.js").BuildDeps, "publish"> {
+function publication(config: Config, ledger: Ledger): Pick<import("./service.js").BuildDeps, "publish"> {
   if (config.publishSetting === undefined) return {};
   if (config.publishSetting !== "confirm-diff") {
     log("TUBER_PUBLISH must be confirm-diff, or not set; publication stays off");
@@ -68,5 +68,7 @@ function publication(config: Config, hold: TeardownHold): Pick<import("./service
     log("TUBER_PUBLISH_PERMIT_KEY must be at least 32 characters and TUBER_PUBLISH_REPO owner/name; publication stays off");
     return {};
   }
-  return { publish: { client: socketPublisher(config.publishSocket, hold), key: config.publishPermitKey, repo: config.publishRepo } };
+  // Its own hold, kept in the ledger like the launcher's: one service ending must not clear what another may still occupy.
+  const hold = new TeardownHold({ read: () => Number(ledger.setting("publish_hold_until") ?? 0), write: (until) => ledger.setSetting("publish_hold_until", String(until)) });
+  return { publish: { client: socketPublisher(config.publishSocket, hold), key: config.publishPermitKey, repo: config.publishRepo, hold } };
 }

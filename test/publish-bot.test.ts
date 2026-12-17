@@ -14,6 +14,7 @@ import { Ledger } from "../src/ledger.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { installationApi } from "../src/publish/github.js";
+import { TeardownHold } from "../src/build/wire.js";
 import { Publisher, type PublishReply } from "../src/publish/publisher.js";
 import { SKILLS_DIR } from "../src/skills/registry.js";
 import { config, FakeChat, ledger as freshLedger, Library, OWNER } from "./fakes.js";
@@ -26,7 +27,7 @@ import { goodEdits, goodPatch } from "./skill-fixture.js";
 
 const KEY = "p".repeat(40);
 
-function setup(options: { lose?: boolean; client?: PublisherClient; publishing?: boolean; github?: FakeGitHub; ledger?: Ledger; state?: string } = {}) {
+function setup(options: { lose?: boolean; client?: PublisherClient; publishing?: boolean; github?: FakeGitHub; ledger?: Ledger; state?: string; publishHold?: TeardownHold } = {}) {
   const github = options.github ?? new FakeGitHub();
   const publisher = new Publisher({
     repo: REPO,
@@ -52,7 +53,7 @@ function setup(options: { lose?: boolean; client?: PublisherClient; publishing?:
     stateDir: options.state ?? mkdtempSync(join(tmpdir(), "tuber-state-")),
     skillsDir: SKILLS_DIR,
     base: github.base,
-    ...(options.publishing === false ? {} : { publish: { client, key: KEY, repo: REPO } }),
+    ...(options.publishing === false ? {} : { publish: { client, key: KEY, repo: REPO, ...(options.publishHold ? { hold: options.publishHold } : {}) } }),
   });
   const bot = new Bot({
     config: settings,
@@ -470,6 +471,25 @@ test("asked again while a fresh send is on record, the owner is told it is being
   const asked = second.build.startPublish(id, OWNER, digest.slice(0, 8), 1_000_000);
   assert.match(asked.told, /is being published now/);
   assert.equal(asked.begin, undefined);
+});
+
+// Intent: the captain's choice to queue checks one at a time (TUBE-53 decision "background-serial"): a build's check does not start
+// while a publisher that was lost may still be occupying the checker.
+test("a build's offline check waits while a lost publisher's hold is armed", async () => {
+  const publishHold = new TeardownHold();
+  publishHold.arm(60_000);
+  const s = setup({ publishHold });
+  await s.bot.handle(s.chat.says("/build list the first three links"));
+  const claimed = s.queue.claim(Date.now());
+  assert.equal(claimed.kind, "job");
+  const job = (claimed as { job: Parameters<typeof s.build.run>[0] }).job;
+  let ended = false;
+  const run = s.build.run(job).then(() => (ended = true));
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  assert.equal(ended, false);
+  publishHold.release();
+  await run;
+  assert.equal(s.queue.get(job.id, OWNER)!.state, "checked");
 });
 
 // Intent: the approved plan's "preview" means the owner sees what would be public, so text the bot knows to

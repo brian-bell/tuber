@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import { Slot } from "../src/build/slot.js";
 
@@ -41,4 +42,17 @@ test("a use waits while the checker may still be occupied by a caller that was l
   occupied = false;
   await use;
   assert.equal(ran, true);
+});
+
+test("a use that has had its turn, or left, keeps no listener on the signal that outlives it", async () => {
+  const slot = new Slot();
+  const stop = new AbortController();
+  const gone = new AbortController();
+  const first = slot.use(undefined, async () => later(30));
+  const done = slot.use(stop.signal, async () => undefined);
+  const left = slot.use(gone.signal, async () => undefined);
+  gone.abort();
+  await Promise.all([first, done, left]);
+  assert.equal(getEventListeners(stop.signal, "abort").length, 0);
+  assert.equal(getEventListeners(gone.signal, "abort").length, 0);
 });
