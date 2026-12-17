@@ -50,7 +50,9 @@ export function unitProperties(): string[] {
 }
 
 export function systemdRunUsable(): boolean {
-  const probe = spawnSync("systemd-run", ["--user", "--pipe", "--wait", "--quiet", "-p", "PrivateNetwork=yes", "/bin/true"], { stdio: "ignore" });
+  // The unit's own directives, not one of them: a hosted runner can run a user
+  // manager yet refuse the mount namespace the empty root needs (status 226).
+  const probe = spawnSync("systemd-run", ["--user", "--pipe", "--wait", "--quiet", ...unitProperties(), process.execPath, "-e", ""], { stdio: "ignore" });
   return probe.status === 0;
 }
 
