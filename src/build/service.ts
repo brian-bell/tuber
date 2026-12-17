@@ -6,6 +6,7 @@ import type { Chat } from "../telegram.js";
 import { EDITS_JSON_SCHEMA, parseEdits, patchDigest, renderPatch, skillPath, type Edits } from "./edits.js";
 import { cleanDiagnostics, editsDigest, type Checker } from "./check.js";
 import type { Launcher } from "./clients.js";
+import type { TeardownHold } from "./wire.js";
 import { BUILD_LIMITS } from "./limits.js";
 import { firstPrompt, repairPrompt } from "./prompt.js";
 import type { BuildQueue, Job } from "./queue.js";
@@ -24,6 +25,8 @@ export interface BuildDeps {
   // The commit of main the offline check's image is pinned to by the rollout; a
   // check that reports another is not a check of this release's tree.
   base: string;
+  // Set by the clients when a service was lost with its end unseen; nothing starts meanwhile.
+  hold?: TeardownHold;
   now?: () => number;
 }
 
@@ -106,18 +109,21 @@ export class BuildService {
 
   // Runs until the signal: one job at a time, as the daily start limit allows.
   async drain(signal: AbortSignal): Promise<void> {
-    // A fault here is the build route's alone: chat goes on without it.
-    try {
-      for (const job of this.deps.queue.interrupted(this.now)) {
-        await this.tell(job, `${job.id} was interrupted by a restart. Its result is unknown, so it was not run again.`);
-      }
-      this.expire();
-    } catch (err) {
-      log(`build startup failed: ${errorText(err)}`);
-    }
+    let recovered = false;
     while (!signal.aborted) {
       try {
-        this.expire();
+        // Until a restart's leftovers are dealt with, nothing is claimed: a stuck
+        // running row would answer every claim with busy. A failure is tried again.
+        if (!recovered) {
+          for (const job of this.deps.queue.interrupted(this.now)) {
+            await this.tell(job, `${job.id} was interrupted by a restart. Its result is unknown, so it was not run again.`);
+          }
+          recovered = true;
+        }
+        if (this.deps.hold?.active(this.now)) {
+          await delay(5_000, undefined, { signal }).catch(() => {});
+          continue;
+        }
         const claimed = this.deps.queue.claim(this.now);
         if (claimed.kind === "job") await this.run(claimed.job, signal);
         else await delay(5_000, undefined, { signal }).catch(() => {});
@@ -126,12 +132,6 @@ export class BuildService {
         await delay(5_000, undefined, { signal }).catch(() => {});
       }
     }
-  }
-
-  // Removes what is past its keeping time, and any patch folder that no job
-  // owns or that was left half written by a stop.
-  private expire(): void {
-    expireBuilds(this.deps.queue, this.deps.stateDir, this.now);
   }
 
   async run(job: Job, outer?: AbortSignal): Promise<void> {

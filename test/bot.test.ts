@@ -642,8 +642,12 @@ test("a forwarded /skill run runs nothing, while a forwarded link still imports"
   await bot.handle(forwarded("/skill run numbered-links https://a.com/x"));
   await bot.handle(forwarded("https://paulgraham.com/greatwork.html"));
   await bot.handle(forwarded("/skill list"));
+  const inline = chat.says("/skill list");
+  inline.message!.via_bot = { id: 1, is_bot: true };
+  await bot.handle(inline);
 
-  assert.doesNotMatch(chat.texts[2]!, /only from a/, "listing skills changes nothing, so it answers a forwarded message too");
+  assert.match(chat.texts[2]!, /only from a/, "a forwarded message gets no skill command at all, as before");
+  assert.doesNotMatch(chat.texts[3]!, /only from a/, "an inline-bot listing changes nothing, so it answers as before");
   assert.equal(chat.texts[0], "A skill runs only from a /skill command you type yourself, not from a forwarded message.");
   assert.match(chat.texts[1]!, /^\[How to do great work\]/);
   assert.deepEqual(library.submitted, ["https://paulgraham.com/greatwork.html"]);

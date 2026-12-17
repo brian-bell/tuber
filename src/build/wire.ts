@@ -12,7 +12,22 @@ export type Wire =
   | { kind: "timeout" }
   | { kind: "failed"; reason: "missing" | "too-large" | "unterminated" | "error" };
 
+// Set when a service may still be running although its caller has lost it: the
+// next job is held back until the service's own time limit has passed.
+export class TeardownHold {
+  private until = 0;
+  hold(ms: number, now = Date.now()): void {
+    this.until = Math.max(this.until, now + ms);
+  }
+  active(now = Date.now()): boolean {
+    return now < this.until;
+  }
+}
+
 export interface WireOptions {
+  // Told when the service was left but its end was never seen, and for how long
+  // it may still run.
+  hold?: { on: TeardownHold; ms: number };
   // The most bytes of answer that are read.
   limit: number;
   // After which the service is left and the call is a timeout.
@@ -29,8 +44,15 @@ export function exchange(socketPath: string, request: string, options: WireOptio
     let size = 0;
     let outcome: Wire | undefined;
     let teardown: NodeJS.Timeout | undefined;
-    const socket = connect(socketPath, () => socket.write(`${request}\n`));
+    let connected = false;
+    const socket = connect(socketPath, () => {
+      connected = true;
+      socket.write(`${request}\n`);
+    });
+    // Whether the service was seen to close: only then is its guest or process known to be gone.
+    let closed = false;
     const settle = () => {
+      if (!closed && connected) options.hold?.on.hold(options.hold.ms);
       clearTimeout(timer);
       clearTimeout(teardown);
       options.signal.removeEventListener("abort", abort);
@@ -67,6 +89,9 @@ export function exchange(socketPath: string, request: string, options: WireOptio
       outcome ??= { kind: "failed", reason: err.code === "ENOENT" || err.code === "ECONNREFUSED" || err.code === "EACCES" ? "missing" : "error" };
       settle();
     });
-    socket.on("close", settle);
+    socket.on("close", () => {
+      closed = true;
+      settle();
+    });
   });
 }

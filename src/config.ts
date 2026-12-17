@@ -35,6 +35,8 @@ export interface Config {
   // The build route: off unless TUBER_BUILD=on. The launcher holds the Claude
   // sign-in and the check runs the generated files; neither is Tuber.
   build: boolean;
+  // As written, for the route's own setup to judge.
+  buildSetting: string | undefined;
   // The commit of main the offline check's image was made from; required with the route.
   buildBase: string | undefined;
   claudeSocket: string;
@@ -68,11 +70,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (trial && trial !== "on") throw new Error("TUBER_TRIAL must be on, or not set");
 
   const build = read("TUBER_BUILD");
-  // Refused rather than read as off: a mistyped value must not leave a build route
-  // the owner believes is on, or off.
-  if (build && build !== "on") throw new Error("TUBER_BUILD must be on, or not set");
+  // Judged where the route is set up, not here: a mistyped build setting must
+  // leave the route off, never stop Telegram, imports and sweeps.
   const buildBase = read("TUBER_BUILD_BASE");
-  if (build === "on" && !/^[0-9a-f]{40}$/.test(buildBase ?? "")) throw new Error("TUBER_BUILD_BASE must be the 40-character commit of main the offline check's image was made from");
 
   const config: Config = {
     readingLiteUrl: secureUrl("TUBER_READINGLITE_URL", read("TUBER_READINGLITE_URL") ?? DEFAULT_READINGLITE_URL),
@@ -106,6 +106,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     browserSocket: read("TUBER_BROWSER_SOCKET") ?? "/run/tuber-browser.sock",
     skillSocket: read("TUBER_SKILL_SOCKET") ?? "/run/tuber-skill.sock",
     build: build === "on",
+    buildSetting: build,
     buildBase,
     claudeSocket: read("TUBER_CLAUDE_SOCKET") ?? "/run/tuber-claude.sock",
     buildCheckSocket: read("TUBER_BUILD_CHECK_SOCKET") ?? "/run/tuber-build-check.sock",

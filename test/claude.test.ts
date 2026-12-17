@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { exchange, TeardownHold } from "../src/build/wire.js";
 import { claudeArgs, claudeEnv, overageMark, REQUEST, runClaude, StreamJudge, type LauncherReply } from "../src/build/claude.js";
 import { editsDigest } from "../src/build/check.js";
 import { socketChecker, socketLauncher } from "../src/build/clients.js";
@@ -67,7 +68,7 @@ const request = (scenario: string, timeoutMs = 10_000) => ({ prompt: `SCENARIO: 
 // The default token of these runs, and the file where the rollout has verified
 // paid overage off for the pinned version and that token.
 const TOKEN = "sub-token-for-claude-only";
-const markFor = (token: string, text = overageMark(token)) => {
+const markFor = (token: string, text = overageMark(token, Date.now() + 60_000)) => {
   const file = join(mkdtempSync(join(tmpdir(), "overage-mark-")), "no-overage");
   writeFileSync(file, `${text}\n`);
   return file;
@@ -257,9 +258,11 @@ test("the launcher request is bounded and the call is given a minimal environmen
 test("no call is made until paid overage is verified off for this version and this token, and a result needs a stated sign-in", async () => {
   const cases: [string, string, string | undefined][] = [
     ["no file", join(tmpdir(), "no-such-overage-mark"), TOKEN],
-    ["another version", markFor(TOKEN, overageMark(TOKEN).replace(CLAUDE_VERSION, "2.1.350")), TOKEN],
+    ["another version", markFor(TOKEN, overageMark(TOKEN, Date.now() + 60_000).replace(CLAUDE_VERSION, "2.1.350")), TOKEN],
     ["another token", markFor(TOKEN), "a-replaced-token"],
     ["empty file", markFor(TOKEN, ""), TOKEN],
+    ["lapsed", markFor(TOKEN, overageMark(TOKEN, Date.now() - 1)), TOKEN],
+    ["valid for longer than the limit", markFor(TOKEN, overageMark(TOKEN, Date.now() + 30 * 86_400_000)), TOKEN],
     ["no token to name", markFor(TOKEN), undefined],
   ];
   for (const [name, markFile, token] of cases) {
@@ -485,4 +488,23 @@ test("a guest's result counts only when its line was finished", () => {
   const result = `TUBER-RESULT ${JSON.stringify({ passed: true, diagnostics: "", base: "a".repeat(40), editsDigest: "b".repeat(64) })}`;
   assert.equal(parseSerial(`${result}\n`, "b".repeat(64)).ok, true);
   assert.equal(parseSerial(result, "b".repeat(64)).ok, false);
+});
+
+test("a service lost without being seen to close holds the next job; one seen to close does not", async () => {
+  const silent = await wireServer((socket) => socket.on("end", () => {}));
+  const closing = await wireServer((socket) => socket.on("end", () => socket.end('{"ok":false,"message":"cancelled"}\n')));
+  try {
+    for (const [wire, held] of [[silent, true], [closing, false]] as const) {
+      const hold = new TeardownHold();
+      const abort = new AbortController();
+      const pending = exchange(wire.path, "{}", { limit: 1_000, timeoutMs: 5_000, signal: abort.signal, teardownMs: 200, hold: { on: hold, ms: 60_000 } });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      abort.abort();
+      assert.equal((await pending).kind, "cancelled");
+      assert.equal(hold.active(), held);
+    }
+  } finally {
+    silent.server.close();
+    closing.server.close();
+  }
 });

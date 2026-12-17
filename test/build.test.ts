@@ -13,6 +13,7 @@ import { parseEdits, patchDigest, renderPatch, type Edits } from "../src/build/e
 import { BUILD_LIMITS } from "../src/build/limits.js";
 import { firstPrompt } from "../src/build/prompt.js";
 import { BuildQueue, type Claimed, type Job } from "../src/build/queue.js";
+import { TeardownHold } from "../src/build/wire.js";
 import { BuildService, expireBuilds } from "../src/build/service.js";
 import { parseCommand } from "../src/command.js";
 import { DeleteGate } from "../src/gate.js";
@@ -106,7 +107,7 @@ function parseGood(): Edits {
   return (parsed as { edits: Edits }).edits;
 }
 
-function setup(options: { launcher?: Launcher; checker?: Checker; build?: boolean; ledger?: Ledger; now?: () => number; wallMs?: number } = {}) {
+function setup(options: { hold?: TeardownHold; launcher?: Launcher; checker?: Checker; build?: boolean; ledger?: Ledger; now?: () => number; wallMs?: number } = {}) {
   const store = options.ledger ?? freshLedger();
   const chat = new FakeChat();
   const library = new Library();
@@ -123,6 +124,7 @@ function setup(options: { launcher?: Launcher; checker?: Checker; build?: boolea
     stateDir: state,
     skillsDir: SKILLS_DIR,
     base: BASE,
+    ...(options.hold ? { hold: options.hold } : {}),
     ...(options.wallMs ? { wallMs: options.wallMs } : {}),
     ...(options.now ? { now: options.now } : {}),
   });
@@ -361,8 +363,10 @@ test("a job running at a restart is stopped and told so, and a reopened service 
   const reopened = Ledger.open(dir);
   const second = setup({ ledger: reopened });
   const stop = new AbortController();
+  const draining = second.build.drain(stop.signal);
+  await new Promise((resolve) => setTimeout(resolve, 200));
   stop.abort();
-  await second.build.drain(stop.signal);
+  await draining;
 
   assert.match(second.chat.texts.at(-1)!, /interrupted by a restart/);
   assert.equal(second.queue.get(id, OWNER)!.state, "stopped");
@@ -467,14 +471,11 @@ test("the owner's words are cleared when a job ends, and a patch and its record 
   // A half-written or unowned folder is removed, and a kept one stays until it is old.
   mkdirSync(join(state, "builds", "bj_aaaaaaaaaaaa.tmp"), { recursive: true });
   mkdirSync(join(state, "builds", "bj_bbbbbbbbbbbb"), { recursive: true });
-  const stop = new AbortController();
-  stop.abort();
-
-  await build.drain(stop.signal);
+  expireBuilds(queue, state, now);
   assert.deepEqual(readdirSync(join(state, "builds")), [job.id]);
 
   now += BUILD_LIMITS.patchKeepMs + 1;
-  await build.drain(stop.signal);
+  expireBuilds(queue, state, now);
   assert.deepEqual(readdirSync(join(state, "builds")), []);
   assert.equal(row(), undefined);
   assert.equal(build.status(job.id, OWNER), `I have no build ${job.id}.`);
@@ -661,15 +662,40 @@ test("a check that could not be made never sends the request to Claude again", a
   assert.equal(queue.get(id, OWNER)!.state, "stopped");
 });
 
-test("a fault while the build route starts is logged and does not stop the loop's caller", async () => {
-  const { queue, build } = setup();
-  queue.interrupted = () => {
-    throw new Error("the ledger is locked");
+test("a failed recovery of a restart's running job is retried before any claim, and chat is not involved", async () => {
+  const { queue, build, chat, bot } = setup();
+  await bot.handle(chat.says("/build list the first links"));
+  const first = take(queue);
+  await bot.handle(chat.says("/build list other links"));
+  const real = queue.interrupted.bind(queue);
+  let failures = 0;
+  queue.interrupted = (now) => {
+    if (failures++ === 0) throw new Error("the ledger is locked");
+    return real(now);
   };
   const stop = new AbortController();
+  const done = build.drain(stop.signal);
+  const until = Date.now() + 9_000;
+  while (queue.get(first.id, OWNER)!.state === "running" && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
   stop.abort();
+  await done;
 
-  await build.drain(stop.signal);
+  assert.equal(queue.get(first.id, OWNER)!.state, "stopped", "the row left running was recovered on the second try");
+  assert.equal(failures >= 2, true);
+});
+
+test("nothing starts while a lost service may still be running", async () => {
+  const hold = new TeardownHold();
+  const { queue, build, chat, bot } = setup({ hold });
+  await bot.handle(chat.says("/build list the first links"));
+  hold.hold(60_000);
+  const stop = new AbortController();
+  const done = build.drain(stop.signal);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  stop.abort();
+  await done;
+
+  assert.equal(queue.claim(Date.now()).kind, "job", "the job was still waiting, not claimed by the drain loop");
 });
 
 test("patches past their keeping time are removed by expireBuilds with no build service at all", () => {
@@ -683,4 +709,31 @@ test("patches past their keeping time are removed by expireBuilds with no build 
 
   assert.equal(existsSync(join(state, "builds", "bj_aaaaaaaaaaaa")), false);
   assert.equal(queue.get("bj_aaaaaaaaaaaa", OWNER), undefined);
+});
+
+test("a failure writing the saved cursor leaves the live offset where it was, and the update is answered when read again", async () => {
+  const { bot, chat, store } = setup();
+  const typed = chat.says("/build list the first links");
+  const offsets: (number | undefined)[] = [];
+  const stop = new AbortController();
+  let polls = 0;
+  chat.getUpdates = async (offset) => {
+    offsets.push(offset);
+    return ++polls <= 2 ? [typed] : (stop.abort(), []);
+  };
+  const real = store.setSetting.bind(store);
+  let failed = false;
+  store.setSetting = (name, value) => {
+    if (name.startsWith("telegram_offset") && !failed) {
+      failed = true;
+      throw new Error("disk full");
+    }
+    real(name, value);
+  };
+
+  await bot.listen(stop.signal);
+
+  assert.deepEqual(offsets, [0, 0, typed.update_id + 1]);
+  assert.equal(jobs(store), 1);
+  assert.match(chat.texts.join("\n"), /already queued as bj_/, "the owner is told, on the second read");
 });

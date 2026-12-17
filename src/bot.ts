@@ -202,10 +202,11 @@ export class Bot {
   // inline-bot message can carry the owner's id but someone else's words.
   private typedCommand(message: TelegramMessage): Command {
     let command = parseCommand(textOf(message));
-    const typed = message.forward_origin === undefined && message.forward_date === undefined && message.via_bot === undefined;
-    // Listing skills and reading a job's status change nothing, so they answer
-    // whoever wrote the message.
-    if (!typed && command.kind === "skill" && command.action === "run") command = { kind: "skill", action: "forwarded" };
+    const forwarded = message.forward_origin !== undefined || message.forward_date !== undefined;
+    const typed = !forwarded && message.via_bot === undefined;
+    // A forwarded message never runs a skill, as before; an inline-bot one only
+    // may not run one, since listing changes nothing.
+    if (command.kind === "skill" && (forwarded || (!typed && command.action === "run"))) command = { kind: "skill", action: "forwarded" };
     if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel")) command = { kind: "build", action: "forwarded" };
     return command;
   }
@@ -392,8 +393,9 @@ export class Bot {
           // Then the cursor, before handling: a crash must not replay a "yes"
           // after restart.
           const intake = this.admit(update);
+          // The live offset moves only once the saved cursor has.
+          this.deps.ledger.setSetting(cursor, String(update.update_id + 1));
           offset = update.update_id + 1;
-          this.deps.ledger.setSetting(cursor, String(offset));
           void this.handle(update, intake);
         }
         pause = 1_000;

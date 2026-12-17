@@ -137,26 +137,33 @@ export interface RunOptions {
   token?: string | undefined;
   // The root-owned file that verifies paid overage off; see overageVerified.
   markFile: string;
+  now?: () => number;
   environment?: NodeJS.ProcessEnv;
   signal: AbortSignal;
 }
 
 // The gate on every unattended call. Claude Code tells of paid overage only once
-// a call is under way, which is too late to be the only guard, so no call is made
-// unless a file the launcher cannot write says that, for this Claude Code version
-// and this exact subscription token, the owner confirmed in the account's own
-// settings that paid overage is off. It reads "<version> <sha256 of the token>":
-// a different version or a replaced token reads as unverified. Without a token
-// there is no credential to name, so unattended use stays off. Only the rollout
-// writes the file, as root, outside the launcher's home.
-export function overageMark(token: string): string {
-  return `${CLAUDE_VERSION} ${createHash("sha256").update(token).digest("hex")}`;
+// a call is under way, which is too late to be the only guard, and Tuber cannot
+// read the account's settings, so no call is made unless a file the launcher
+// cannot write says that paid overage was confirmed off for this Claude Code
+// version and this exact subscription token. It reads
+// "<version> <sha256 of the token> <expiry in ms>": a different version, a
+// replaced token or a lapsed expiry reads as unverified, so a setting changed
+// later cannot stay trusted for long. Without a token there is no credential to
+// name, so unattended use stays off. Only the rollout writes the file, as root,
+// outside the launcher's home, and renews it after each confirmation.
+export const OVERAGE_VALID_MS = 24 * 60 * 60_000;
+
+export function overageMark(token: string, expiresAt: number): string {
+  return `${CLAUDE_VERSION} ${createHash("sha256").update(token).digest("hex")} ${expiresAt}`;
 }
 
-export function overageVerified(markFile: string, token: string | undefined): boolean {
+export function overageVerified(markFile: string, token: string | undefined, now: number): boolean {
   if (!token) return false;
   try {
-    return readFileSync(markFile, "utf8").trim() === overageMark(token);
+    const [version, digest, expiry] = readFileSync(markFile, "utf8").trim().split(" ");
+    const until = Number(expiry);
+    return `${version} ${digest}` === overageMark(token, 0).split(" ").slice(0, 2).join(" ") && Number.isFinite(until) && now < until && until - now <= OVERAGE_VALID_MS;
   } catch {
     return false;
   }
@@ -240,7 +247,7 @@ export async function runClaude(request: LauncherRequest, options: RunOptions): 
   const environment = options.environment ?? process.env;
   const foreign = foreignVariables(environment);
   if (foreign.length > 0) return stop("apikey", `the launcher's environment holds ${foreign[0]}, which could change how Claude Code signs in`);
-  if (!overageVerified(options.markFile, options.token)) {
+  if (!overageVerified(options.markFile, options.token, (options.now ?? Date.now)())) {
     return stop("overage", "paid overage has not been verified off for this subscription token, so no unattended call is made");
   }
   const env = claudeEnv(options.home, options.token);

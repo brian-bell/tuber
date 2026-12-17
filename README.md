@@ -80,11 +80,12 @@ It stops at the plan limit, at a sign-in that has lapsed, and when Claude Code
 reports paid overage in use, and no other provider is tried. Claude Code says so
 only once a call is under way, and Tuber cannot see the account's settings, so
 the launcher makes no call until a root-owned file it cannot write,
-`/etc/tuber-claude/no-overage`, names the pinned version and the sha256 of the
-subscription token it was given (made with `claude setup-token`). You write that
-file after confirming in the Claude account's own settings that extra paid usage is
-off; a new version or a new token needs it written again, and without it the
-route stays off. What it returns is only the files of
+`/etc/tuber-claude/no-overage`, names the pinned version, the sha256 of the
+subscription token it was given (made with `claude setup-token`) and an expiry
+at most a day ahead. The rollout prepares and renews that file once you have
+confirmed in the Claude account's own settings that extra paid usage is off; a new
+version, a new token or a lapsed expiry stops calls until it is renewed, and
+without it the route stays off. What it returns is only the files of
 one new skill, which are checked and sent to an offline test VM, run by
 `tuber-build-check@.service` as an account of its own with KVM and no credentials,
 with no network and no shared folder. A job ends as a checked patch kept privately

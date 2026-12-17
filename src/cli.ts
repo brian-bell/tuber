@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Bot } from "./bot.js";
 import { socketChecker, socketLauncher } from "./build/clients.js";
 import { BuildQueue } from "./build/queue.js";
+import { TeardownHold } from "./build/wire.js";
 import { BuildService, expireBuilds } from "./build/service.js";
 import { loadConfig, type Config } from "./config.js";
 import { DeleteGate } from "./gate.js";
@@ -274,15 +275,22 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       expire();
       expiry = setInterval(expire, 60 * 60_000);
       expiry.unref();
-      if (config.build) {
+      const base = config.buildBase ?? "";
+      if (config.buildSetting && config.buildSetting !== "on") {
+        log("TUBER_BUILD must be on, or not set; the build route stays off");
+      } else if (config.build && !/^[0-9a-f]{40}$/.test(base)) {
+        log("TUBER_BUILD_BASE must be the 40-character commit of main the offline check's image was made from; the build route stays off");
+      } else if (config.build) {
+        const hold = new TeardownHold();
         build = new BuildService({
           queue,
-          launcher: socketLauncher(config.claudeSocket),
-          checker: socketChecker(config.buildCheckSocket, 12 * 60_000),
+          hold,
+          launcher: socketLauncher(config.claudeSocket, hold),
+          checker: socketChecker(config.buildCheckSocket, 12 * 60_000, hold),
           chat,
           stateDir: config.stateDir,
           skillsDir: SKILLS_DIR,
-          base: config.buildBase!,
+          base,
         });
       }
     } catch (err) {
