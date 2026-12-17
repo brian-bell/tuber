@@ -31,10 +31,10 @@ jobs:
         run: npm ci
 
       # Generated code runs under the skill unit's directives through a per-user systemd, and hosted CI fails
-      # rather than run it as a plain child, so the runner needs one that can make a mount namespace.
+      # rather than run it as a plain child, so the runner needs one that can make a mount namespace under its default policy; the step
+      # changes no kernel setting and fails if the default does not allow it.
       - name: Start a user systemd manager
         run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
