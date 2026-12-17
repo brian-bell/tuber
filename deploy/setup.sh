@@ -410,5 +410,9 @@ else
 fi
 systemctl enable --quiet --now tuber-update.timer
 systemctl enable --quiet --now tuber-browser.socket
+# Said by setup itself, so no command after it has to name the unit. A public
+# page, because the service is kept from local addresses.
+sudo -u tuber "$OPT/node/bin/node" "$OPT/releases/$HEAD_SHA/dist/src/repair/browser-check.js" \
+  /run/tuber-browser.sock https://example.com/ || true
 sudo -u tuber /usr/local/bin/tuber-run status || true
 [ -z "$failed" ] || die "the bot did not start; see journalctl -u tuber"

@@ -141,6 +141,13 @@ skips, which leaves the bot off. Run it again at any time to change a value;
 Enter keeps the current one. The bot checks its model as it starts, and `status`
 shows the result.
 
+If the chosen model has no key, as when a trial's key was removed after the
+trial chose that provider, setup asks which model to use instead: Enter takes the
+default, or else the first provider with a key, and `s` keeps the choice. With no
+answer nothing changes, since the bot never switches provider by itself. Setup
+ends by asking the browser service for `https://example.com/`, and says whether
+it opened.
+
 With `--reading-token-file <file>` it takes the reading-lite token from that file
 instead of asking, in place of any kept one, and refuses to go on unless the file
 holds exactly one. It drops a kept expiry day with it and does not ask for one.
