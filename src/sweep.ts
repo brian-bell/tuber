@@ -6,7 +6,7 @@ import { GoogleError } from "./google.js";
 import { markdownLink, publicReadingUrl } from "./importer.js";
 import type { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
-import { classify, skipList, type Verdict } from "./newsletters.js";
+import { classify, senders, type Verdict } from "./newsletters.js";
 import { ReadingLiteError } from "./readinglite.js";
 import { stageEmail, type StageDeps } from "./stage.js";
 
@@ -24,7 +24,7 @@ const SWEEP_LIMIT = 100;
 
 // The verdict after the model has had its say: "unclear" means nobody could tell.
 async function decide(deps: Pick<SweepDeps, "ledger" | "judge">, headers: MailHeaders): Promise<Verdict> {
-  const verdict = classify(headers, skipList(deps.ledger));
+  const verdict = classify(headers, senders(deps.ledger, "skip"), senders(deps.ledger, "keep"));
   if (verdict !== "unclear" || !deps.judge) return verdict;
   try {
     return await deps.judge(headers);

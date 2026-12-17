@@ -74,19 +74,21 @@ test("a bare link, with or without Import or its typo, imports without a model",
 
 // Intent: the agent's spec, "Tuber's skip list, editable by chat or command",
 // and a fixed command uses no model.
-test("sweep and skip are commands that use no model", async () => {
+test("sweep, skip and keep are commands that use no model", async () => {
   const gmail = new Gmail().deliver(newsletter());
   const { bot, chat, model } = setup({ mailbox: gmail });
 
   await bot.handle(chat.says("skip add Ada Writes"));
   await bot.handle(chat.says("sweep"));
   await bot.handle(chat.says("skip remove Ada Writes"));
+  await bot.handle(chat.says("keep add Garden Notes"));
   await bot.handle(chat.says("sweep"));
 
   assert.deepEqual(chat.texts, [
-    "Left in your inbox: The Weekly Ledger, Nora Penrose, Ada Writes.",
+    "Left in your inbox: Ada Writes.",
     "Nothing new in your inbox.",
-    "Left in your inbox: The Weekly Ledger, Nora Penrose.",
+    "The skip list is empty.",
+    "Always imported: Garden Notes.",
     "[On keeping a notebook](https://readinglite.ai/inbox/in_1)",
   ]);
   assert.equal(model.doGenerateCalls.length, 0);

@@ -5,7 +5,7 @@ import type { Mailbox, Message } from "./gmail.js";
 import { markdownLink, publicReadingUrl, type ImportResult } from "./importer.js";
 import type { Ledger } from "./ledger.js";
 import { parseLink, type Link } from "./links.js";
-import { classify, skipList } from "./newsletters.js";
+import { classify, senders } from "./newsletters.js";
 import { isPaywalled } from "./paywalled.js";
 import { stageEmail, type StageDeps } from "./stage.js";
 
@@ -72,7 +72,7 @@ export async function recover(deps: RecoverDeps, raw: string, result: ImportResu
   if (staged.kind === "exists") return `The full text is already in your library: ${where}`;
   if (staged.kind === "truncated") return `The page is not free to read. Your email is too long for the inbox, so I staged what fits: ${where}`;
   // A skipped sender's mail stays where the owner reads it.
-  if (classify(mailHeaders(message), skipList(deps.ledger)) !== "skipped") {
+  if (classify(mailHeaders(message), senders(deps.ledger, "skip")) !== "skipped") {
     await deps.mailbox.archive(message.id);
     deps.ledger.recordMail(message.id, "done");
   }

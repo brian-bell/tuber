@@ -33,8 +33,8 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
   it. Anything that is not one of the commands above goes to that model. Changing
   the provider starts a new conversation, so what you told one company is not sent
   to another.
-- `sweep` takes the newsletters out of your Gmail inbox now, `skip` shows and
-  edits whose mail is left there. See [Newsletters](#newsletters).
+- `sweep` takes the newsletters out of your Gmail inbox now. `skip` shows and
+  edits whose mail is left there, `keep` whose mail is always imported. See [Newsletters](#newsletters).
 
 The bot answers only your Telegram account, in your private chat with it.
 
@@ -117,9 +117,11 @@ mail in the inbox.
 - Simple rules decide what is a newsletter. For a sender they cannot settle, the
   model is asked and sees only the sender and subject. With no model, that email
   stays.
-- `skip` lists the senders whose mail is left alone, `skip add <sender>` and
-  `skip remove <sender>` edit the list. It starts with The Weekly Ledger and
-  Nora Penrose. Only these commands change it, never the model.
+- `skip` lists the senders whose mail is left alone and `keep` those whose mail
+  is always imported, whatever the rules make of it. `skip add <sender>`,
+  `keep add <sender>` and their `remove` forms edit them. Both lists start empty,
+  so add your own before the first sweep. Only these commands change them, never
+  the model.
 - A message you move back to the inbox is left there.
 
 When a link you send is refused or turns out to be paywalled, and the post is in
@@ -262,6 +264,7 @@ sudo -u tuber tuber-run repair https://readinglite.ai/inbox/in_...
 sudo -u tuber tuber-run check [provider:model]
 sudo -u tuber tuber-run sweep newsletters [--list]
 sudo -u tuber tuber-run skip [add|remove <sender>]
+sudo -u tuber tuber-run keep [add|remove <sender>]
 journalctl -u tuber          # the service's log
 journalctl -u tuber-sweep    # the sweeps
 ```

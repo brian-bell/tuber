@@ -32,8 +32,9 @@ test("a newsletter is staged under the post's address, then archived and reporte
   assert.deepEqual(await sweep(deps), []);
 });
 
-test("skipped writers and ordinary mail stay in the inbox, unread and unmentioned", async () => {
-  const { deps, library, gmail } = setup();
+test("skipped senders and ordinary mail stay in the inbox, unread and unmentioned", async () => {
+  const { deps, library, gmail, store } = setup();
+  store.setSetting("skip_list", JSON.stringify(["The Weekly Ledger"]));
   gmail.deliver(
     newsletter({ id: "skip", from: "The Weekly Ledger <weeklyledger@substack.com>" }),
     mail({ id: "friend", from: "A Friend <friend@example.com>", html: "<p>Lunch?</p>" }),

@@ -7,7 +7,7 @@ export type Command =
   | { kind: "repair"; id: string }
   | { kind: "status" }
   | { kind: "sweep" }
-  | { kind: "skip"; action?: "add" | "remove"; name?: string }
+  | { kind: "senders"; list: "skip" | "keep"; action?: "add" | "remove"; name?: string }
   | { kind: "model"; spec: string | undefined }
   | { kind: "help" }
   | { kind: "free"; text: string };
@@ -48,10 +48,11 @@ export function parseCommand(text: string): Command {
   if (/^\/?status$/i.test(trimmed)) return { kind: "status" };
 
   if (/^\/?sweep(\s+newsletters)?$/i.test(trimmed)) return { kind: "sweep" };
-  const skip = /^\/?skip(?:\s+list)?(?:\s+(add|remove)\s+(.+))?$/i.exec(trimmed);
-  if (skip) {
-    const action = skip[1]?.toLowerCase() as "add" | "remove" | undefined;
-    return action ? { kind: "skip", action, name: skip[2]!.trim() } : { kind: "skip" };
+  const edit = /^\/?(skip|keep)(?:\s+list)?(?:\s+(add|remove)\s+(.+))?$/i.exec(trimmed);
+  if (edit) {
+    const list = edit[1]!.toLowerCase() as "skip" | "keep";
+    const action = edit[2]?.toLowerCase() as "add" | "remove" | undefined;
+    return action ? { kind: "senders", list, action, name: edit[3]!.trim() } : { kind: "senders", list };
   }
 
   const model = /^\/?model(?:\s+(\S+:\S+|anthropic|openai|google|xai))?$/i.exec(trimmed);

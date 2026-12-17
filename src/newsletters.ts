@@ -7,11 +7,7 @@ import type { Ledger } from "./ledger.js";
 import { checkResult } from "./model/checks.js";
 import { hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
 
-// The owner reads these in Gmail.
-export const DEFAULT_SKIPPED = ["The Weekly Ledger", "Nora Penrose"];
-// Kept importing whatever the rules below would make of it.
-const WANTED = ["Garden Notes"];
-// Shorter than this, a skip entry would match senders it was never meant to.
+// Shorter than this, an entry would match senders it was never meant to.
 const SHORTEST_ENTRY = 4;
 
 const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
@@ -25,36 +21,42 @@ function from(headers: MailHeaders, names: string[]): boolean {
   return names.some((name) => fields.some((field) => field.includes(entryKey(name))));
 }
 
-export function skipList(ledger: Ledger): string[] {
-  const kept = ledger.setting("skip_list");
-  return kept === undefined ? [...DEFAULT_SKIPPED] : (JSON.parse(kept) as string[]);
+// The owner's two lists of senders: mail to leave alone, and mail to import
+// whatever the rules would make of it. Both start empty: whose mail is whose is
+// the owner's own business, so it lives on their machine and not in this code.
+export type SenderList = "skip" | "keep";
+
+const HEADINGS = { skip: "Left in your inbox", keep: "Always imported" };
+
+export function senders(ledger: Ledger, list: SenderList): string[] {
+  return JSON.parse(ledger.setting(`${list}_list`) ?? "[]") as string[];
 }
 
-// The reply to "skip", "skip add <sender>" and "skip remove <sender>".
-export function editSkipList(ledger: Ledger, action?: "add" | "remove", name = ""): string {
-  const list = skipList(ledger);
+// The reply to "skip" and "keep", alone or with "add <sender>" or "remove <sender>".
+export function editSenders(ledger: Ledger, list: SenderList, action?: "add" | "remove", name = ""): string {
+  const held = senders(ledger, list);
   const wanted = name.trim();
   const same = (entry: string) => entryKey(entry) === entryKey(wanted);
   if (action === "add") {
     if (entryKey(wanted).length < SHORTEST_ENTRY) {
       return `"${wanted}" is too short: it could match other senders. Use at least ${SHORTEST_ENTRY} letters.`;
     }
-    if (!list.some(same)) list.push(wanted);
+    if (!held.some(same)) held.push(wanted);
   }
   if (action === "remove") {
-    const at = list.findIndex(same);
-    if (at < 0) return `${wanted} is not on the skip list.`;
-    list.splice(at, 1);
+    const at = held.findIndex(same);
+    if (at < 0) return `${wanted} is not on the ${list} list.`;
+    held.splice(at, 1);
   }
-  if (action) ledger.setSetting("skip_list", JSON.stringify(list));
-  return list.length ? `Left in your inbox: ${list.join(", ")}.` : "The skip list is empty.";
+  if (action) ledger.setSetting(`${list}_list`, JSON.stringify(held));
+  return held.length ? `${HEADINGS[list]}: ${held.join(", ")}.` : `The ${list} list is empty.`;
 }
 
 export type Verdict = "newsletter" | "skipped" | "other" | "unclear";
 
-export function classify(headers: MailHeaders, skipped: string[]): Verdict {
+export function classify(headers: MailHeaders, skipped: string[], kept: string[] = []): Verdict {
   if (from(headers, skipped)) return "skipped";
-  if (from(headers, WANTED)) return "newsletter";
+  if (from(headers, kept)) return "newsletter";
   const domain = headers.fromAddress.split("@")[1] ?? "";
   const post = headers.listPost ? /\/p\//.test(new URL(headers.listPost).pathname) : false;
   if (post) return "newsletter";

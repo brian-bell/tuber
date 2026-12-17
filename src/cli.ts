@@ -12,7 +12,7 @@ import { errorText, log } from "./log.js";
 import { runChecks } from "./model/checks.js";
 import { createModel, parseSpec } from "./model/providers.js";
 import { parseCommand } from "./command.js";
-import { editSkipList, judgeWith } from "./newsletters.js";
+import { editSenders, judgeWith } from "./newsletters.js";
 import { ReadingLiteClient, type ReadingLite } from "./readinglite.js";
 import { recover } from "./recover.js";
 import { browserFetch } from "./repair/browser.js";
@@ -37,6 +37,8 @@ const USAGE = `usage: tuber <command>
       [--notify]          also send what changed to the Telegram chat
   skip [add|remove <sender>]
                           whose mail sweeps leave in your inbox
+  keep [add|remove <sender>]
+                          whose mail sweeps always import
   google sign-in          sign in to Google and print the token (run by setup)
   bot                     answer the Telegram chat (run by the service)`;
 
@@ -72,6 +74,7 @@ function known(command: string | undefined, args: string[]): boolean {
     case "sweep":
       return args[0] === "newsletters" && (args.length === 1 || (args.length === 2 && ["--list", "--notify"].includes(args[1]!)));
     case "skip":
+    case "keep":
       return args.length === 0 || (args.length > 1 && (args[0] === "add" || args[0] === "remove"));
     case "google":
       return args.length === 1 && args[0] === "sign-in";
@@ -146,9 +149,9 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       console.log(await statusReport(config, ledger, client, Date.now(), mailbox));
       return 0;
     }
-    if (command === "skip") {
+    if (command === "skip" || command === "keep") {
       const [action, ...name] = rest as ["add" | "remove" | undefined, ...string[]];
-      console.log(editSkipList(ledger, action, name.join(" ")));
+      console.log(editSenders(ledger, command, action, name.join(" ")));
       return 0;
     }
     if (command === "sweep") {

@@ -10,7 +10,7 @@ import { errorText, log } from "./log.js";
 import { runTurn, type AgentDeps, type Exchange } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
-import { editSkipList, judgeWith } from "./newsletters.js";
+import { editSenders, judgeWith } from "./newsletters.js";
 import { browserFetch, type Fetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
@@ -27,6 +27,7 @@ repair <inbox link>: read a staged X post or YouTube video again and replace its
 status: how I am doing
 sweep: take the newsletters out of your Gmail inbox now
 skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
+keep: whose mail is always imported; keep add <sender>, keep remove <sender>
 model: which model reads your messages; model <provider:name> changes it
 Anything else goes to the model.`;
 
@@ -136,8 +137,8 @@ export class Bot {
       case "sweep":
         await send(await this.sweepNow());
         return;
-      case "skip":
-        await send(editSkipList(this.deps.ledger, command.action, command.name));
+      case "senders":
+        await send(editSenders(this.deps.ledger, command.list, command.action, command.name));
         return;
       case "model":
         await send(await this.chooseModel(command.spec));

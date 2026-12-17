@@ -3,33 +3,35 @@ import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { mailHeaders } from "../src/email.js";
 import { suiteVersion } from "../src/model/checks.js";
-import { classify, editSkipList, judgeWith, skipList } from "../src/newsletters.js";
+import { classify, editSenders, judgeWith, senders } from "../src/newsletters.js";
 import { config, ledger } from "./fakes.js";
 import { mail, newsletter, PARAGRAPH } from "./mail.js";
 import { says } from "./models.js";
 
-// Intent: the remit, "Skip The Weekly Ledger and Nora Penrose ... Keep
-// importing Garden Notes", and the agent's spec, "Newsletter rules first;
-// the model sees only sender and subject, and with no model an unclear email
-// stays in your inbox. Tuber's skip list, editable by chat or command."
+// Intent: the owner's rule that named senders stay in the inbox and another is
+// always imported, and the agent's spec, "Newsletter rules first; the model sees
+// only sender and subject, and with no model an unclear email stays in your
+// inbox. Tuber's skip list, editable by chat or command." The names are data on
+// the owner's machine, so none is in the code.
 
-const verdict = (options: Parameters<typeof mail>[0], skipped = skipList(ledger())) => classify(mailHeaders(mail(options)), skipped);
+const verdict = (options: Parameters<typeof mail>[0], kept: string[] = []) => classify(mailHeaders(mail(options)), [], kept);
 const bulk = { "List-Unsubscribe": "<https://shop.example/u>" };
 
-test("the two named writers are left alone, by sender name or address only", () => {
+test("a skipped sender is left alone, matched by sender name or address only", () => {
+  const skipped = ["The Weekly Ledger", "Nora Penrose"];
   for (const from of [
     "The Weekly Ledger <weeklyledger+deepdives@substack.com>",
     "Sam <weeklyledger@substack.com>",
     "Nora Penrose's Newsletter <norapenrose@substack.com>",
   ]) {
-    assert.equal(classify(mailHeaders(newsletter({ from })), skipList(ledger())), "skipped", from);
+    assert.equal(classify(mailHeaders(newsletter({ from })), skipped), "skipped", from);
   }
-  assert.equal(classify(mailHeaders(newsletter({ subject: "Replying to Nora Penrose" })), skipList(ledger())), "newsletter");
+  assert.equal(classify(mailHeaders(newsletter({ subject: "Replying to Nora Penrose" })), skipped), "newsletter");
 });
 
 test("rules settle what they can and leave the rest unclear", () => {
   assert.equal(classify(mailHeaders(newsletter()), []), "newsletter");
-  assert.equal(verdict({ from: "Garden Notes <post@garden.example>", html: "" }), "newsletter");
+  assert.equal(verdict({ from: "Garden Notes <post@garden.example>", html: "" }, ["Garden Notes"]), "newsletter");
   assert.equal(verdict({ from: "Morning Notes <notes@mail.beehiiv.com>", headers: bulk, html: "" }), "newsletter");
   // A service's own mail that cannot be unsubscribed from: a confirmation or a sign-in code.
   assert.equal(verdict({ from: "Morning Notes <notes@mail.beehiiv.com>", subject: "Confirm your subscription", html: "" }), "other");
@@ -40,18 +42,22 @@ test("rules settle what they can and leave the rest unclear", () => {
   assert.equal(verdict({ from: "Shop <hello@shop.example>", headers: bulk, html: "" }), "unclear");
 });
 
-test("the skip list is kept, edited by name and refuses an entry that would match anyone", () => {
+test("both lists start empty, are kept, edited by name and refuse an entry that would match anyone", () => {
   const kept = ledger();
+  assert.equal(editSenders(kept, "skip"), "The skip list is empty.");
+  assert.equal(editSenders(kept, "keep"), "The keep list is empty.");
 
-  assert.equal(editSkipList(kept), "Left in your inbox: The Weekly Ledger, Nora Penrose.");
-  editSkipList(kept, "add", "Ada Writes");
-  editSkipList(kept, "remove", "nora penrose");
+  editSenders(kept, "skip", "add", "The Weekly Ledger");
+  editSenders(kept, "skip", "add", "Nora Penrose");
+  editSenders(kept, "skip", "add", "Ada Writes");
+  editSenders(kept, "skip", "remove", "nora penrose");
 
-  assert.deepEqual(skipList(kept), ["The Weekly Ledger", "Ada Writes"]);
-  assert.equal(classify(mailHeaders(newsletter()), skipList(kept)), "skipped");
-  assert.match(editSkipList(kept, "add", "a"), /too short/);
-  assert.equal(skipList(kept).length, 2);
-  assert.equal(editSkipList(kept, "remove", "Nobody Here"), "Nobody Here is not on the skip list.");
+  assert.deepEqual(senders(kept, "skip"), ["The Weekly Ledger", "Ada Writes"]);
+  assert.equal(classify(mailHeaders(newsletter()), senders(kept, "skip")), "skipped");
+  assert.equal(editSenders(kept, "keep", "add", "Garden Notes"), "Always imported: Garden Notes.");
+  assert.equal(senders(kept, "skip").length, 2);
+  assert.match(editSenders(kept, "skip", "add", "a"), /too short/);
+  assert.equal(editSenders(kept, "keep", "remove", "Nobody Here"), "Nobody Here is not on the keep list.");
 });
 
 test("the model is told the sender and subject and nothing of the text", async () => {

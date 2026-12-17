@@ -36,7 +36,7 @@ check set's version, so every model must pass it again.
 ## On the installed machine
 
 Without a password you can run only `sudo -u tuber tuber-run` with `import`,
-`repair`, `status`, `check`, `sweep` or `skip`. Everything else there needs the owner.
+`repair`, `status`, `check`, `sweep`, `skip` or `keep`. Everything else there needs the owner.
 
 `deploy/` runs as root or installs the code that reads the secrets. The update
 timer installs `src/` from the source branch; the scripts and units change only
