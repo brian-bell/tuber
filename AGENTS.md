@@ -21,6 +21,8 @@ the tests; `npm run build` only builds.
   `google sign-in` is the one exception: its output is the token setup stores.
 - The agent never sends mail. It archives and marks read an email only when its
   full text is staged or saved, and never trashes or deletes one.
+- A saved video leaves the playlist only when `Importer.importYouTube` answers
+  `saved`; no captions or a failure that may pass keep it there.
 - A model asked about an email sees its sender and subject, nothing else.
 - Paywalled text comes only from the owner's own mail: no cookies, archive sites
   or mirrors.

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { GoogleAuth } from "../src/google.js";
 import { Importer } from "../src/importer.js";
 import { Fetchers } from "../src/sources/index.js";
 import type { Run } from "../src/sources/run.js";
@@ -97,4 +98,31 @@ test("the playlist is made, private, when the owner has none", async () => {
   assert.deepEqual(await sweep(), [`I made a private YouTube playlist named "Tuber". Save videos to it and I import them at noon.`]);
   assert.deepEqual(youtube.playlists.map(({ title, privacy }) => ({ title, privacy })), [{ title: "Tuber", privacy: "private" }]);
   assert.deepEqual(await sweep(), []);
+});
+
+// Intent: YouTube answers a removal with 204 and no body, and the owner's one
+// Google sign-in makes every call; neither may fail a sweep that worked.
+test("a removal answered with no body counts as removed, through the Google sign-in", async () => {
+  const { youtube, library } = setup(captioned());
+  youtube.save(PLAYLIST_TITLE, NASA, NASA_TITLE);
+  const asked: string[] = [];
+  const send = (async (address: string, init: RequestInit = {}) => {
+    const url = new URL(address);
+    if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "ya29.access", expires_in: 3599 });
+    asked.push(`${init.method ?? "GET"} ${url.pathname} ${(init.headers as Record<string, string>).authorization}`);
+    const answer = await youtube.call(address, { method: init.method ?? "GET" });
+    return init.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(answer);
+  }) as typeof fetch;
+  const google = new GoogleAuth({ clientId: "123-abc", clientSecret: "GOCSPX-test-000000", refreshToken: "1//refresh" }, send);
+  const sources = new Fetchers({ toolsDir: "/nonexistent", invidiousUrls: [], captionModel: () => "no model", run: captioned() });
+  const notes = ledger();
+  const importer = new Importer(library, notes, { baseUrl: "https://readinglite.ai", sources });
+
+  const lines = await sweepVideos({ google, importer, ledger: notes });
+
+  assert.equal(lines.length, 1);
+  assert.doesNotMatch(lines[0]!, /removing it failed/);
+  assert.equal(notes.video(NASA), "removed");
+  assert.deepEqual(youtube.videos(PLAYLIST_TITLE), []);
+  assert.deepEqual(asked.at(-1), "DELETE /youtube/v3/playlistItems Bearer ya29.access");
 });

@@ -1,4 +1,5 @@
 import { registerSecret } from "./log.js";
+import { PLAYLIST_TITLE } from "./videos.js";
 
 export const DEFAULT_MODEL = "anthropic:claude-opus-5-5";
 export const DEFAULT_READINGLITE_URL = "https://readinglite.ai";
@@ -24,6 +25,8 @@ export interface Config {
   // Where setup puts yt-dlp and Deno.
   toolsDir: string;
   invidiousUrls: string[];
+  // The playlist of the owner's own that the noon sweep reads.
+  youtubePlaylist: string;
   // Where the service that opens web pages listens.
   browserSocket: string;
   // A paid trial run's spending limit is on: see trial.ts.
@@ -81,6 +84,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     invidiousUrls: (read("TUBER_INVIDIOUS_URLS") ?? DEFAULT_INVIDIOUS_URLS)
       .split(/[\s,]+/)
       .map((url) => secureUrl("TUBER_INVIDIOUS_URLS", url)),
+    youtubePlaylist: read("TUBER_YOUTUBE_PLAYLIST") ?? PLAYLIST_TITLE,
     browserSocket: read("TUBER_BROWSER_SOCKET") ?? "/run/tuber-browser.sock",
   };
   const { clientSecret, refreshToken } = config.google;
