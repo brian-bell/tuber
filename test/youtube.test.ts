@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NoTranscript } from "../src/sources/document.js";
-import { chooseTrack, youtubeDocument, type YouTubeDeps } from "../src/sources/youtube.js";
+import { chooseInvidious, chooseTrack, youtubeDocument, type YouTubeDeps } from "../src/sources/youtube.js";
 import { failing, fixture, web, ytDlp } from "./sources.js";
 
 // Intent: the agent's spec, "YouTube transcripts by yt-dlp with Deno,
@@ -52,6 +52,39 @@ test("a machine translation is never taken for the transcript", () => {
     auto: true,
   });
   assert.equal(chooseTrack({ language: "es", automatic_captions: { en: [], de: [] } }), null);
+});
+
+// Intent: an English video that YouTube dubbed into nineteen languages was staged
+// with the Bengali transcript of one dub; the transcript of its own English is
+// wanted. The recording is that video's.
+test("a dubbed video is read in its original language, not its first dub's", async () => {
+  const { run, ran } = ytDlp("youtube-dubbed-info.json", "youtube-dubbed.en-orig.vtt");
+  const { markdown } = await youtubeDocument("0F5zG1RQ4Ig", deps(run));
+
+  assert.equal(ran[1]![ran[1]!.indexOf("--sub-langs") + 1], "en-orig");
+  assert.match(
+    markdown,
+    /> Transcript from the video's auto-generated captions \(en\)\.\n\n\[0:00\] There's a new apparent trend where people who get way too into the AI /,
+  );
+});
+
+test("for a dubbed video only yt-dlp's mark on the original audio names its language", () => {
+  const info = JSON.parse(fixture("youtube-dubbed-info.json"));
+  const formats: { format_id: string; language: string; language_preference: number }[] = info.formats;
+  const english = { language: "en-orig", auto: true };
+  // A format whose audio track YouTube did not name gets the first dub's
+  // language, and yt-dlp reports that language when it picks such a format.
+  const firstDub = formats.find((format) => format.format_id === "18")!.language;
+
+  assert.deepEqual(chooseTrack({ ...info, language: firstDub }), english);
+  const unmarked = formats.filter((format) => format.language_preference !== 10);
+  assert.deepEqual(chooseTrack({ ...info, language: firstDub, formats: unmarked }), english);
+});
+
+test("Invidious, which does not name the original, gives a dubbed video's English", () => {
+  const { captions } = JSON.parse(fixture("invidious-dubbed-captions.json"));
+
+  assert.equal(chooseInvidious(captions)?.label, "English (auto-generated)");
 });
 
 test("when yt-dlp fails, Invidious gives the transcript and says where it came from", async () => {

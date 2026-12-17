@@ -12,8 +12,10 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
   video are read from its frames by your model; speech-to-text is never used.
 - A YouTube video is staged in your inbox with its transcript: the video's own
   captions, or YouTube's auto-generated ones in the spoken language, read by
-  yt-dlp or, when that fails, by an Invidious instance. A video with no captions
-  is not imported.
+  yt-dlp or, when that fails, by an Invidious instance. A video YouTube dubbed
+  into other languages is read in the language it was made in; Invidious does
+  not say which that is, so through it the English one is read. A video with no
+  captions is not imported.
 - A link you already saved returns the existing reading, also when it is spelled
   differently (`youtu.be`, `twitter.com`, tracking parameters).
 - `repair <reading link>` (or `repair: <link>`) fetches the text of a failed
