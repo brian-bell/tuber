@@ -74,7 +74,51 @@ export class Repairer {
     return fetchers[fix];
   }
 
+  // Staged on the address the text came from: reading-lite ties it to a failed
+  // reading there, and replaces an item already staged there, keeping its id.
+  private async stage(url: string, fetched: Fetched, known: string | undefined) {
+    const title = fetched.title ?? known;
+    const article = fitToInbox(url, {
+      markdown: fetched.markdown,
+      notices: fetched.notices ?? [],
+      ...(title ? { title } : {}),
+    });
+    const out = await this.deps.client.importMarkdown(url, article.markdown, article.title);
+    return { out, title, notices: article.notices };
+  }
+
+  // An inbox item has no reading and no recorded failure to pick a fix by, so
+  // only a source this agent reads itself can give it its text again.
+  private async restage(id: string): Promise<RepairResult> {
+    const { client, baseUrl } = this.deps;
+    const no = (reply: string) => ({ repaired: false, reply });
+    const item = (await client.listInbox()).find((waiting) => waiting.id === id);
+    if (!item) return no(`There is no inbox item ${id}.`);
+    const itemUrl = `${baseUrl}/inbox/${id}`;
+    const link = markdownLink(item.title ?? item.url, itemUrl);
+    try {
+      const fetched = await this.own(item.url);
+      const { out, title, notices } = await this.stage(item.url, fetched, item.title ?? undefined);
+      if (out.existing === true) {
+        const owner = record(out.reading).id;
+        const reading = typeof owner === "string" ? markdownLink("a reading", publicReadingUrl(baseUrl, owner)) : "a reading";
+        return no(`Nothing was staged: ${reading} already holds ${item.url}, and reading-lite took ${link} out of the inbox.`);
+      }
+      const staged = out.inbox_item_id;
+      if (typeof staged !== "string") throw new Error("reading-lite did not say it staged anything");
+      // A new id: the item was discarded while its text was being read.
+      const done =
+        staged === id
+          ? `Restaged ${markdownLink(title ?? item.url, itemUrl)} from its source; promote it on the website.`
+          : `Staged ${markdownLink(title ?? item.url, `${baseUrl}/inbox/${staged}`)} as a new item, because ${id} had left the inbox.`;
+      return { repaired: true, reply: [done, ...(fetched.gist ? [fetched.gist] : []), ...notices].join("\n") };
+    } catch (err) {
+      return no(`Could not restage ${link}: ${errorText(err)}`);
+    }
+  }
+
   async repair(id: string): Promise<RepairResult> {
+    if (id.startsWith("in_")) return this.restage(id);
     const { client, baseUrl } = this.deps;
     const no = (reply: string) => ({ repaired: false, reply });
     const reading = await client.getReading(id);
@@ -105,14 +149,8 @@ export class Repairer {
         return { repaired: result.status === "ready", reply: formatImport(result) };
       }
       const fetched = await this.fetcher(fix)(reading.url);
-      const title = fetched.title ?? reading.title;
-      const article = fitToInbox(reading.url, {
-        markdown: fetched.markdown,
-        notices: fetched.notices ?? [],
-        ...(title ? { title } : {}),
-      });
       // The reading's own address, so that promoting the item fills that reading.
-      const out = await client.importMarkdown(reading.url, article.markdown, article.title);
+      const { out, title, notices } = await this.stage(reading.url, fetched, reading.title);
       if (out.existing === true) return no(`Nothing was staged: a reading already holds the text for ${link}.`);
       const item = out.inbox_item_id;
       if (typeof item !== "string") throw new Error("reading-lite did not say it staged anything");
@@ -121,7 +159,7 @@ export class Repairer {
       const done = keeps
         ? `Repaired ${markdownLink(title ?? reading.url, publicUrl)}: promote ${inbox} and the reading keeps its link.`
         : `Staged ${inbox} for ${link}, but reading-lite did not tie it to that reading.`;
-      return { repaired: true, reply: [done, ...(fetched.gist ? [fetched.gist] : []), ...article.notices].join("\n") };
+      return { repaired: true, reply: [done, ...(fetched.gist ? [fetched.gist] : []), ...notices].join("\n") };
     } catch (err) {
       return no(`Could not repair ${link}${fix ? ` (${fix})` : ""}: ${errorText(err)}`);
     }

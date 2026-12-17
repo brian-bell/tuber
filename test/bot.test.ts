@@ -453,6 +453,20 @@ test("without a checked model a reason with no rule says so", async () => {
   assert.deepEqual(library.inbox, []);
 });
 
+// Intent: the plan that "repair <inbox link>" reads a staged item again, and that
+// fixed commands use no model.
+test("repair with an inbox link answers once about that item, without a model", async () => {
+  const { bot, chat, library, model } = setup();
+  library.inbox.push({ id: "in_letter", url: "https://newsletter.example.com/p/sunday", title: "The Sunday letter", markdown_bytes: 22 });
+
+  await bot.handle(chat.says("repair https://readinglite.app/inbox/in_letter"));
+
+  assert.deepEqual(chat.texts, [
+    "Could not restage [The Sunday letter](https://readinglite.ai/inbox/in_letter): the address is not an X post or a YouTube video",
+  ]);
+  assert.equal(model.doGenerateCalls.length, 0);
+});
+
 test("a repair closes an open delete question like any other message", async () => {
   const { bot, chat, library } = setup();
   library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });

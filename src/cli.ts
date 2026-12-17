@@ -24,6 +24,7 @@ import { COMMIT } from "./version.js";
 const USAGE = `usage: tuber <command>
   import <url>            add a link to reading-lite
   repair <reading link>   stage the text of a failed reading
+  repair <inbox link>     read a staged X post or YouTube video again
   status                  show how the agent is set up
   check [provider:model]  run the check set a model must pass
   bot                     answer the Telegram chat (run by the service)`;
@@ -90,7 +91,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
 
     if (command === "repair") {
       const target = parseCommand(`repair ${argument}`);
-      if (target.kind !== "repair") throw new Error(`not a reading link or id: ${argument}`);
+      if (target.kind !== "repair") throw new Error(`not a reading or inbox link or id: ${argument}`);
       const result = await repairer(config, client, importer, ledger).repair(target.id);
       console.log(result.reply);
       return result.repaired ? 0 : 1;

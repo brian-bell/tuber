@@ -20,6 +20,7 @@ import { trialFetch } from "./trial.js";
 const HELP = `Send a link to import it.
 delete <reading link>: delete a reading, after you confirm
 repair <reading link>: fetch a failed reading's text again and stage it
+repair <inbox link>: read a staged X post or YouTube video again and replace its text
 status: how I am doing
 model: which model reads your messages; model <provider:name> changes it
 Anything else goes to the model.`;

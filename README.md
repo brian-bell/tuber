@@ -21,6 +21,9 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
 - `repair <reading link>` (or `repair: <link>`) fetches the text of a failed
   reading again and stages it in your inbox on the reading's own address, so
   promoting it fills that reading. See [Repairing](#repairing-a-failed-reading).
+- `repair <inbox link>` reads a staged X post or YouTube video from its source
+  again and replaces the item's text, keeping its link: for an item staged before
+  a fix to how its source is read.
 - `delete <reading link>` names the reading and deletes it only if your next
   message is `yes`.
 - `status` shows the version, the model, the connection and when the token ends.
@@ -50,6 +53,11 @@ is gone is left alone: nothing bypasses a paywall. A file such as a PDF cannot
 be repaired. Only a failed reading can be: reading-lite takes no new text for a
 ready one. The text goes from its source to your inbox through code, cut at the
 inbox's size limit with a note saying so.
+
+An inbox item has no reading yet, so `repair` on its link skips the table: it
+reads an X post or YouTube video as an import of its link would, and stages it
+on the item's own address, which replaces the item. Any other item is left as
+it is, since its text did not come from a source this agent reads.
 
 The browser runs in a service of its own, under an account that cannot read your
 tokens, started for one page at a time. It reaches the internet but not this
@@ -194,6 +202,7 @@ The agent opens no network ports.
 sudo -u tuber tuber-run status
 sudo -u tuber tuber-run import https://example.com/essay
 sudo -u tuber tuber-run repair https://readinglite.ai/readings/rd_...
+sudo -u tuber tuber-run repair https://readinglite.ai/inbox/in_...
 sudo -u tuber tuber-run check [provider:model]
 journalctl -u tuber          # the service's log
 ```

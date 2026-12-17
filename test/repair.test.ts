@@ -5,6 +5,7 @@ import type { Page } from "../src/repair/browser.js";
 import { Repairer } from "../src/repair/repairer.js";
 import { Fetchers } from "../src/sources/index.js";
 import type { Failure, Fix } from "../src/repair/pick.js";
+import type { Run } from "../src/sources/run.js";
 import { ledger, Library } from "./fakes.js";
 import { addFailed, ARTICLE, DISCOURSE, fixture, HN, hnFetch, MEDIUM, NPM, page, X_POST } from "./recorded.js";
 import { web, ytDlp } from "./sources.js";
@@ -14,14 +15,14 @@ import { web, ytDlp } from "./sources.js";
 // failed", "never invent body text", and "the model loop picks for an unknown
 // one".
 
-function setup(options: { pages?: (url: string) => Page; pick?: Fix | null; fetchImpl?: typeof fetch } = {}) {
+function setup(options: { pages?: (url: string) => Page; pick?: Fix | null; fetchImpl?: typeof fetch; run?: Run } = {}) {
   // FixTweet and yt-dlp as recorded for one thread and one video.
   const sources = new Fetchers({
     toolsDir: "/nonexistent",
     invidiousUrls: [],
     captionModel: () => "no model is set",
     fetch: web({ "api.fxtwitter.com": fixture("x-thread.json") }).fetch,
-    run: ytDlp("youtube-zoo-info.json", "youtube-zoo.en.vtt").run,
+    run: options.run ?? ytDlp("youtube-zoo-info.json", "youtube-zoo.en.vtt").run,
   });
   const library = new Library();
   const opened: string[] = [];
@@ -209,4 +210,71 @@ test("a topic too long for the inbox is staged cut, and the reply says so", asyn
 
   assert.match(waiting(library)[0]!.markdown, /The rest is missing\.\n$/);
   assert.match(result.reply, /\nCut short to fit reading-lite's 128,000-byte inbox limit\.$/);
+});
+
+// Intent: the owner's report that a video was staged with a transcript in another
+// language's script, and the plan that "repair <inbox link>" reads a staged item
+// again: an item has no reading, so repair of a reading cannot reach it. The
+// recording is that video's, an English one YouTube dubbed into nineteen languages.
+const DUBBED = "https://www.youtube.com/watch?v=0F5zG1RQ4Ig";
+
+function waitingItem(library: Library, item: { id: string; url: string; title: string }, markdown: string) {
+  library.inbox.unshift({ ...item, markdown_bytes: Buffer.byteLength(markdown) });
+  library.staged.set(item.id, markdown);
+}
+
+test("a video staged in a dub's language is read again in its own and replaces its item", async () => {
+  const { repairer, library, opened, asked } = setup({ run: ytDlp("youtube-dubbed-info.json", "youtube-dubbed.en-orig.vtt").run });
+  waitingItem(library, { id: "in_rd_PJ84883PQB", url: DUBBED, title: "You won't fall behind" }, "> Transcript from the video's auto-generated captions (bn).");
+
+  const result = await repairer.repair("in_rd_PJ84883PQB");
+
+  assert.equal(result.repaired, true, result.reply);
+  assert.equal(
+    result.reply,
+    "Restaged [You won't fall behind](https://readinglite.ai/inbox/in_rd_PJ84883PQB) from its source; promote it on the website.\n" +
+      "The PrimeTime · 12:31 · transcript from auto-generated captions",
+  );
+  const [item, ...others] = waiting(library);
+  assert.deepEqual(others, []);
+  assert.equal(item!.id, "in_rd_PJ84883PQB");
+  assert.equal(item!.url, DUBBED);
+  assert.equal(item!.title, "You won't fall behind");
+  assert.match(item!.markdown, /^> Transcript from the video's auto-generated captions \(en\)\.\n\n\[0:00\] There's a new apparent trend/m);
+  assert.deepEqual(library.submitted, []);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(asked, []);
+});
+
+test("an inbox item from a source this agent does not read is left as it is", async () => {
+  const { repairer, library, opened, asked } = setup({ pages: (url) => page(url, ARTICLE) });
+  waitingItem(library, { id: "in_letter", url: "https://newsletter.example.com/p/sunday", title: "The Sunday letter" }, "Dear reader, the body.");
+
+  const result = await repairer.repair("in_letter");
+
+  assert.deepEqual(result, {
+    repaired: false,
+    reply: "Could not restage [The Sunday letter](https://readinglite.ai/inbox/in_letter): the address is not an X post or a YouTube video",
+  });
+  assert.equal(waiting(library)[0]!.markdown, "Dear reader, the body.");
+  assert.deepEqual(opened, []);
+  assert.deepEqual(asked, []);
+});
+
+test("an item no longer in the inbox, or whose address a reading took, gets no new text", async () => {
+  const { repairer, library } = setup();
+  waitingItem(library, { id: "in_post", url: "https://x.com/naval/status/1002103360646823936", title: "Naval on X" }, "An older copy.");
+  library.add({ id: "rd_promoted", status: "ready", url: "https://x.com/naval/status/1002103360646823936" });
+
+  const gone = await repairer.repair("in_gone");
+  const taken = await repairer.repair("in_post");
+
+  assert.deepEqual(gone, { repaired: false, reply: "There is no inbox item in_gone." });
+  assert.deepEqual(taken, {
+    repaired: false,
+    reply:
+      "Nothing was staged: [a reading](https://readinglite.ai/readings/rd_promoted) already holds https://x.com/naval/status/1002103360646823936, " +
+      "and reading-lite took [Naval on X](https://readinglite.ai/inbox/in_post) out of the inbox.",
+  });
+  assert.deepEqual(library.inbox, []);
 });

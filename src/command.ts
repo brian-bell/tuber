@@ -3,6 +3,7 @@ import { extractUrls } from "./links.js";
 export type Command =
   | { kind: "import"; urls: string[] }
   | { kind: "delete"; id: string }
+  // A reading's id (rd_) or an inbox item's (in_).
   | { kind: "repair"; id: string }
   | { kind: "status" }
   | { kind: "model"; spec: string | undefined }
@@ -14,6 +15,8 @@ export type Command =
 // reading-lite's Source tab adds to a reading's address.
 const ONE_READING = /<?(?:https?:\/\/[^\s<>\/,]+\/readings\/)?(rd_[A-Za-z0-9_-]+)\/?(?:\?view=source)?>?/;
 const COMMAND_TARGET = new RegExp(`^${ONE_READING.source}[.!]*$`, "i");
+const ONE_INBOX_ITEM = /<?(?:https?:\/\/[^\s<>\/,]+\/inbox\/)?(in_[A-Za-z0-9_-]+)\/?>?/;
+const REPAIR_TARGET = new RegExp(`^(?:${ONE_READING.source}|${ONE_INBOX_ITEM.source})[.!]*$`, "i");
 
 // The whole message has to be the request, so that "don't", "did you" or "if"
 // around the same words asks for nothing.
@@ -50,7 +53,8 @@ export function parseCommand(text: string): Command {
   if (id) return { kind: "delete", id };
 
   const repair = /^\/?repair\b:?\s*(\S+)$/i.exec(trimmed);
-  const broken = repair ? COMMAND_TARGET.exec(repair[1]!)?.[1] : undefined;
+  const target = repair ? REPAIR_TARGET.exec(repair[1]!) : null;
+  const broken = target?.[1] ?? target?.[2];
   if (broken) return { kind: "repair", id: broken };
 
   // "Inter" is a common mistyping of "Import" on a phone.
