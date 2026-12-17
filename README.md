@@ -40,7 +40,7 @@ The reason reading-lite recorded picks the fix:
 | Blocked or unreadable Discourse topic | the forum's raw posts |
 | Other blocked, unreachable or unreadable page | opened in Chromium on your machine |
 | A passing fault of reading-lite's own | submitted again |
-| X post or YouTube video | not built yet |
+| X post or YouTube video | read and staged as an import of its link would be |
 | Anything else | the model names one of the fixes above, or none |
 
 A page that asks for a login or payment, is marked by its publisher as paid, or

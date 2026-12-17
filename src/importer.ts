@@ -3,7 +3,7 @@ import type { Ledger } from "./ledger.js";
 import { errorText } from "./log.js";
 import { parseLink, type Link } from "./links.js";
 import type { Reading, ReadingLite } from "./readinglite.js";
-import { fitToInbox, NoTranscript } from "./sources/document.js";
+import { fitToInbox, NoTranscript, type Document } from "./sources/document.js";
 import type { Sources } from "./sources/index.js";
 
 export interface ImportResult extends Omit<Reading, "status"> {
@@ -60,6 +60,14 @@ export class Importer {
       this.inFlight.set(link.key, running);
     }
     return running;
+  }
+
+  // The text of a source this agent reads itself; null for an address that is
+  // left to reading-lite to fetch.
+  gather(address: string): Promise<Document> | null {
+    const link = parseLink(address);
+    const sources = this.options.sources;
+    return link && sources?.handles(link) ? sources.document(link) : null;
   }
 
   // For a sweep of saved videos.

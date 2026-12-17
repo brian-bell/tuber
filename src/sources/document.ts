@@ -23,7 +23,7 @@ export class NoTranscript extends Error {
 // src/schemas/api.ts, INBOX_STAGE_BUDGET_BYTES). Newlines and quotes cost two.
 export const INBOX_BUDGET_BYTES = 128_000 - 1_024;
 
-export function inboxBytes(sourceUrl: string, title: string, markdown: string): number {
+export function inboxBytes(sourceUrl: string, title: string | undefined, markdown: string): number {
   return Buffer.byteLength(JSON.stringify({ source_url: sourceUrl, title, markdown }));
 }
 
@@ -31,7 +31,10 @@ const CUT_NOTICE = "Cut short to fit reading-lite's 128,000-byte inbox limit";
 
 // Cuts at a line where one is near, and says so at the top and the end: a reader
 // must not take a part for the whole.
-export function fitToInbox(sourceUrl: string, document: Document): Document {
+export function fitToInbox<T extends { title?: string; markdown: string; notices: string[] }>(
+  sourceUrl: string,
+  document: T,
+): T {
   if (inboxBytes(sourceUrl, document.title, document.markdown) <= INBOX_BUDGET_BYTES) return document;
   const characters = [...document.markdown];
   const cut = (length: number) => {

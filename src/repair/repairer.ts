@@ -1,12 +1,13 @@
 import { formatImport, markdownLink, publicReadingUrl, type Importer } from "../importer.js";
+import { parseLink } from "../links.js";
 import { errorText } from "../log.js";
 import type { ReadingLite } from "../readinglite.js";
+import { fitToInbox } from "../sources/document.js";
 import type { Fetch } from "./browser.js";
 import { fetchDiscourse } from "./discourse.js";
 import { extractArticle, type Article } from "./extract.js";
 import { fetchHn } from "./hn.js";
 import { pickFix, type Failure, type Fix } from "./pick.js";
-import { fitToInbox } from "./stage.js";
 
 export interface RepairDeps {
   client: ReadingLite;
@@ -23,7 +24,8 @@ export interface RepairResult {
   reply: string;
 }
 
-type Fetcher = (url: string) => Promise<Article>;
+type Fetched = Article & { gist?: string; notices?: string[] };
+type Fetcher = (url: string) => Promise<Fetched>;
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -54,12 +56,21 @@ export class Repairer {
     return extractArticle(page.body, page.url);
   }
 
-  private fetcher(fix: Exclude<Fix, "retry">): Fetcher | undefined {
-    const fetchers: Partial<Record<Fix, Fetcher>> = {
+  // X and YouTube are read the way an import of their link reads them.
+  private async own(source: "x" | "youtube", url: string): Promise<Fetched> {
+    const gathered = parseLink(url)?.key.startsWith(`${source}:`) ? this.deps.importer.gather(url) : null;
+    if (!gathered) throw new Error(`the address is not ${source === "x" ? "an X post" : "a YouTube video"}`);
+    return gathered;
+  }
+
+  private fetcher(fix: Exclude<Fix, "retry">): Fetcher {
+    const fetchers: Record<Exclude<Fix, "retry">, Fetcher> = {
       browser: (url) => this.browser(url),
       // A topic-shaped address need not be a forum's.
       discourse: async (url) => (await fetchDiscourse(url, this.deps.fetchPage)) ?? this.browser(url),
       hn: (url) => fetchHn(url, this.deps.fetchImpl),
+      x: (url) => this.own("x", url),
+      youtube: (url) => this.own("youtube", url),
     };
     return fetchers[fix];
   }
@@ -94,11 +105,13 @@ export class Repairer {
         const result = await this.deps.importer.import(reading.url);
         return { repaired: result.status === "ready", reply: formatImport(result) };
       }
-      const fetcher = this.fetcher(fix);
-      if (!fetcher) return no(`Could not repair ${link}: ${fix} repair is not built yet.`);
-      const fetched = await fetcher(reading.url);
+      const fetched = await this.fetcher(fix)(reading.url);
       const title = fetched.title ?? reading.title;
-      const article = fitToInbox(reading.url, { markdown: fetched.markdown, ...(title ? { title } : {}) });
+      const article = fitToInbox(reading.url, {
+        markdown: fetched.markdown,
+        notices: fetched.notices ?? [],
+        ...(title ? { title } : {}),
+      });
       // The reading's own address, so that promoting the item fills that reading.
       const out = await client.importMarkdown(reading.url, article.markdown, article.title);
       if (out.existing === true) return no(`Nothing was staged: a reading already holds the text for ${link}.`);
@@ -106,12 +119,10 @@ export class Repairer {
       if (typeof item !== "string") throw new Error("reading-lite did not say it staged anything");
       const inbox = markdownLink("the staged text", `${baseUrl}/inbox/${item}`);
       const keeps = record(out.corpus_reading).id === id;
-      return {
-        repaired: true,
-        reply: keeps
-          ? `Repaired ${markdownLink(title ?? reading.url, publicUrl)}: promote ${inbox} and the reading keeps its link.`
-          : `Staged ${inbox} for ${link}, but reading-lite did not tie it to that reading.`,
-      };
+      const done = keeps
+        ? `Repaired ${markdownLink(title ?? reading.url, publicUrl)}: promote ${inbox} and the reading keeps its link.`
+        : `Staged ${inbox} for ${link}, but reading-lite did not tie it to that reading.`;
+      return { repaired: true, reply: [done, ...(fetched.gist ? [fetched.gist] : []), ...article.notices].join("\n") };
     } catch (err) {
       return no(`Could not repair ${link}${fix ? ` (${fix})` : ""}: ${errorText(err)}`);
     }

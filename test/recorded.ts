@@ -1,12 +1,9 @@
 // Readings taken from the real services in 2026-12, kept in test/fixtures.
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import type { Page } from "../src/repair/browser.js";
 import type { Library } from "./fakes.js";
+import { fixture } from "./sources.js";
 
-export function fixture(name: string): string {
-  return readFileSync(fileURLToPath(new URL(`../../test/fixtures/${name}`, import.meta.url)), "utf8");
-}
+export { fixture };
 
 interface Recorded {
   manifest: { url: string; error: Record<string, unknown> };
@@ -21,12 +18,13 @@ export const HN = "rd_PY0E8DFEZS";
 export const DISCOURSE = "rd_32EF0WBG8N";
 export const X_POST = "rd_Y70N3KPPFN";
 
-// Puts that failed reading in the stand-in library, and returns its address.
-export function addFailed(library: Library, id: string): string {
-  const recorded = FAILURES[id]!;
-  library.add({ id, status: "failed", url: recorded.manifest.url });
+// Puts that failed reading in the stand-in library, and returns its address. An
+// address of its own stands for another reading that failed the same way.
+export function addFailed(library: Library, id: string, url = FAILURES[id]!.manifest.url): string {
+  const recorded = { ...FAILURES[id]!, manifest: { ...FAILURES[id]!.manifest, url } };
+  library.add({ id, status: "failed", url });
   library.diagnostics.set(id, { ...recorded, attempts: [] });
-  return recorded.manifest.url;
+  return url;
 }
 
 export function page(url: string, body: string, contentType = "text/html", status = 200): Page {

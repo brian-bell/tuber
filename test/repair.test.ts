@@ -3,9 +3,11 @@ import { test } from "node:test";
 import { Importer } from "../src/importer.js";
 import type { Page } from "../src/repair/browser.js";
 import { Repairer } from "../src/repair/repairer.js";
+import { Fetchers } from "../src/sources/index.js";
 import type { Failure, Fix } from "../src/repair/pick.js";
 import { ledger, Library } from "./fakes.js";
 import { addFailed, ARTICLE, DISCOURSE, fixture, HN, hnFetch, MEDIUM, NPM, page, X_POST } from "./recorded.js";
+import { web, ytDlp } from "./sources.js";
 
 // Intent: the repair spec, "reads the reading and its diagnostics ... Stages on
 // the same source URL so the failed reading keeps its id. One reply when done or
@@ -13,12 +15,20 @@ import { addFailed, ARTICLE, DISCOURSE, fixture, HN, hnFetch, MEDIUM, NPM, page,
 // one".
 
 function setup(options: { pages?: (url: string) => Page; pick?: Fix | null; fetchImpl?: typeof fetch } = {}) {
+  // FixTweet and yt-dlp as recorded for one thread and one video.
+  const sources = new Fetchers({
+    toolsDir: "/nonexistent",
+    invidiousUrls: [],
+    captionModel: () => "no model is set",
+    fetch: web({ "api.fxtwitter.com": fixture("x-thread.json") }).fetch,
+    run: ytDlp("youtube-zoo-info.json", "youtube-zoo.en.vtt").run,
+  });
   const library = new Library();
   const opened: string[] = [];
   const asked: Failure[] = [];
   const repairer = new Repairer({
     client: library,
-    importer: new Importer(library, ledger(), { baseUrl: "https://readinglite.ai", sleep: async () => {} }),
+    importer: new Importer(library, ledger(), { baseUrl: "https://readinglite.ai", sources, sleep: async () => {} }),
     baseUrl: "https://readinglite.ai",
     fetchPage: async (url) => {
       opened.push(url);
@@ -159,12 +169,44 @@ test("a ready, pending or missing reading is left as it is", async () => {
   assert.deepEqual(library.inbox, []);
 });
 
-test("an X post is not opened in the browser", async () => {
+test("an X post and a YouTube video are read as their import reads them, not in the browser", async () => {
   const { repairer, library, opened } = setup({ pages: (url) => page(url, ARTICLE) });
-  addFailed(library, X_POST);
+  const post = addFailed(library, X_POST, "https://twitter.com/naval/status/1002103360646823936");
+  const video = addFailed(library, NPM, "https://youtu.be/jNQXAC9IVRw");
 
-  const result = await repairer.repair(X_POST);
+  const thread = await repairer.repair(X_POST);
+  const talk = await repairer.repair(NPM);
 
-  assert.match(result.reply, /x repair is not built yet/);
+  assert.equal(thread.repaired, true, thread.reply);
+  assert.equal(talk.repaired, true, talk.reply);
+  // Each on the address its reading holds, so that promoting it fills that one.
+  assert.equal(library.staged.size, 2);
+  const [second, first] = waiting(library);
+  assert.equal(first!.url, post);
+  assert.match(first!.markdown, /Seek wealth, not money or status\./);
+  assert.equal(second!.url, video);
+  assert.match(second!.markdown, /in front of the elephants/);
+  assert.match(talk.reply, /\njawed · 0:19 · transcript from captions$/);
   assert.deepEqual(opened, []);
+});
+
+test("a fix the model picks for an address it does not fit says so", async () => {
+  const { repairer, library } = setup({ pick: "x" });
+  addFailed(library, DISCOURSE);
+
+  const result = await repairer.repair(DISCOURSE);
+
+  assert.match(result.reply, /\(x\): the address is not an X post$/);
+  assert.deepEqual(library.inbox, []);
+});
+
+test("a topic too long for the inbox is staged cut, and the reply says so", async () => {
+  const raw = fixture("discourse-raw-page1.txt").repeat(60);
+  const { repairer, library } = setup({ pick: "discourse", pages: (url) => page(url, url.endsWith("page=1") ? raw : "", "text/plain") });
+  addFailed(library, DISCOURSE);
+
+  const result = await repairer.repair(DISCOURSE);
+
+  assert.match(waiting(library)[0]!.markdown, /The rest is missing\.\n$/);
+  assert.match(result.reply, /\nCut short to fit reading-lite's 128,000-byte inbox limit\.$/);
 });
