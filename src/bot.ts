@@ -16,7 +16,7 @@ import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
 import type { ReadingLite } from "./readinglite.js";
 import { activeModel, modelLine, providerLine, statusReport, usableModel } from "./status.js";
-import { recordRun } from "./record.js";
+import { recordRun, SetupFault } from "./record.js";
 import { sweep } from "./sweep.js";
 import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
 import { trialFetch } from "./trial.js";
@@ -52,7 +52,7 @@ export interface BotDeps {
   now?: () => number;
 }
 
-class NotSetUp extends Error {
+class NotSetUp extends SetupFault {
   constructor() {
     super("Gmail is not set up. Run the setup script again to sign in to Google.");
   }

@@ -99,6 +99,7 @@ test("a sweep asked for before Gmail is set up answers in the chat and records a
   assert.deepEqual(chat.texts, ["Gmail is not set up. Run the setup script again to sign in to Google."]);
   const read = readJob(settings.statusDir, "newsletters");
   assert.equal(read.state === "ok" ? read.file.last.outcome : read.state, "failed");
+  assert.equal(read.state === "ok" ? read.file.last.error : read.state, "not set up");
 });
 
 test("sweep, skip and keep are commands that use no model", async () => {

@@ -17,10 +17,14 @@ export const MAX_LINES = 20;
 export const KEPT_OUTCOMES = 10;
 const MAX_LINE_LENGTH = 500;
 
+// Something missing before a sweep could begin: a token, a sign-in, a setting.
+export class SetupFault extends Error {}
+
 // Why something failed, as one of a few fixed words and never the service's own
 // text, which can echo an article, an address or a message. A status code is kept
 // because it names the service's answer and nothing else.
 export function reasonOf(err: unknown): string {
+  if (err instanceof SetupFault) return "not set up";
   const status = (err as { status?: unknown } | null)?.status;
   if (typeof status === "number" && status >= 100 && status <= 599) return `status ${status}`;
   return reasonText(errorText(err));

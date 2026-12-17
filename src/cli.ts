@@ -15,7 +15,7 @@ import { parseCommand } from "./command.js";
 import { editSenders, judgeWith } from "./newsletters.js";
 import { ReadingLiteClient, type ReadingLite } from "./readinglite.js";
 import { recover } from "./recover.js";
-import { recordRun, type Job, type SweepResult, type Tally } from "./record.js";
+import { recordRun, SetupFault, type Job, type SweepResult, type Tally } from "./record.js";
 import { browserFetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
@@ -48,10 +48,8 @@ const USAGE = `usage: tuber <command>
 
 const NO_GMAIL = "Gmail is not set up: run the setup script to sign in to Google";
 
-// Something missing before a sweep could begin. It is recorded as a failed run
-// but never sent to the chat, which is how it always behaved.
-class SetupFault extends Error {}
-
+// A setup fault is recorded as a failed run but never sent to the chat, which is
+// how it always behaved.
 function beforeSweep<T>(prepare: () => T): T {
   try {
     return prepare();

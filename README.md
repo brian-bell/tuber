@@ -181,8 +181,8 @@ Each sweep run, from a timer or from `sweep`, leaves a record for its job in
 any error. A run is `partial` when it left an item where it was: a paywall, a
 video with no transcript, a failed import or removal. The status lines are made
 for the record from titles, links and outcomes, not copied from the chat, and a
-failure is named by a fixed reason (`status 429`, `sign-in`, `timeout`, `network`
-or `other`), never by the service's own words. A video that reading-lite already
+failure is named by a fixed reason (`status 429`, `sign-in`, `not set up`,
+`timeout`, `network` or `other`), never by the service's own words. A video that reading-lite already
 had is counted as `already-saved`, not `imported`. A job keeps its last run whole
 and the outcomes of its last 10 runs in one file, `<job>.json`. The folder
 belongs to `tuber` and only the group `tuber-status` can read it.

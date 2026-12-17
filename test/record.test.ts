@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { registerSecret } from "../src/log.js";
-import { outcomeOf, readJob, reasonOf, recordRun, type SweepResult } from "../src/record.js";
+import { outcomeOf, readJob, reasonOf, recordRun, SetupFault, type SweepResult } from "../src/record.js";
 
 // Intent: the approved plan for tuber's status panel, part 1: "each sweep run
 // writes one record per job: start, finish, outcome (changed, quiet, partial,
@@ -94,12 +94,13 @@ test("a failed run names its cause by a fixed reason, never by the service's own
   assert.doesNotMatch(written, /subscriber|invoice|rl_s3cretvalue|example\.com/);
 });
 
-test("a reason is a status code, sign-in, timeout, network or other, whatever the message says", () => {
+test("a reason is a status code, sign-in, not set up, timeout, network or other, whatever the message says", () => {
   assert.equal(reasonOf(Object.assign(new Error("Dear reader, secret text"), { status: 429 })), "status 429");
   assert.equal(reasonOf(new Error("fetch failed: HTTP 403 for a page titled Private")), "status 403");
   assert.equal(reasonOf(new Error("The Google sign-in no longer works. Mail from Ada: hello")), "sign-in");
   assert.equal(reasonOf(new Error("read ETIMEDOUT while fetching an article")), "timeout");
   assert.equal(reasonOf(new Error("connect ECONNREFUSED 127.0.0.1:1")), "network");
+  assert.equal(reasonOf(new SetupFault("TUBER_READINGLITE_TOKEN is not set")), "not set up");
   assert.equal(reasonOf(new Error("anything else, with a long article body ".repeat(20))), "other");
 });
 
