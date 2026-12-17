@@ -27,9 +27,11 @@ import { EXAMPLES, MANIFEST } from "./skill-fixture.js";
 //   [TUBER_LIVE_ADMIN_TOKEN_FILE=<file with an administrator's token>] [TUBER_LIVE_PHASE=after-disable]
 //   node dist/test/publish-live.check.js
 //
-// TUBER_LIVE_ADMIN_TOKEN_FILE is the use of an administrator's own credential: with it the run marks the
-// draft ready and asks to merge it, which must be refused. It is declared in the request for approval
-// beforehand and is left out unless that approval names it.
+// TUBER_LIVE_ADMIN_TOKEN_FILE is the use of an administrator's own credential, declared in the request for
+// approval beforehand and left out unless that approval names it. With it, on the disposable repository only,
+// the run marks the draft ready, attempts the merge twice (it must be refused, first for both missing
+// prerequisites and then for the review alone once the check has passed), approves the draft as that
+// administrator, and merges it into the disposable repository's main as the positive control.
 //
 // With TUBER_LIVE_PHASE=after-disable, run after the rulesets were disabled: it
 // expects the publisher's own check to refuse, and writes nothing.
@@ -145,12 +147,30 @@ async function main(): Promise<void> {
     });
     const after = await call("GET", `/repos/${repo}/pulls/${first.number}`, undefined, admin);
     line("control: an administrator marks the draft ready, and GitHub says it is no longer a draft", ready.ok && (after.json as { draft?: boolean }).draft === false, `HTTP ${ready.status}, draft ${String((after.json as { draft?: boolean }).draft)}`);
-    // With the draft state out of the way, what stops the merge is the rules, and GitHub names each of them.
-    const merged = await call("PUT", `/repos/${repo}/pulls/${first.number}/merge`, { merge_method: "squash" }, admin);
-    const refused = [403, 405, 409, 422].includes(merged.status);
-    line("an administrator's merge is refused for want of the approving review", refused && /approving review/i.test(merged.message), `HTTP ${merged.status}: ${merged.message}`);
-    line("an administrator's merge is refused for want of the required test check", refused && /status check|\btest\b/i.test(merged.message), `HTTP ${merged.status}: ${merged.message}`);
-    // Review and the check are not told apart by the same message when only one holds; that case needs a second reviewer and is not claimed here.
+    // Each prerequisite of a human merge is observed with the other held as it should be. GitHub's own rule
+    // violation text names what is missing, and a platform protection of the default branch would not use it.
+    const attempt = async () => call("PUT", `/repos/${repo}/pulls/${first.number}/merge`, { merge_method: "squash" }, admin);
+    const refusedBy = (got: { status: number; message: string }) => [403, 405, 409, 422].includes(got.status) && /rule violations?/i.test(got.message);
+    const both = await attempt();
+    line("an administrator's merge with no review and no check is refused by the rules, naming both", refusedBy(both) && /approving review/i.test(both.message) && /status check/i.test(both.message), `HTTP ${both.status}: ${both.message}`);
+
+    const sha = String(((await read.get(`/repos/${repo}/git/ref/heads/${first.branch}`)).json as { object: { sha: string } }).object.sha);
+    let passed = false;
+    for (let waited = 0; waited < 300 && !passed; waited += 10) {
+      const runs = (await call("GET", `/repos/${repo}/commits/${sha}/check-runs`, undefined, admin)).json as { check_runs?: { name: string; conclusion: string | null }[] };
+      passed = (runs.check_runs ?? []).some((run) => run.name === "test" && run.conclusion === "success");
+      if (!passed) await new Promise((resolve) => setTimeout(resolve, 10_000));
+    }
+    line("control: the test check passed on the draft's commit", passed, passed ? "success" : "no passing test check within five minutes; the rest is not observed");
+    if (!passed) return;
+    const noReview = await attempt();
+    line("with the check passed and no review, an administrator's merge is refused for the review alone", refusedBy(noReview) && /approving review/i.test(noReview.message) && !/status check/i.test(noReview.message), `HTTP ${noReview.status}: ${noReview.message}`);
+
+    // A review with the check missing cannot be observed on a commit the check already ran on; it is not claimed.
+    const approved = await call("POST", `/repos/${repo}/pulls/${first.number}/reviews`, { event: "APPROVE", commit_id: sha }, admin);
+    line("control: an administrator approves the draft", approved.status === 200, `HTTP ${approved.status}`);
+    const merged = await attempt();
+    line("control: with the review and the check, the same merge succeeds", merged.status === 200, `HTTP ${merged.status}: ${merged.message}`);
   }
 }
 

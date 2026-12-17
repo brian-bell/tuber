@@ -14,7 +14,7 @@ import { Ledger } from "../src/ledger.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { installationApi } from "../src/publish/github.js";
-import { Publisher } from "../src/publish/publisher.js";
+import { Publisher, type PublishReply } from "../src/publish/publisher.js";
 import { SKILLS_DIR } from "../src/skills/registry.js";
 import { config, FakeChat, ledger as freshLedger, Library, OWNER } from "./fakes.js";
 import { APP_ID, FakeGitHub, INSTALLATION, PRIVATE, REPO } from "./github.js";
@@ -26,7 +26,7 @@ import { goodEdits, goodPatch } from "./skill-fixture.js";
 
 const KEY = "p".repeat(40);
 
-function setup(options: { client?: PublisherClient; publishing?: boolean; github?: FakeGitHub; ledger?: Ledger; state?: string } = {}) {
+function setup(options: { lose?: boolean; client?: PublisherClient; publishing?: boolean; github?: FakeGitHub; ledger?: Ledger; state?: string } = {}) {
   const github = options.github ?? new FakeGitHub();
   const publisher = new Publisher({
     repo: REPO,
@@ -35,7 +35,9 @@ function setup(options: { client?: PublisherClient; publishing?: boolean; github
     api: (access) => installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, Date.now(), github.fetch, access),
   });
   const sent: unknown[] = [];
-  const client: PublisherClient = options.client ?? (async (request) => (sent.push(request), publisher.publish(request)));
+  // `lose` is a publisher that did its work and whose answer never came back.
+  const client: PublisherClient =
+    options.client ?? (async (request) => (sent.push(request), options.lose ? (await publisher.publish(request), { ok: false, kind: "unknown", reason: "the publisher ended without an answer, so a branch may already be public" }) : publisher.publish(request)));
   const store = options.ledger ?? freshLedger();
   const chat = new FakeChat();
   const library = new Library();
@@ -330,40 +332,76 @@ test("a lost answer from the publisher is told as unknown with a branch possibly
   assert.equal(github.pulls.length, 1);
 });
 
-// Intent: TUBE-53 review, "a restart after a write with unknown outcome": a send the publisher took, whose
-// answer never came back, is asked about again after the service restarts, and still yields one draft.
-test("a send whose answer never came back is asked again after a restart and yields one draft", async () => {
+// Intent: TUBE-53 review, "a restart after a write with unknown outcome": a draft that GitHub made while its
+// answer was lost, and a send that was still in flight when the service stopped, are each found again after
+// a restart from the ledger on disk, and still yield one draft.
+test("a draft made while its answer was lost is found again after a restart", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
   const state = mkdtempSync(join(tmpdir(), "tuber-state-"));
   const github = new FakeGitHub();
-  const lost: PublisherClient = async () => ({ ok: false, kind: "unknown", reason: "the publisher ended without an answer, so a branch may already be public" });
-  const first = setup({ ledger: Ledger.open(dir), state, github, client: lost });
+  const first = setup({ ledger: Ledger.open(dir), state, github, lose: true });
   const { id, digest } = await checked(first);
   await shown(first, id);
   assert.match(await first.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), /not known/);
+  assert.equal(github.pulls.length, 1);
   first.store.close();
 
   const second = setup({ ledger: Ledger.open(dir), state, github });
   assert.equal(second.queue.publication(id)!.state, "unknown");
-  // The owner's preview survived the restart, and a stale "sending" row does not hold the job.
+  assert.match(await second.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), /^Found the draft pull request/);
+  assert.equal(github.pulls.length, 1);
+});
+
+test("a send still in flight when the service stopped is asked about again once its time has passed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
+  const state = mkdtempSync(join(tmpdir(), "tuber-state-"));
+  const github = new FakeGitHub();
+  const first = setup({ ledger: Ledger.open(dir), state, github, client: () => new Promise(() => {}) });
+  const { id, digest } = await checked(first);
+  await shown(first, id);
+  void first.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000);
+  assert.equal(first.queue.publication(id)!.state, "sending");
+  first.store.close();
+
+  const second = setup({ ledger: Ledger.open(dir), state, github });
+  assert.match(await second.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), /is being published now/);
+  second.store.database.prepare("UPDATE build_publications SET updated_at = 0 WHERE job_id = ?").run(id);
   assert.match(await second.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), /^Opened the draft pull request/);
   assert.equal(github.pulls.length, 1);
 });
 
+test("a branch known to be public is not forgotten when a later try is refused", async () => {
+  const answers: PublishReply[] = [
+    { ok: false, kind: "branch", branch: "tuber-auto/bj_x-1", reason: "GitHub refused the pull request (403)" },
+    { ok: false, kind: "refused", reason: "publication is off: rulesets cannot be read" },
+  ];
+  const s = setup({ client: async () => answers.shift()! });
+  const { id, digest } = await checked(s);
+  await shown(s, id);
+  await s.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000);
+  const later = await s.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000);
+
+  assert.match(later, /Its branch https:\/\/github\.com\/brian-bell\/tuber\/tree\/tuber-auto\/bj_x-1 was public before/);
+  await s.bot.handle(s.chat.says(`/build status ${id}`));
+  assert.match(s.chat.texts.at(-1)!, /its branch is public, https:\/\/github\.com\/.*bj_x-1, and whether a draft exists is not known/);
+});
+
 // Intent: the approved plan's "preview" means the owner sees what would be public, so text the bot knows to
 // be one of its secrets is never sent in a message nor published. Last, since a registered secret stays registered.
-test("a patch holding a secret the bot knows is neither shown nor published", async () => {
+test("a patch holding a secret the bot knows is neither shown nor published, even if it was shown before", async () => {
   const s = setup();
   const { id, digest } = await checked(s);
+  // Shown whole while nothing was secret; the secret becomes known before the owner confirms.
+  await shown(s, id);
   const secret = goodPatch().match(/First links/)![0];
   registerSecret(secret);
+  await s.bot.handle(s.chat.says(`/build publish ${id} ${digest.slice(0, 8)}`));
+  assert.match(s.chat.texts.at(-1)!, /looks like one of my secrets, so nothing was sent/);
+  assert.equal(s.sent.length, 0);
+  assert.equal(s.github.seen.length, 0);
 
   const messages = await shown(s, id);
   assert.equal(messages.length, 1);
   assert.match(messages[0]!, /looks like one of my secrets/);
   assert.equal(messages[0]!.includes(secret), false);
-  await s.bot.handle(s.chat.says(`/build publish ${id} ${digest.slice(0, 8)}`));
-  assert.match(s.chat.texts.at(-1)!, /not been shown|looks like one of my secrets/);
-  assert.equal(s.sent.length, 0);
-  assert.equal(s.github.seen.length, 0);
 });

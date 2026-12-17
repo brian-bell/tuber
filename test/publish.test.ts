@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { createServer } from "node:net";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { socketChecker } from "../src/build/clients.js";
 import { renderPatch, skillPath, type Edits } from "../src/build/edits.js";
 import { editsDigest, type Checker, type CheckReply } from "../src/build/check.js";
 import { installationApi } from "../src/publish/github.js";
@@ -401,4 +406,103 @@ test("a commit written twice after a lost answer is the same commit", async () =
   assert.equal(reply.ok, true);
   // GitHub stamps the time on a commit with no date of its own, so the request names one.
   assert.equal(github.commits.size, 2);
+});
+
+// Intent: TUBE-53 review, "check expiry at the point it authorizes writes" and "keep the main check next to the
+// ref write": what changes after the guards were read is caught again just before the branch and the draft.
+const mainReads = (when: Record<number, () => void>): import("./github.js").FakeGitHub["drop"] => (method, path, nth) => {
+  if (method === "GET" && path.endsWith("/git/ref/heads/main")) when[nth]?.();
+  return undefined;
+};
+
+test("the permit and main are read again next to the ref write and again before the draft", async () => {
+  // Reads of main: 1 first guard, 2 after the check, 3 before the ref, 4 before the draft.
+  const cases: [string, number, (s: ReturnType<typeof setup>) => void, string, RegExp, number, number][] = [
+    ["the permit expiring before the ref", 3, (s) => (s.state.now += 11 * 60_000), "refused", /permit has expired/, 1, 0],
+    ["main moving before the ref", 3, (s) => s.github.refs.set("refs/heads/main", "9".repeat(40)), "refused", /main has moved/, 1, 0],
+    ["the permit expiring before the draft", 4, (s) => (s.state.now += 11 * 60_000), "branch", /permit has expired/, 2, 0],
+    ["main moving before the draft", 4, (s) => s.github.refs.set("refs/heads/main", "9".repeat(40)), "branch", /main has moved/, 2, 0],
+    ["the branch moving before the draft", 4, (s) => s.github.refs.set(`refs/heads/${s.branch}`, "d".repeat(40)), "unknown", /branch changed/, 2, 0],
+  ];
+  for (const [name, nth, change, kind, reason, refs, pulls] of cases) {
+    const s = setup();
+    s.github.drop = mainReads({ [nth]: () => change(s) });
+    const reply = await s.publisher.publish(s.request());
+    assert.equal(kindOf(reply), kind, name);
+    assert.match(reasonOf(reply), reason, name);
+    assert.equal(s.github.refs.size, refs, name);
+    assert.equal(s.github.pulls.length, pulls, name);
+  }
+});
+
+test("a draft whose creation was unanswered and could not be read back is unknown, with its branch named", async () => {
+  const { github, publisher, request, branch } = setup();
+  github.drop = (method, path, nth) => (method === "POST" && path.endsWith("/pulls") ? "before" : method === "GET" && path.endsWith("/pulls") && nth > 2 ? "before" : undefined);
+  const reply = await publisher.publish(request());
+  assert.deepEqual([kindOf(reply), (reply as { branch: string }).branch], ["unknown", branch]);
+  assert.match(reasonOf(reply), /could not be read back/);
+});
+
+test("what stands on GitHub is still reported when the rules can no longer be verified, and nothing more is written", async () => {
+  const published = setup();
+  await published.publisher.publish(published.request());
+  published.github.rulesets.splice(0);
+  const found = await published.publisher.publish(published.request());
+  assert.equal(found.ok, true);
+  assert.equal((found as { created: boolean }).created, false);
+
+  const half = setup();
+  half.github.drop = (method, path) => (method === "POST" && path.endsWith("/pulls") ? "before" : undefined);
+  await half.publisher.publish(half.request());
+  half.github.drop = () => undefined;
+  half.github.rulesets.splice(0);
+  const writes = objectWrites(half.github).length;
+  const reply = await half.publisher.publish(half.request());
+  assert.deepEqual([kindOf(reply), (reply as { branch: string }).branch], ["branch", half.branch]);
+  assert.match(reasonOf(reply), /publication is off/);
+  assert.equal(objectWrites(half.github).length, writes);
+
+  const fresh = setup();
+  fresh.github.rulesets.splice(0);
+  assert.equal(kindOf(await fresh.publisher.publish(fresh.request())), "refused");
+  assert.equal(fresh.github.refs.size, 1);
+});
+
+// Intent: TUBE-53 review, the publisher reaching a real checker: the offline check is asked over a socket that
+// answers as the check service does, and only its passing answer for these files and this base lets a write happen.
+test("the publisher asks the check service over its socket and writes only on a passing answer for these files", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "tuber-check-"));
+  try {
+    for (const verdict of ["pass", "fail", "other-files", "absent"] as const) {
+      const s = setup();
+      const path = join(folder, `${verdict}.sock`);
+      const seen: string[] = [];
+      const server = createServer((connection) => {
+        let text = "";
+        connection.on("data", (chunk) => {
+          text += chunk;
+          if (!text.endsWith("\n")) return;
+          seen.push(text);
+          const reply = { ok: true, passed: verdict !== "fail", diagnostics: "", base: s.github.base, editsDigest: verdict === "other-files" ? "2".repeat(64) : editsDigest(s.edits) };
+          connection.end(`${JSON.stringify(reply)}\n`);
+        });
+      });
+      if (verdict !== "absent") await new Promise<void>((resolve) => server.listen(path, resolve));
+      const publisher = new Publisher({
+        repo: REPO,
+        permitKey: KEY,
+        now: () => NOW,
+        check: socketChecker(path, 5_000),
+        api: (access) => installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, NOW, s.github.fetch, access),
+      });
+      const reply = await publisher.publish(s.request());
+      if (verdict !== "absent") await new Promise<void>((resolve) => server.close(() => resolve()));
+      assert.equal(reply.ok, verdict === "pass", verdict);
+      assert.equal(s.github.pulls.length, verdict === "pass" ? 1 : 0, verdict);
+      assert.equal(seen.length, verdict === "absent" ? 0 : 1, verdict);
+      if (verdict !== "pass") assert.equal(tokens(s.github).length, 1, verdict);
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });

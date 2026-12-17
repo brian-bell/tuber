@@ -211,8 +211,10 @@ export class BuildService {
     }
     const branchUrl = reply.kind === "unknown" && reply.branch ? `https://github.com/${publication.repo}/tree/${reply.branch}` : "";
     this.deps.queue.endPublish(id, reply.kind, { reason: reply.reason, ...(branchUrl ? { url: branchUrl } : {}) }, this.now);
-    if (reply.kind === "refused") return `Nothing was published for ${id}: ${reply.reason}.`;
-    return `The result of publishing ${id} is not known (${reply.reason}). ${branchUrl ? `Its branch is public, ${branchUrl}, and whether the draft pull request exists is not known.` : "A branch may already be public."} Asking again reads GitHub first and never opens a second draft.`;
+    const known = this.deps.queue.publication(id)?.url;
+    if (reply.kind === "refused") return known ? `Nothing more was published for ${id}: ${reply.reason}. Its branch ${known} was public before and still may be.` : `Nothing was published for ${id}: ${reply.reason}.`;
+    const shown = branchUrl || known;
+    return `The result of publishing ${id} is not known (${reply.reason}). ${shown ? `Its branch is public, ${shown}, and whether the draft pull request exists is not known.` : "A branch may already be public."} Asking again reads GitHub first and never opens a second draft.`;
   }
 
   async tell(job: Job, text: string): Promise<void> {

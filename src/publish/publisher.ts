@@ -95,7 +95,8 @@ export class Publisher {
       throw new Refuse("the App's installation token could not be made as narrow as asked");
     });
     const protection = await verifyProtection(read, repo);
-    if (!protection.ok) throw new Refuse(`publication is off: ${protection.reason}`);
+    // What stands on GitHub is read and reported even when the rules cannot be verified; only a write needs them.
+    const blocked = protection.ok ? undefined : `publication is off: ${protection.reason}`;
 
     const branch = `${BRANCH_PREFIX}${permit.job}-${digest.slice(0, 12)}`;
     const paths = expectedPaths(edits);
@@ -115,6 +116,7 @@ export class Publisher {
       await this.verifyBranch(read, repo, sha, permit.base, edits, paths);
       progress.branch = branch;
     }
+    if (blocked) throw new Refuse(blocked);
     // Only one draft from Tuber is open at a time.
     if (found.others > 0) throw new Refuse("another draft from Tuber is still open; close or merge it first");
 
@@ -132,21 +134,23 @@ export class Publisher {
     if (check.editsDigest !== editsDigest(edits)) throw new Refuse("the offline check did not report the files in the patch");
 
     // The check can take longer than the permit lives and than GitHub stays as it was.
-    fresh();
     await this.mainIsBase(read, repo, permit.base);
     const again = await verifyProtection(read, repo);
     if (!again.ok) throw new Refuse(`publication is off: ${again.reason}`);
 
+    // Last before write access exists: nothing after this is slower than the permit's life but the writes.
+    fresh();
     const write = await this.deps.api("write").catch(() => {
       throw new Refuse("the App's installation token could not be made as narrow as asked");
     });
     if (sha === undefined) {
-      sha = await this.createBranch(read, write, repo, branch, head, edits, paths);
+      sha = await this.createBranch(read, write, repo, branch, head, edits, paths, permit.base, fresh);
       await this.verifyBranch(read, repo, sha, permit.base, edits, paths);
       progress.branch = branch;
     }
-    // The ref and base the draft will name are what they were verified to be, read last.
+    // The ref and base the draft will name are what they were verified to be, and the permit still stands, read last.
     await this.mainIsBase(read, repo, permit.base);
+    fresh();
     if ((await this.branchHead(read, repo, branch)) !== sha) throw new Unknown("the branch changed before the draft was opened; ask again to find out");
     const opened = await this.openDraft(read, write, repo, branch, sha, permit.job, digest, edits.slug, paths);
     return { ...this.exact(opened, branch, sha, permit.job, digest), created: true };
@@ -212,7 +216,7 @@ export class Publisher {
     return sha;
   }
 
-  private async createBranch(read: Api, write: Api, repo: string, branch: string, base: string, edits: Edits, paths: string[]): Promise<string> {
+  private async createBranch(read: Api, write: Api, repo: string, branch: string, base: string, edits: Edits, paths: string[], checked: string, fresh: () => void): Promise<string> {
     const baseCommit = await read.get(`/repos/${repo}/git/commits/${base}`);
     const baseTree = obj(obj(baseCommit.json).tree).sha;
     const stamp = obj(obj(baseCommit.json).committer).date;
@@ -232,6 +236,9 @@ export class Publisher {
     const commit = await this.write(write, `/repos/${repo}/git/commits`, { message: `feat(skills): add ${edits.slug}\n\nBuilt by Tuber from an owner request and checked offline.`, tree: treeSha, parents: [base], author: { name: "Tuber", email: "tuber@users.noreply.github.com", date: stamp }, committer: { name: "Tuber", email: "tuber@users.noreply.github.com", date: stamp } });
     const commitSha = obj(commit.json).sha;
     if (commit.status !== 201 || typeof commitSha !== "string") throw new Refuse("GitHub did not accept the commit");
+    // The ref is what makes the files public: main and the permit are read last, next to it.
+    await this.mainIsBase(read, repo, checked);
+    fresh();
     try {
       const ref = await write.write("POST", `/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: commitSha });
       if (ref.status !== 201 && ref.status !== 422) throw new Refuse(`GitHub refused the branch (${ref.status})`);
@@ -303,7 +310,10 @@ export class Publisher {
       if (!(err instanceof Ambiguous)) throw err;
     }
     // After an unknown answer or a duplicate answer: what is there decides.
-    const found = await this.drafts(read, repo, branch, job, digest);
+    // A readback that cannot settle it leaves the draft unknown, not missing.
+    const found = await this.drafts(read, repo, branch, job, digest).catch(() => {
+      throw new Unknown("the pull request may or may not have been created and could not be read back; ask again to find out");
+    });
     if (found.own && obj(found.own.head).sha === sha) return found.own;
     throw new Unknown("the pull request may or may not have been created; ask again to find out");
   }
