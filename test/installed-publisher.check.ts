@@ -114,14 +114,18 @@ function start(): void {
   throw new Error("systemd did not come up in the container");
 }
 
-// The shipped checker unit with its /dev/kvm bind and allowance taken out (a container has no KVM guarantee) and the stand-in qemu named.
+// The shipped checker unit with only its /dev/kvm bind and allowance taken out (the proof container has no KVM guarantee) and the stand-in qemu named; every other directive stays as shipped.
 function putChecker(qemu: string): void {
-  const shipped = readFileSync(join(ROOT, "deploy", "systemd", "tuber-build-check@.service"), "utf8");
-  const text = shipped
-    .replace(/^BindPaths=.*$/m, "BindPaths=/dev/null /dev/urandom")
-    .replace(/^DeviceAllow=\/dev\/kvm rw\n/m, "")
-    .replace(/^\[Service\]$/m, `[Service]\nEnvironment=TUBER_BUILD_QEMU=${qemu}`);
-  assert.notEqual(text, shipped, "the checker unit was edited");
+  let text = readFileSync(join(ROOT, "deploy", "systemd", "tuber-build-check@.service"), "utf8");
+  const substitute = (what: string, from: RegExp, to: string): void => {
+    const next = text.replace(from, to);
+    assert.notEqual(next, text, `the shipped checker unit has ${what}`);
+    text = next;
+  };
+  substitute("a /dev/kvm bind", /^(BindPaths=.*?)\/dev\/kvm ?/m, "$1");
+  substitute("a /dev/kvm device allowance", /^DeviceAllow=\/dev\/kvm rw\n/m, "");
+  substitute("a [Service] section", /^\[Service\]$/m, `[Service]\nEnvironment=TUBER_BUILD_QEMU=${qemu}`);
+  assert.match(text, /^BindPaths=\/dev\/null \/dev\/urandom$/m, "the other shipped binds are kept");
   put(CHECK_UNIT, text);
 }
 
