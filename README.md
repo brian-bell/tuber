@@ -217,13 +217,16 @@ ssh tuber-status@<machine> -i <private key>    # speaks MCP on its input and out
 Only one `ssh-ed25519` public key is taken, given once, by either option. A value
 with options, a newline or a second key is refused, and so is a file with more
 than one line, a blank second line included. A file may end with one line break. Its comment, which may hold spaces, is dropped: only the
-key itself is written into the line. Without the option the key already installed is kept only when it is exactly
-the line setup writes for one key; any other file there is moved, not deleted,
-to `/var/lib/tuber-status-home.saved/<time>` and the key file is not used. Setup also
-moves everything but that file and the marker out of a reused `tuber-status` home
-the same way, and refuses a home or `.ssh` that is a link or that is not only root's to
-change; `activate.sh` writes the marker only into a folder that passes the same test.
-The key file is read once, at most 1000 bytes, and a failed read stops setup. A file holding a null byte is refused.
+key itself is written into the line. Without the option the key already installed is kept.
+Before anything is installed or changed, setup checks a reused `tuber-status`
+account and home, and stops with exit 1 and a line naming what to remove when it
+finds anything it did not make: another home, shell or usable password for the
+account; a home or `.ssh` that is a link or not a folder only root can change; any
+file there besides `.ssh/authorized_keys` and the marker `updater-failed.json`; a
+marker that is not a plain file of root's; or a key file that is not exactly the
+one line setup writes. A new key is checked against the same destination. Setup
+moves and deletes nothing there; `activate.sh` writes the marker only into a home
+that passes the same folder test. The key file is read once, at most 1000 bytes, and a failed read stops setup. A file holding a null byte is refused.
 An account named `tuber-status` that setup did not make is refused unless its home
 is `/var/lib/tuber-status-home`, its shell `/bin/sh` and its password locked.
 Setup checks that `tuber-status` is in no other group and cannot read `/etc/tuber`

@@ -209,6 +209,56 @@ HEAD_SHA="$(owner_git rev-parse HEAD)" || die "$HERE is not a git checkout"
 # The other accounts cannot enter a home folder, and git stats where it starts.
 cd /
 
+# Everything an earlier run or another hand could have left for the status reader
+# is judged here, before anything is installed or changed, and a run that finds
+# something it did not make stops and names it. Nothing is moved or deleted: what
+# is not this script's is the owner's to look at.
+status_preflight() {
+  local entry path
+  if id tuber-status >/dev/null 2>&1; then
+    # An account of that name that was not made here could have another home, which
+    # sshd would read keys from, a usable password, or other groups.
+    [ "$(getent passwd tuber-status | cut -d: -f6,7)" = "$STATUS_HOME:/bin/sh" ] || die "an account named tuber-status exists with another home or shell; remove or fix it"
+    [ "$(passwd -S tuber-status | cut -d' ' -f2)" = L ] || die "the account tuber-status has a usable password; lock it"
+  fi
+  # Folders root writes into: real folders that only root can change, as setup makes them.
+  for path in "$STATUS_HOME" "$STATUS_HOME/.ssh"; do
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    [ -d "$path" ] && [ ! -L "$path" ] && [ "$(stat -c '%u:%a' -- "$path")" = 0:755 ] ||
+      die "$path is not a folder that only root can change; remove it"
+  done
+  if [ -d "$STATUS_HOME" ]; then
+    for entry in "$STATUS_HOME"/.[!.]* "$STATUS_HOME"/..?* "$STATUS_HOME"/*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      case "$entry" in "$STATUS_HOME/.ssh" | "$STATUS_HOME/updater-failed.json") ;; *) die "$entry is in the status home and is not this script's; remove it" ;; esac
+    done
+    path="$STATUS_HOME/updater-failed.json"
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      [ -f "$path" ] && [ ! -L "$path" ] && [ "$(stat -c %u -- "$path")" = 0 ] || die "$path is not a plain file of root's; remove it"
+    fi
+  fi
+  if [ -d "$STATUS_HOME/.ssh" ]; then
+    for entry in "$STATUS_HOME/.ssh"/.[!.]* "$STATUS_HOME/.ssh"/..?* "$STATUS_HOME/.ssh"/*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      [ "$entry" = "$STATUS_HOME/.ssh/authorized_keys" ] || die "$entry is in the status home and is not this script's; remove it"
+    done
+  fi
+  # The key file, whether a new key will replace it or not: absent, or exactly the
+  # one line this script writes for one key, in a plain file of root's.
+  path="$STATUS_HOME/.ssh/authorized_keys"
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    local line
+    [ -f "$path" ] && [ ! -L "$path" ] && [ "$(stat -c %u -- "$path")" = 0 ] && [ "$(wc -l <"$path")" = 1 ] && [ "$(wc -c <"$path")" -le 1000 ] ||
+      die "$path is not a key file this script wrote; remove it"
+    line="$(cat -- "$path")"
+    [[ $line =~ \ (ssh-ed25519\ AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})\ tuber-sweeps$ ]] &&
+      [ "$("$HERE/deploy/status-line.sh" "${BASH_REMATCH[1]}" 2>/dev/null || true)" = "$line" ] ||
+      die "$path is not the key line this script writes; remove it"
+  fi
+}
+
+status_preflight
+
 say "Packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq </dev/null
@@ -230,10 +280,7 @@ id tuber-browser >/dev/null 2>&1 || useradd --system --user-group --home-dir /no
 # The reader runs a command of its own, which sshd starts through the account's
 # shell, so the shell must exist; the forced command is all that key can run.
 if id tuber-status >/dev/null 2>&1; then
-  # An account of that name that was not made here could have another home, which
-  # sshd would read keys from, a usable password, or other groups.
-  [ "$(getent passwd tuber-status | cut -d: -f6,7)" = "$STATUS_HOME:/bin/sh" ] || die "an account named tuber-status exists with another home or shell; remove or fix it"
-  [ "$(passwd -S tuber-status | cut -d' ' -f2)" = L ] || die "the account tuber-status has a usable password; lock it"
+  : # checked before anything changed, above
 else
   useradd --system --user-group --home-dir "$STATUS_HOME" --shell /bin/sh tuber-status
 fi
@@ -295,35 +342,9 @@ status_isolated() {
 say "Status reader"
 # Before any key can reach this account, so a reused account is checked too.
 status_isolated
-# Owned by root, so the account cannot change the command its key starts. A home
-# that was there before is not trusted: sshd reads keys, an rc file and the
-# environment from it, and root writes the failed-install marker into it.
-for dir in "$STATUS_HOME" "$STATUS_HOME/.ssh"; do
-  [ ! -L "$dir" ] || die "$dir is a link; remove it"
-  [ ! -e "$dir" ] || [ -d "$dir" ] || die "$dir is not a folder; remove it"
-done
+# Owned by root, so the account cannot change the command its key starts. Whatever
+# was there has passed the checks made before anything changed.
 install -d -o root -g root -m 0755 "$STATUS_HOME" "$STATUS_HOME/.ssh"
-# Root writes into these next, so both must be real folders only root can change.
-for dir in "$STATUS_HOME" "$STATUS_HOME/.ssh"; do
-  [ ! -L "$dir" ] && [ "$(stat -c '%u:%a' -- "$dir")" = 0:755 ] || die "$dir is not a folder only root can change"
-done
-# What was there before and is not ours is moved out of the way, never deleted:
-# only the key file and the marker belong in these folders.
-saved="/var/lib/tuber-status-home.saved/$(date -u +%Y%m%dT%H%M%SZ)"
-save_aside() {
-  local entry
-  for entry in "$@"; do
-    install -d -o root -g root -m 0700 "$saved"
-    mv -- "$entry" "$saved/$(printf %s "${entry#"$STATUS_HOME"/}" | tr / _)"
-    echo "Moved $entry to $saved; it was not put there by this script."
-  done
-}
-while IFS= read -r -d '' entry; do save_aside "$entry"; done < <(find "$STATUS_HOME" -mindepth 1 -maxdepth 1 ! -name .ssh ! -name updater-failed.json -print0)
-while IFS= read -r -d '' entry; do save_aside "$entry"; done < <(find "$STATUS_HOME/.ssh" -mindepth 1 -maxdepth 1 ! -name authorized_keys -print0)
-# The marker is root's to write; anything there that is not a plain file is not.
-if [ -L "$STATUS_HOME/updater-failed.json" ] || { [ -e "$STATUS_HOME/updater-failed.json" ] && [ ! -f "$STATUS_HOME/updater-failed.json" ]; }; then
-  save_aside "$STATUS_HOME/updater-failed.json"
-fi
 keys_file="$STATUS_HOME/.ssh/authorized_keys"
 if [ -n "$STATUS_LINE" ]; then
   keys="$(mktemp "$STATUS_HOME/.ssh/.keys.XXXXXX")"
@@ -332,26 +353,8 @@ if [ -n "$STATUS_LINE" ]; then
   chmod 0644 "$keys"
   mv "$keys" "$keys_file"
   echo "One key may now start the status reader, from tailnet addresses only."
-elif [ -e "$keys_file" ] || [ -L "$keys_file" ]; then
-  # Kept only when it is exactly what this script writes for one key: the same
-  # line, rebuilt from that key, and nothing else. Any other file could start
-  # another command, or from another address.
-  kept=""
-  if [ -f "$keys_file" ] && [ ! -L "$keys_file" ] && [ "$(wc -l <"$keys_file")" = 1 ] && [ "$(wc -c <"$keys_file")" -le 1000 ]; then
-    line="$(cat -- "$keys_file")"
-    if [[ $line =~ \ (ssh-ed25519\ AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})\ tuber-sweeps$ ]]; then
-      # By HERE: this script has changed folder, and its own path may be relative.
-      [ "$("$HERE/deploy/status-line.sh" "${BASH_REMATCH[1]}" 2>/dev/null || true)" = "$line" ] && kept=yes
-    fi
-  fi
-  if [ -n "$kept" ]; then
-    chown root:root "$keys_file"
-    chmod 0644 "$keys_file"
-    echo "The status key already installed is kept."
-  else
-    save_aside "$keys_file"
-    echo "The key file there was not one this script wrote, so it is out of use. Run again with --status-key to let one read the sweeps."
-  fi
+elif [ -e "$keys_file" ]; then
+  echo "The status key already installed is kept."
 else
   echo "No status key yet. Run again with --status-key to let one read the sweeps."
 fi
