@@ -271,14 +271,14 @@ export class BuildQueue {
     return this.db.prepare("SELECT 1 FROM build_previews WHERE job_id = ? AND digest = ? AND message_id < ?").get(id, digest, after) !== undefined;
   }
 
-  // A branch known to be public stays on record when a later try learns nothing of it.
+  // A branch seen public stays on record, as last seen, when a later try established nothing about it.
   endPublish(id: string, state: "published" | "branch" | "refused" | "unknown", detail: { url?: string; reason?: string }, now: number): void {
     const before = this.publication(id);
     // The row is "sending" by now, but its address is only ever set for a public branch or a draft.
     const held = before && before.url && state !== "published" && !detail.url;
     this.db
       .prepare("UPDATE build_publications SET state = ?, url = ?, reason = ?, updated_at = ? WHERE job_id = ?")
-      .run(held && state === "refused" ? "unknown" : state, detail.url ?? (held ? before.url : ""), (detail.reason ?? "").slice(0, 300), now, id);
+      .run(held ? "last-seen" : state, detail.url ?? (held ? before.url : ""), (detail.reason ?? "").slice(0, 300), now, id);
   }
 
   publication(id: string): { state: string; url: string; reason: string } | undefined {

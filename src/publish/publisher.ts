@@ -94,7 +94,8 @@ export class Publisher {
     const read = await this.deps.api("read").catch(() => {
       throw new Refuse("the App's installation token could not be made as narrow as asked");
     });
-    const protection = await verifyProtection(read, repo);
+    // A read that throws is the same as one that is refused: it blocks writes, not the report of what stands.
+    const protection = await verifyProtection(read, repo).catch(() => ({ ok: false as const, reason: "the repository's rules could not be read" }));
     // What stands on GitHub is read and reported even when the rules cannot be verified; only a write needs them.
     const blocked = protection.ok ? undefined : `publication is off: ${protection.reason}`;
 
@@ -150,8 +151,9 @@ export class Publisher {
     }
     // The ref and base the draft will name are what they were verified to be, and the permit still stands, read last.
     await this.mainIsBase(read, repo, permit.base);
-    fresh();
     if ((await this.branchHead(read, repo, branch)) !== sha) throw new Unknown("the branch changed before the draft was opened; ask again to find out");
+    // After the last read, so that nothing slow stands between this and the write.
+    fresh();
     const opened = await this.openDraft(read, write, repo, branch, sha, permit.job, digest, edits.slug, paths);
     return { ...this.exact(opened, branch, sha, permit.job, digest), created: true };
   }

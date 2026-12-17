@@ -381,9 +381,12 @@ test("a branch known to be public is not forgotten when a later try is refused",
   await s.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000);
   const later = await s.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000);
 
-  assert.match(later, /Its branch https:\/\/github\.com\/brian-bell\/tuber\/tree\/tuber-auto\/bj_x-1 was public before/);
+  assert.match(later, /Its branch https:\/\/github\.com\/brian-bell\/tuber\/tree\/tuber-auto\/bj_x-1 was last seen public and the latest try could not confirm/);
   await s.bot.handle(s.chat.says(`/build status ${id}`));
-  assert.match(s.chat.texts.at(-1)!, /its branch is public, https:\/\/github\.com\/.*bj_x-1, and whether a draft exists is not known/);
+  assert.match(s.chat.texts.at(-1)!, /A branch was last seen public, https:\/\/github\.com\/.*bj_x-1, and the latest try could not confirm/);
+  s.queue.beginPublish(id, Date.now() + 1);
+  await s.bot.handle(s.chat.says(`/build status ${id}`));
+  assert.match(s.chat.texts.at(-1)!, /Publishing is in progress now; a branch was last seen public, .*bj_x-1/);
 });
 
 // Intent: the approved plan's "preview" means the owner sees what would be public, so text the bot knows to

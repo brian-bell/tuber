@@ -483,7 +483,8 @@ test("the publisher asks the check service over its socket and writes only on a 
           text += chunk;
           if (!text.endsWith("\n")) return;
           seen.push(text);
-          const reply = { ok: true, passed: verdict !== "fail", diagnostics: "", base: s.github.base, editsDigest: verdict === "other-files" ? "2".repeat(64) : editsDigest(s.edits) };
+          const reply = { ok: true, passed: verdict !== "fail", diagnostics: "", base: s.github.base, // The digest of the bytes that arrived, not of the fixture.
+          editsDigest: verdict === "other-files" ? "2".repeat(64) : createHash("sha256").update(text.slice(0, -1)).digest("hex") };
           connection.end(`${JSON.stringify(reply)}\n`);
         });
       });
@@ -501,8 +502,42 @@ test("the publisher asks the check service over its socket and writes only on a 
       assert.equal(s.github.pulls.length, verdict === "pass" ? 1 : 0, verdict);
       assert.equal(seen.length, verdict === "absent" ? 0 : 1, verdict);
       if (verdict !== "pass") assert.equal(tokens(s.github).length, 1, verdict);
+      // What crossed the wire is the skill's own files, in the form the check service reads.
+      if (verdict !== "absent") assert.deepEqual(JSON.parse(seen[0]!), JSON.parse(JSON.stringify(goodEdits())), verdict);
     }
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test("the permit is read after the last read before the draft, not before it", async () => {
+  const s = setup();
+  let armed = false;
+  s.github.drop = (method, path, nth) => {
+    if (method === "GET" && path.endsWith("/git/ref/heads/main") && nth === 4) armed = true;
+    // The branch read that follows main's last read: the permit runs out during it.
+    if (armed && method === "GET" && path.endsWith(`/git/ref/heads/${s.branch}`)) {
+      armed = false;
+      s.state.now += 11 * 60_000;
+    }
+    return undefined;
+  };
+  const reply = await s.publisher.publish(s.request());
+  assert.deepEqual([kindOf(reply), (reply as { branch: string }).branch], ["branch", s.branch]);
+  assert.match(reasonOf(reply), /permit has expired/);
+  assert.equal(s.github.pulls.length, 0);
+});
+
+test("a protection read that fails outright still lets what stands be reported", async () => {
+  const s = setup();
+  await s.publisher.publish(s.request());
+  const route = s.github.fetch;
+  const broken: typeof fetch = async (input, init) => {
+    if (String(input).includes("/rulesets")) throw new Error("connection reset");
+    return route(input, init);
+  };
+  const publisher = new Publisher({ repo: REPO, permitKey: KEY, now: () => NOW, check: async () => ({ ok: false, message: "unused" }), api: (access) => installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, NOW, broken, access) });
+  const found = await publisher.publish(s.request());
+  assert.equal(found.ok, true);
+  assert.equal((found as { created: boolean }).created, false);
 });

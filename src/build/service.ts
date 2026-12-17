@@ -113,6 +113,8 @@ export class BuildService {
         const publication = this.deps.queue.publication(job.id);
         if (publication?.state === "published") return `${kept} A draft pull request was opened: ${publication.url} ${calls}.`;
         if (publication?.state === "branch") return `${kept} A branch is public on GitHub, ${publication.url}, with no draft pull request yet. ${calls}.`;
+        if (publication?.state === "sending") return `${kept} Publishing is in progress now${publication.url ? `; a branch was last seen public, ${publication.url}` : ""}. ${calls}.`;
+        if (publication?.state === "last-seen") return `${kept} A branch was last seen public, ${publication.url}, and the latest try could not confirm what is there now. ${calls}.`;
         if (publication?.state === "unknown") return `${kept} Publishing was tried and its result is not known; ${publication.url ? `its branch is public, ${publication.url}, and whether a draft exists is not known` : "a branch may be public"}. ${calls}.`;
         if (!this.deps.publish) return `${kept} Nothing is published. ${calls}.`;
         // The command to publish is in the last message of the preview, not here.
@@ -212,9 +214,9 @@ export class BuildService {
     const branchUrl = reply.kind === "unknown" && reply.branch ? `https://github.com/${publication.repo}/tree/${reply.branch}` : "";
     this.deps.queue.endPublish(id, reply.kind, { reason: reply.reason, ...(branchUrl ? { url: branchUrl } : {}) }, this.now);
     const known = this.deps.queue.publication(id)?.url;
-    if (reply.kind === "refused") return known ? `Nothing more was published for ${id}: ${reply.reason}. Its branch ${known} was public before and still may be.` : `Nothing was published for ${id}: ${reply.reason}.`;
-    const shown = branchUrl || known;
-    return `The result of publishing ${id} is not known (${reply.reason}). ${shown ? `Its branch is public, ${shown}, and whether the draft pull request exists is not known.` : "A branch may already be public."} Asking again reads GitHub first and never opens a second draft.`;
+    if (reply.kind === "refused") return known ? `Nothing more was published for ${id}: ${reply.reason}. Its branch ${known} was last seen public and the latest try could not confirm what is there now.` : `Nothing was published for ${id}: ${reply.reason}.`;
+    const lastSeen = !branchUrl && known;
+    return `The result of publishing ${id} is not known (${reply.reason}). ${branchUrl ? `Its branch is public, ${branchUrl}, and whether the draft pull request exists is not known.` : lastSeen ? `A branch was last seen public, ${lastSeen}, and this try could not confirm it.` : "A branch may already be public."} Asking again reads GitHub first and never opens a second draft.`;
   }
 
   async tell(job: Job, text: string): Promise<void> {

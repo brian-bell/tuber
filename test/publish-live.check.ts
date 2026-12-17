@@ -30,8 +30,8 @@ import { EXAMPLES, MANIFEST } from "./skill-fixture.js";
 // TUBER_LIVE_ADMIN_TOKEN_FILE is the use of an administrator's own credential, declared in the request for
 // approval beforehand and left out unless that approval names it. With it, on the disposable repository only,
 // the run marks the draft ready, attempts the merge twice (it must be refused, first for both missing
-// prerequisites and then for the review alone once the check has passed), approves the draft as that
-// administrator, and merges it into the disposable repository's main as the positive control.
+// prerequisites and then for the review alone once the check has passed), stops. It never approves
+// or merges: the approving review and the merge that follows are done by a person through the supported path.
 //
 // With TUBER_LIVE_PHASE=after-disable, run after the rulesets were disabled: it
 // expects the publisher's own check to refuse, and writes nothing.
@@ -151,9 +151,15 @@ async function main(): Promise<void> {
     // violation text names what is missing, and a platform protection of the default branch would not use it.
     const attempt = async () => call("PUT", `/repos/${repo}/pulls/${first.number}/merge`, { merge_method: "squash" }, admin);
     const refusedBy = (got: { status: number; message: string }) => [403, 405, 409, 422].includes(got.status) && /rule violations?/i.test(got.message);
+    // A safety control that failed above, or a merge that was not refused, ends the run before anything more is tried.
+    if (process.exitCode) {
+      console.log(JSON.stringify({ check: "admin proof", ok: false, detail: "not attempted: an earlier check failed" }));
+      return;
+    }
     const both = await attempt();
     line("an administrator's merge with no review and no check is refused by the rules, naming both", refusedBy(both) && /approving review/i.test(both.message) && /status check/i.test(both.message), `HTTP ${both.status}: ${both.message}`);
 
+    if (!refusedBy(both)) return;
     const sha = String(((await read.get(`/repos/${repo}/git/ref/heads/${first.branch}`)).json as { object: { sha: string } }).object.sha);
     let passed = false;
     for (let waited = 0; waited < 300 && !passed; waited += 10) {
@@ -167,10 +173,8 @@ async function main(): Promise<void> {
     line("with the check passed and no review, an administrator's merge is refused for the review alone", refusedBy(noReview) && /approving review/i.test(noReview.message) && !/status check/i.test(noReview.message), `HTTP ${noReview.status}: ${noReview.message}`);
 
     // A review with the check missing cannot be observed on a commit the check already ran on; it is not claimed.
-    const approved = await call("POST", `/repos/${repo}/pulls/${first.number}/reviews`, { event: "APPROVE", commit_id: sha }, admin);
-    line("control: an administrator approves the draft", approved.status === 200, `HTTP ${approved.status}`);
-    const merged = await attempt();
-    line("control: with the review and the check, the same merge succeeds", merged.status === 200, `HTTP ${merged.status}: ${merged.message}`);
+    // The merge that succeeds once both are met is not made here: a merge goes only through the supported
+    // review and approval path, never from this script.
   }
 }
 
