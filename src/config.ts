@@ -41,6 +41,13 @@ export interface Config {
   buildBase: string | undefined;
   claudeSocket: string;
   buildCheckSocket: string;
+  // Publication of a checked build as a draft pull request: off unless
+  // TUBER_PUBLISH=confirm-diff, and only with the route on.
+  publishSetting: string | undefined;
+  publishSocket: string;
+  // The repository the publisher may write to, and the key its permits are signed with.
+  publishRepo: string;
+  publishPermitKey: string | undefined;
   // A paid trial run's spending limit is on: see trial.ts.
   trial: boolean;
 }
@@ -110,9 +117,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     buildBase,
     claudeSocket: read("TUBER_CLAUDE_SOCKET") ?? "/run/tuber-claude.sock",
     buildCheckSocket: read("TUBER_BUILD_CHECK_SOCKET") ?? "/run/tuber-build-check.sock",
+    publishSetting: read("TUBER_PUBLISH"),
+    publishSocket: read("TUBER_PUBLISH_SOCKET") ?? "/run/tuber-publish.sock",
+    publishRepo: read("TUBER_PUBLISH_REPO") ?? "brian-bell/tuber",
+    publishPermitKey: read("TUBER_PUBLISH_PERMIT_KEY"),
   };
   const { clientSecret, refreshToken } = config.google;
-  for (const value of [config.readingLiteToken, config.telegramToken, ...Object.values(config.keys), clientSecret, refreshToken]) {
+  for (const value of [config.readingLiteToken, config.telegramToken, config.publishPermitKey, ...Object.values(config.keys), clientSecret, refreshToken]) {
     registerSecret(value);
   }
   return config;

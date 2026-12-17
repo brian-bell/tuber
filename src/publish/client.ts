@@ -1,0 +1,33 @@
+import { z } from "zod";
+import { exchange } from "../build/wire.js";
+import type { PublishReply, PublishRequest } from "./publisher.js";
+
+// Tuber's side of the publisher's socket. The publisher is not trusted to answer
+// well: its line is parsed, and anything else is an unknown result, which is
+// asked about again and never taken as a failure that may be repeated blindly.
+
+const REPLY = z.union([
+  z.strictObject({ ok: z.literal(true), url: z.string().url().max(300), number: z.number().int(), branch: z.string().max(100), created: z.boolean() }),
+  z.strictObject({ ok: z.literal(false), kind: z.enum(["refused", "unknown"]), reason: z.string().max(300) }),
+]);
+
+export type PublisherClient = (request: PublishRequest, signal: AbortSignal) => Promise<PublishReply>;
+
+export function socketPublisher(socketPath: string): PublisherClient {
+  const unknown = (reason: string): PublishReply => ({ ok: false, kind: "unknown", reason });
+  return async (request, signal) => {
+    const wire = await exchange(socketPath, JSON.stringify(request), { limit: 8 * 1024, timeoutMs: 120_000, signal });
+    if (wire.kind === "cancelled") return unknown("cancelled before the publisher answered");
+    if (wire.kind === "timeout") return unknown("the publisher did not answer");
+    if (wire.kind === "failed") {
+      return wire.reason === "missing" ? { ok: false, kind: "refused", reason: "the publisher is not installed" } : unknown("the publisher ended without an answer");
+    }
+    try {
+      const reply = REPLY.safeParse(JSON.parse(wire.line));
+      if (reply.success) return reply.data;
+    } catch {
+      /* falls through */
+    }
+    return unknown("the publisher gave an answer that is not a reply");
+  };
+}

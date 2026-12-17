@@ -35,7 +35,17 @@ the tests; `npm run build` only builds.
   environment that holds no API key, and never falls back to one or to another
   provider; quota, paid overage and sign-in errors stop the job. Tuber and the
   offline check never hold its sign-in, and generated files go only to the
-  offline check. A build ends as a private local patch, never a publication.
+  offline check. A build ends as a private local patch. It becomes public only through
+  the draft publisher below.
+- The draft publisher (`src/publish/`, `tuber-publish@.service`) is off unless
+  `TUBER_PUBLISH=confirm-diff`. It runs only on the owner's own typed
+  `/build publish <id> <start of the patch digest>` in the private chat, holds the
+  only GitHub App key, rechecks the patch and a signed permit itself, refuses
+  unless GitHub's rulesets read back as `deploy/github/` states and the App cannot
+  bypass them, and then makes one `tuber-auto/*` branch and one draft pull request,
+  reading GitHub before it writes again after any unknown result. It never merges,
+  updates `main`, writes another ref or deploys, and its token must be narrowed to
+  one repository with Contents and Pull requests write.
 - Paywalled text comes only from the owner's own mail: no cookies, archive sites
   or mirrors.
 

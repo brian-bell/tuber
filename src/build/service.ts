@@ -1,6 +1,9 @@
-import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { mintPermit } from "../publish/permit.js";
+import { patchSha256 } from "../publish/patch.js";
+import type { PublisherClient } from "../publish/client.js";
 import { errorText, log } from "../log.js";
 import type { Chat } from "../telegram.js";
 import { EDITS_JSON_SCHEMA, parseEdits, patchDigest, renderPatch, skillPath, type Edits } from "./edits.js";
@@ -30,6 +33,13 @@ export interface BuildDeps {
   // Set by the clients when a service was lost with its end unseen; nothing starts meanwhile.
   hold?: TeardownHold;
   now?: () => number;
+  // Publication of a checked patch as a draft; absent when it is off.
+  publish?: {
+    client: PublisherClient;
+    // Shared with the publisher, which checks every permit made with it.
+    key: string;
+    repo: string;
+  };
 }
 
 const plain = { plain: true } as const;
@@ -83,8 +93,13 @@ export class BuildService {
       }
       case "running":
         return `${job.id} is running; ${calls}.`;
-      case "checked":
-        return `${job.id} is done: a checked patch is kept on this machine (sha256 ${job.digest?.slice(0, 16)}, checked against main at ${job.base?.slice(0, 12)}). Nothing is published. ${calls}.`;
+      case "checked": {
+        const kept = `${job.id} is done: a checked patch is kept on this machine (sha256 ${job.digest?.slice(0, 16)}, checked against main at ${job.base?.slice(0, 12)}).`;
+        const publication = this.deps.queue.publication(job.id);
+        if (publication?.state === "published") return `${kept} A draft pull request was opened: ${publication.url} ${calls}.`;
+        if (!this.deps.publish) return `${kept} Nothing is published. ${calls}.`;
+        return `${kept} Nothing is public yet. /build diff ${job.id} shows the patch; /build publish ${job.id} ${job.digest?.slice(0, 8)} opens one draft pull request from it, and nothing more. ${calls}.`;
+      }
       case "cancelled":
         return `${job.id} was cancelled; ${calls}.`;
       case "failed":
@@ -104,6 +119,59 @@ export class BuildService {
   // The owner's own patch, for them to read on this machine.
   patchPath(id: string): string {
     return join(this.deps.stateDir, "builds", id, "patch.diff");
+  }
+
+  // The checked patch, in pieces a message can hold, for the owner to read before it is public.
+  diff(id: string, ownerId: number): string[] {
+    const job = this.deps.queue.get(id, ownerId);
+    if (!job || job.state !== "checked") return [`I have no checked build ${id}.`];
+    const patch = this.readKept(job);
+    if (patch === undefined) return [`The patch for ${id} is no longer here or is not the one that was checked.`];
+    const pieces: string[] = [];
+    for (let at = 0; at < patch.length; at += 3_500) pieces.push(patch.slice(at, at + 3_500));
+    return [`${id}: ${patch.length} characters, sha256 ${job.digest}`, ...pieces];
+  }
+
+  // The kept patch, only if it is still the bytes that were checked.
+  private readKept(job: Job): string | undefined {
+    try {
+      const patch = readFileSync(this.patchPath(job.id), "utf8");
+      return job.digest && patchSha256(patch) === job.digest ? patch : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // The owner's typed confirmation: the first characters of the digest of the patch
+  // they were shown. Nothing but a draft pull request can come of it.
+  async publish(id: string, ownerId: number, digest: string): Promise<string> {
+    const publication = this.deps.publish;
+    if (!publication) return "Publishing is off on this install.";
+    const job = this.deps.queue.get(id, ownerId);
+    if (!job || job.state !== "checked" || !job.digest || !job.base) return `I have no checked build ${id}.`;
+    if (!job.digest.startsWith(digest)) return `That is not the start of ${id}'s digest. /build diff ${id} shows it.`;
+    const patch = this.readKept(job);
+    if (patch === undefined) return `The patch for ${id} is no longer here or is not the one that was checked, so nothing was sent.`;
+    const begun = this.deps.queue.beginPublish(id, this.now);
+    if (begun.kind === "published") return `${id} already has its draft pull request: ${begun.url}`;
+    if (begun.kind === "busy") return `${id} is being published now; ask again in a few minutes.`;
+    let reply;
+    try {
+      const slug = (JSON.parse(readFileSync(join(this.deps.stateDir, "builds", id, "files.json"), "utf8")) as { slug: string }).slug;
+      const permit = mintPermit(publication.key, { job: id, digest: job.digest, base: job.base, slug, repo: publication.repo, owner: ownerId }, this.now);
+      reply = await publication.client({ patch, permit }, AbortSignal.timeout(125_000));
+    } catch (err) {
+      log(`publish ${id} failed: ${errorText(err)}`);
+      reply = { ok: false as const, kind: "unknown" as const, reason: "it could not be sent" };
+    }
+    if (reply.ok) {
+      this.deps.queue.endPublish(id, "published", { url: reply.url }, this.now);
+      return `${reply.created ? "Opened" : "Found"} the draft pull request for ${id}: ${reply.url} It is a draft; nothing is merged or deployed.`;
+    }
+    this.deps.queue.endPublish(id, reply.kind, { reason: reply.reason }, this.now);
+    return reply.kind === "refused"
+      ? `Nothing was published for ${id}: ${reply.reason}.`
+      : `The result of publishing ${id} is not known (${reply.reason}). Asking again reads GitHub first and never opens a second draft.`;
   }
 
   async tell(job: Job, text: string): Promise<void> {

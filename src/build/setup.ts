@@ -4,6 +4,7 @@ import type { Ledger } from "../ledger.js";
 import { errorText, log } from "../log.js";
 import type { Chat } from "../telegram.js";
 import { socketChecker, socketLauncher } from "./clients.js";
+import { socketPublisher } from "../publish/client.js";
 import { BuildQueue } from "./queue.js";
 import { BuildService, expireBuilds } from "./service.js";
 import { TeardownHold } from "./wire.js";
@@ -45,6 +46,7 @@ export function setupBuild(config: Config, ledger: Ledger, chat: Chat): { build?
           stateDir: config.stateDir,
           skillsDir: SKILLS_DIR,
           base,
+          ...publication(config),
         }),
       };
     }
@@ -52,4 +54,19 @@ export function setupBuild(config: Config, ledger: Ledger, chat: Chat): { build?
     log(`build setup failed: ${errorText(err)}`);
   }
   return { stop };
+}
+
+// Publication is a second setting on top of the build route, and an unset or mistyped
+// one leaves it off: a patch then stays a private file, as it was.
+function publication(config: Config): Pick<import("./service.js").BuildDeps, "publish"> {
+  if (config.publishSetting === undefined) return {};
+  if (config.publishSetting !== "confirm-diff") {
+    log("TUBER_PUBLISH must be confirm-diff, or not set; publication stays off");
+    return {};
+  }
+  if (!config.publishPermitKey || config.publishPermitKey.length < 32 || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(config.publishRepo)) {
+    log("TUBER_PUBLISH_PERMIT_KEY must be at least 32 characters and TUBER_PUBLISH_REPO owner/name; publication stays off");
+    return {};
+  }
+  return { publish: { client: socketPublisher(config.publishSocket), key: config.publishPermitKey, repo: config.publishRepo } };
 }

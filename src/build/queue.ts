@@ -21,6 +21,9 @@ export interface Job {
   base: string | null;
 }
 
+// A try that was sent and never ended is given this long before it may be asked again.
+const PUBLISH_BUSY_MS = 5 * 60_000;
+
 export const JOB_ID = /^bj_[0-9a-f]{12}$/;
 
 const COLUMNS =
@@ -80,6 +83,14 @@ export class BuildQueue {
       -- Every Telegram update that was accepted, and the job it came to. A
       -- redelivery finds its job here, whether it made one or joined a live one.
       CREATE TABLE IF NOT EXISTS build_updates (source TEXT PRIMARY KEY, job_id TEXT NOT NULL);
+      -- What became of the owner's confirmation to publish a job's patch.
+      CREATE TABLE IF NOT EXISTS build_publications (
+        job_id TEXT PRIMARY KEY,
+        state TEXT NOT NULL,
+        url TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      );
     `);
   }
 
@@ -218,10 +229,37 @@ export class BuildQueue {
         .map((row) => String(row.id));
       for (const id of ids) {
         this.db.prepare("DELETE FROM build_updates WHERE job_id = ?").run(id);
+        this.db.prepare("DELETE FROM build_publications WHERE job_id = ?").run(id);
         this.db.prepare("DELETE FROM build_jobs WHERE id = ?").run(id);
       }
       return ids;
     });
+  }
+
+  // Takes the one place to publish a job's patch. A draft that exists is not made
+  // again; one being sent now is not sent twice; a refused or unknown try may be asked again,
+  // since the publisher reads GitHub before it writes.
+  beginPublish(id: string, now: number): { kind: "begin" } | { kind: "published"; url: string } | { kind: "busy" } {
+    return this.atomic(() => {
+      const row = this.db.prepare("SELECT state, url, updated_at FROM build_publications WHERE job_id = ?").get(id);
+      if (row && row.state === "published") return { kind: "published", url: String(row.url) } as const;
+      if (row && row.state === "sending" && now - Number(row.updated_at) < PUBLISH_BUSY_MS) return { kind: "busy" } as const;
+      this.db
+        .prepare("INSERT INTO build_publications (job_id, state, updated_at) VALUES (?, 'sending', ?) ON CONFLICT(job_id) DO UPDATE SET state = 'sending', reason = '', updated_at = excluded.updated_at")
+        .run(id, now);
+      return { kind: "begin" } as const;
+    });
+  }
+
+  endPublish(id: string, state: "published" | "refused" | "unknown", detail: { url?: string; reason?: string }, now: number): void {
+    this.db
+      .prepare("UPDATE build_publications SET state = ?, url = ?, reason = ?, updated_at = ? WHERE job_id = ?")
+      .run(state, detail.url ?? "", (detail.reason ?? "").slice(0, 300), now, id);
+  }
+
+  publication(id: string): { state: string; url: string; reason: string } | undefined {
+    const row = this.db.prepare("SELECT state, url, reason FROM build_publications WHERE job_id = ?").get(id);
+    return row ? { state: String(row.state), url: String(row.url), reason: String(row.reason) } : undefined;
   }
 
   // The jobs whose checked patch should be on disk.

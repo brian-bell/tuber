@@ -35,7 +35,7 @@ skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
 keep: whose mail is always imported; keep add <sender>, keep remove <sender>
 model: which model reads your messages; model <provider:name> changes it
 /skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
-/build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>
+/build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>, /build diff <id>; where publishing is on, /build publish <id> <start of its digest> opens one draft pull request
 Anything else goes to the model.`;
 
 const HISTORY = 6;
@@ -164,7 +164,11 @@ export class Bot {
         await this.deps.chat.sendMessage(chatId, await this.skill(command), { plain: true });
         return;
       case "build":
-        await this.deps.chat.sendMessage(chatId, this.build(command, intake), { plain: true });
+        if (command.action === "diff") {
+          for (const piece of this.deps.build?.diff(command.id, this.deps.ownerId) ?? ["Building is off on this install."]) await this.deps.chat.sendMessage(chatId, piece, { plain: true });
+        } else {
+          await this.deps.chat.sendMessage(chatId, command.action === "publish" ? await this.publish(command) : this.build(command, intake), { plain: true });
+        }
         return;
       case "delete": {
         const question = await this.deps.gate.ask(command.id);
@@ -207,7 +211,7 @@ export class Bot {
     // A forwarded message never runs a skill, as before; an inline-bot one only
     // may not run one, since listing changes nothing.
     if (command.kind === "skill" && (forwarded || (!typed && command.action === "run"))) command = { kind: "skill", action: "forwarded" };
-    if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel")) command = { kind: "build", action: "forwarded" };
+    if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel" || command.action === "publish")) command = { kind: "build", action: "forwarded" };
     return command;
   }
 
@@ -231,6 +235,12 @@ export class Bot {
     });
   }
 
+  // Only the owner's typed command reaches here: handle runs for the owner's private chat alone.
+  private async publish(command: Extract<Command, { kind: "build"; action: "publish" }>): Promise<string> {
+    const service = this.deps.build;
+    return service ? service.publish(command.id, this.deps.ownerId, command.digest) : "Building is off on this install.";
+  }
+
   private build(command: Extract<Command, { kind: "build" }>, intake: string | undefined): string {
     const service = this.deps.build;
     if (!service) return "Building is off on this install.";
@@ -243,6 +253,9 @@ export class Bot {
         return "/build <what the skill should do> queues one; /build status <id> and /build cancel <id> follow it.";
       case "status":
         return service.status(command.id, this.deps.ownerId);
+      case "diff":
+      case "publish":
+        return "That was not handled here.";
       case "cancel":
       case "start":
         return intake ?? "That request was not saved, so nothing was queued.";

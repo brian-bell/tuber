@@ -96,6 +96,44 @@ Expired patches are removed even while the route is off. Nothing is published, a
 it yourself. Setup copies the service files but does not
 enable them, create the account or turn the route on.
 
+## Publishing a checked build as a draft (off until you turn it on)
+
+A checked patch stays private unless `TUBER_PUBLISH=confirm-diff` is set, with
+`TUBER_PUBLISH_PERMIT_KEY` (at least 32 characters, also given to the publisher)
+and, if it is not this repository, `TUBER_PUBLISH_REPO`. Then a checked build's
+message offers `/build diff <id>`, which shows the patch, and
+`/build publish <id> <first 8 or more characters of its digest>`. Only that typed
+command from you, in the private chat, with the digest of the patch you were shown,
+asks the publisher; a forwarded message, another chat, a wrong digest or a patch
+that changed on disk since its check sends nothing.
+
+`tuber-publish@.service` runs as an account of its own and is the only holder of
+the GitHub App's key. It reads the patch again itself (exactly one new skill folder
+under `src/skills/generated/`, regular text files, no secret shape, the hash of
+its transform in its manifest) and checks that the permit was signed with the
+shared key, for that digest and repository, and is under ten minutes old. It asks
+GitHub for an installation token narrowed to the one repository with Contents and
+Pull requests write and uses none that is broader. Before every publication it
+reads the repository's rulesets back and refuses unless they hold what
+`deploy/github/` ships: `main` changes only by pull request with an approving
+review and the `test` check, no direct update, force push or deletion; no branch
+outside `tuber-auto/*` and no tag is created, moved or deleted; and GitHub says the
+App could bypass none of them. It also requires `main` to still be the commit the
+patch was checked against. It then makes one commit on that commit holding the
+three new files, a branch `tuber-auto/<job>-<digest>`, and one draft pull request
+into `main`. It does not merge, mark ready, update `main` or deploy: a person
+reviews and merges, and the update timer installs merged `main` as before.
+
+A write whose result is not known is never repeated. The publisher reads GitHub:
+a branch and draft that exist for that patch are reported, a missing one is
+completed, a branch of that name with other content or a closed pull request is
+left alone, and a second open draft from Tuber is refused. Asking again is safe.
+`deploy/github/README.md` says how the rulesets are applied; `npm run build` then
+`node dist/test/publish-live.check.js` (see the top of that file) proves the
+denials against a disposable repository and App and refuses to touch this one.
+Setup copies the unit files but does not create the account, the App's key or
+settings, enable the socket or set `TUBER_PUBLISH`.
+
 ## Repairing a failed reading
 
 The reason reading-lite recorded picks the fix:

@@ -1,0 +1,55 @@
+[Unit]
+Description=Tuber's draft publisher, for one request
+CollectMode=inactive-or-failed
+
+[Service]
+# The only account that holds the GitHub App's key. It has no Telegram, reading,
+# model or Claude credential, and Tuber's account cannot read its files.
+User=tuber-publish
+# The App is installed on one repository with Contents and Pull requests write, and
+# the publisher asks GitHub for a token narrowed to that and refuses a broader one.
+# Set by the rollout: TUBER_PUBLISH_APP_ID, TUBER_PUBLISH_INSTALLATION_ID.
+EnvironmentFile=/etc/tuber-publish/settings
+Environment=TUBER_PUBLISH_LOG=/var/lib/tuber-publish/publications.log
+LoadCredential=app-key:/etc/tuber-publish/app-key.pem
+LoadCredential=permit-key:/etc/tuber-publish/permit-key
+ExecStart=/opt/tuber/node/bin/node --disable-warning=ExperimentalWarning /opt/tuber/live/current/dist/src/publish/service.js
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+RuntimeMaxSec=150
+TimeoutStartSec=30
+TimeoutStopSec=30
+MemoryMax=512M
+MemorySwapMax=0
+TasksMax=64
+LimitCORE=0
+
+# Only the system, the runtime and its own state folder are visible: not the
+# agent's files or sockets, nor any other service's.
+TemporaryFileSystem=/:ro
+BindReadOnlyPaths=-/usr -/lib -/lib64 -/bin -/sbin -/etc/ld.so.cache -/etc/ssl -/etc/ca-certificates -/etc/resolv.conf -/etc/hosts -/etc/nsswitch.conf -/etc/host.conf -/etc/localtime -/run/systemd/resolve -/opt/tuber
+BindPaths=/var/lib/tuber-publish
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

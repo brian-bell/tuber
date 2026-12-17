@@ -1,0 +1,14 @@
+[Unit]
+Description=Tuber's draft publisher
+
+[Socket]
+ListenStream=/run/tuber-publish.sock
+Accept=yes
+# One publication at a time, so two cannot race to make the same branch.
+MaxConnections=1
+SocketUser=tuber
+SocketGroup=tuber
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target
