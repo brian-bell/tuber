@@ -186,7 +186,8 @@ test("the same update, or the same request while its job is live, is one job, an
 
   await first.bot.handle(update);
   await first.bot.handle(update);
-  await first.bot.handle(first.chat.says("/build  List the first   links "));
+  const repeat = first.chat.says("/build  List the first   links ");
+  await first.bot.handle(repeat);
   first.store.close();
 
   const reopened = Ledger.open(dir);
@@ -199,6 +200,10 @@ test("the same update, or the same request while its job is live, is one job, an
   await second.bot.handle(update);
   assert.equal(jobs(reopened), 1);
   assert.match(second.chat.texts[1]!, /already handled\. bj_[0-9a-f]{12} was cancelled/);
+  // The update that joined the live job is remembered too.
+  await second.bot.handle(repeat);
+  assert.equal(jobs(reopened), 1);
+  assert.match(second.chat.texts[2]!, /already handled\. bj_[0-9a-f]{12} was cancelled/);
   const id = /bj_[0-9a-f]{12}/.exec(first.chat.texts[0]!)![0];
   assert.match(first.chat.texts[1]!, new RegExp(`already queued as ${id}`));
   assert.match(first.chat.texts[2]!, new RegExp(`already queued as ${id}`));
