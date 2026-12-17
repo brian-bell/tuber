@@ -192,6 +192,8 @@ test("a status key file is checked like the key, and one key is taken, once, and
     assert.match(stderr, /--status-key(-file)? (takes|must be)/);
     assert.doesNotMatch(stderr, /AAAA|restrict/);
   }
+  // A well-formed key whose comment runs past 1000 bytes is refused for its size, not for its shape.
+  assert.match(run("--status-key-file", file("long-comment", `${KEY} ${"a".repeat(1000)}\n`)).stderr, /--status-key-file must be a file holding one key/);
   assert.match(run("--status-key", KEY, "--status-key-file", file("good2", KEY)).stderr, /give one key, once/);
   assert.match(run("--status-key", KEY, "--status-key", KEY).stderr, /give one key, once/);
   assert.match(run("--status-key-file", file("a", KEY), "--status-key-file", file("b", KEY)).stderr, /give one key, once/);
