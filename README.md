@@ -92,47 +92,70 @@ with no network and no shared folder. A job ends as a checked patch kept private
 under the state folder for seven days, with the commit of main it was checked
 against and the digest of the files checked. `TUBER_BUILD_BASE` names the commit
 the check's image was made from, and a check that reports another is refused.
-Expired patches are removed even while the route is off. Nothing is published, and you apply
-it yourself. Setup copies the service files but does not
+Expired patches are removed even while the route is off. By default nothing is
+published and you apply the patch yourself; publishing a checked patch as a draft
+is a separate, opt-in setting, below. Setup copies the service files but does not
 enable them, create the account or turn the route on.
 
 ## Publishing a checked build as a draft (off until you turn it on)
 
 A checked patch stays private unless `TUBER_PUBLISH=confirm-diff` is set, with
 `TUBER_PUBLISH_PERMIT_KEY` (at least 32 characters, also given to the publisher)
-and, if it is not this repository, `TUBER_PUBLISH_REPO`. Then a checked build's
-message offers `/build diff <id>`, which shows the patch, and
-`/build publish <id> <first 8 or more characters of its digest>`. Only that typed
-command from you, in the private chat, with the digest of the patch you were shown,
-asks the publisher; a forwarded message, another chat, a wrong digest or a patch
-that changed on disk since its check sends nothing.
+and, if it is not this repository, `TUBER_PUBLISH_REPO`. Then `/build diff <id>`
+sends you the whole patch in messages, and the last of them offers
+`/build publish <id> <first 8 or more characters of its digest>`. Nothing else
+shows that command. Only that typed command from you, in the private chat, after
+a preview whose last message was sent, with the digest of the patch you were
+shown, asks the publisher; a forwarded message, another chat, a wrong digest, a
+preview that did not finish, or a patch that changed on disk since its check sends
+nothing.
 
 `tuber-publish@.service` runs as an account of its own and is the only holder of
-the GitHub App's key. It reads the patch again itself (exactly one new skill folder
-under `src/skills/generated/`, regular text files, no secret shape, the hash of
-its transform in its manifest) and checks that the permit was signed with the
-shared key, for that digest and repository, and is under ten minutes old. It asks
-GitHub for an installation token narrowed to the one repository with Contents and
-Pull requests write and uses none that is broader. Before every publication it
-reads the repository's rulesets back and refuses unless they hold what
-`deploy/github/` ships: `main` changes only by pull request with an approving
-review and the `test` check, no direct update, force push or deletion; no branch
-outside `tuber-auto/*` and no tag is created, moved or deleted; and GitHub says the
-App could bypass none of them. It also requires `main` to still be the commit the
-patch was checked against. It then makes one commit on that commit holding the
-three new files, a branch `tuber-auto/<job>-<digest>`, and one draft pull request
-into `main`. It does not merge, mark ready, update `main` or deploy: a person
-reviews and merges, and the update timer installs merged `main` as before.
+the GitHub App's key. It reads the patch again itself: exactly one new skill folder
+under `src/skills/generated/` holding a manifest and examples, and a transform when
+the manifest has one, as regular text files with no secret shape and with the
+transform's hash in the manifest. It checks that the permit was signed with the
+shared key, for that digest and repository, and is under ten minutes old. Before
+it asks for any write access it uses a read-only installation token to read the
+repository's rulesets back, `main`, the open pull requests and the branch, and
+repeats the offline check through the check service on exactly those files,
+against the commit the patch names; it refuses unless the check passes. The write
+token is then asked for narrowed to the one repository with Contents and Pull
+requests write, and none that is broader is used. GitHub's address is fixed in
+the code, so the App's signed token goes nowhere else.
 
-A write whose result is not known is never repeated. The publisher reads GitHub:
-a branch and draft that exist for that patch are reported, a missing one is
-completed, a branch of that name with other content or a closed pull request is
-left alone, and a second open draft from Tuber is refused. Asking again is safe.
-`deploy/github/README.md` says how the rulesets are applied; `npm run build` then
-`node dist/test/publish-live.check.js` (see the top of that file) proves the
-denials against a disposable repository and App and refuses to touch this one.
-Setup copies the unit files but does not create the account, the App's key or
-settings, enable the socket or set `TUBER_PUBLISH`.
+It refuses unless the rulesets hold what `deploy/github/` ships (listed in
+`src/publish/policy.ts`): `main` is never updated, force pushed or deleted
+directly, and changes only by pull request with an approving review and the `test`
+check, which no one bypasses; no branch outside `tuber-auto/*` and no tag is
+created, moved or deleted; and GitHub says the App could bypass none of them. It
+also requires `main` to still be the commit the patch was checked against. It then
+makes one commit on that commit holding the new files as regular files, a branch
+`tuber-auto/<job>-<digest>`, and one draft pull request into `main` whose
+description names the job and digest. It does not merge, mark ready, update `main`
+or deploy: a person reviews and merges, and the update timer installs merged
+`main` as before.
+
+A write whose result is not known is never repeated. The publisher reads GitHub,
+across every page of open pull requests: a draft that is exactly this patch's (its
+repository, branch, head commit, files and description) is reported, even if
+`main` has moved since; a missing one is completed; a branch of that name with
+other content, a mode that is not a regular file, a pull request that is not this
+patch's, a closed pull request, or a second open draft from Tuber is left alone
+and refused. What you are told says what stands: nothing written, a branch that is
+public without its draft, a draft, or a result that is not known and may have made
+a branch public. Asking again is safe.
+
+`deploy/github/README.md` says how the rulesets are applied. The disposable
+repository check, `node dist/test/publish-live.check.js` after `npm run build`
+(see the top of that file), proves the denials against a repository made for it
+and a GitHub App installed on it alone: it checks the repository's numeric id
+before any write, pairs each denial with a control request GitHub accepts, and
+takes GitHub's own rule-violation message as the evidence. The crew makes the
+repository and applies the rules; creating the App takes the account owner's
+sign-in and click. Setup copies the unit files but does not create the account,
+the App's key or settings, give the publisher access to the check service's
+socket, enable the socket or set `TUBER_PUBLISH`.
 
 ## Repairing a failed reading
 

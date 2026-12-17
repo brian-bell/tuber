@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { parseEdits, renderPatch, SKILL_FILES, skillPath, type Edits } from "../build/edits.js";
+import { PATCH_MAX_BYTES } from "./limits.js";
+import { parseEdits, patchDigest, renderPatch, SKILL_FILES, skillPath, type Edits } from "../build/edits.js";
 
 // The publisher's own reading of a checked patch. It never trusts the bot's
 // parse: the bytes it was given must be exactly what renderPatch makes of a
@@ -10,12 +10,10 @@ export type ReadPatch = { ok: true; edits: Edits; digest: string } | { ok: false
 const HEADER = /^diff --git a\/(src\/skills\/generated\/([a-z][a-z0-9-]{1,39})\/(manifest\.json|transform\.ts|examples\.json)) b\/\1$/;
 const HUNK = /^@@ -0,0 \+1,(\d+) @@$/;
 
-export function patchSha256(patch: string): string {
-  return createHash("sha256").update(patch).digest("hex");
-}
+export const patchSha256 = patchDigest;
 
 export function readPatch(patch: string): ReadPatch {
-  if (Buffer.byteLength(patch) > 256 * 1024) return { ok: false, reason: "the patch is too large" };
+  if (Buffer.byteLength(patch) > PATCH_MAX_BYTES) return { ok: false, reason: "the patch is too large" };
   if (!patch.endsWith("\n")) return { ok: false, reason: "the patch has no final line break" };
   const lines = patch.slice(0, -1).split("\n");
   const files: { path: (typeof SKILL_FILES)[number]; content: string }[] = [];

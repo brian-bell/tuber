@@ -9,6 +9,7 @@ import type { PublisherClient } from "../src/publish/client.js";
 import { BuildQueue } from "../src/build/queue.js";
 import { BuildService } from "../src/build/service.js";
 import { setupBuild } from "../src/build/setup.js";
+import { Ledger } from "../src/ledger.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { installationApi } from "../src/publish/github.js";
@@ -24,16 +25,17 @@ import { goodEdits, goodPatch } from "./skill-fixture.js";
 
 const KEY = "p".repeat(40);
 
-function setup(options: { client?: PublisherClient; publishing?: boolean } = {}) {
-  const github = new FakeGitHub();
+function setup(options: { client?: PublisherClient; publishing?: boolean; github?: FakeGitHub; ledger?: Ledger; state?: string } = {}) {
+  const github = options.github ?? new FakeGitHub();
   const publisher = new Publisher({
     repo: REPO,
     permitKey: KEY,
-    api: () => installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, Date.now(), github.fetch),
+    check: async (edits) => ({ ok: true, passed: true, diagnostics: "", base: github.base, editsDigest: editsDigest(edits) }),
+    api: (access) => installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, Date.now(), github.fetch, access),
   });
   const sent: unknown[] = [];
   const client: PublisherClient = options.client ?? (async (request) => (sent.push(request), publisher.publish(request)));
-  const store = freshLedger();
+  const store = options.ledger ?? freshLedger();
   const chat = new FakeChat();
   const library = new Library();
   const settings = config({ TUBER_TELEGRAM_TOKEN: "424242:test-token-000000" });
@@ -44,7 +46,7 @@ function setup(options: { client?: PublisherClient; publishing?: boolean } = {})
     launcher: async () => ({ ok: true, output: goodEdits() }),
     checker,
     chat,
-    stateDir: mkdtempSync(join(tmpdir(), "tuber-state-")),
+    stateDir: options.state ?? mkdtempSync(join(tmpdir(), "tuber-state-")),
     skillsDir: SKILLS_DIR,
     base: github.base,
     ...(options.publishing === false ? {} : { publish: { client, key: KEY, repo: REPO } }),
@@ -59,7 +61,7 @@ function setup(options: { client?: PublisherClient; publishing?: boolean } = {})
     ownerId: OWNER,
     build,
   });
-  return { bot, chat, store, queue, build, github, sent };
+  return { bot, chat, store, queue, build, github, sent, state: options.state };
 }
 
 // A job taken through its build to the checked patch, as the loop does.
@@ -72,6 +74,13 @@ async function checked(s: ReturnType<typeof setup>): Promise<{ id: string; diges
   const done = s.queue.get(job.id, OWNER)!;
   assert.equal(done.state, "checked");
   return { id: done.id, digest: done.digest! };
+}
+
+// The owner reads the patch: the whole of /build diff, ending with its offer to publish.
+async function shown(s: ReturnType<typeof setup>, id: string): Promise<string[]> {
+  const before = s.chat.texts.length;
+  await s.bot.handle(s.chat.says(`/build diff ${id}`));
+  return s.chat.texts.slice(before);
 }
 
 test("with publication off, a checked build stays a private patch and /build publish does nothing", async () => {
@@ -105,17 +114,18 @@ test("publication is off unless TUBER_PUBLISH is confirm-diff with a long enough
   }
 });
 
-test("the owner is shown the patch, then names its digest, and one draft opens", async () => {
+test("the owner is shown the whole patch, then names its digest, and one draft opens", async () => {
   const s = setup();
   const { id, digest } = await checked(s);
-  assert.match(s.chat.texts.at(-1)!, new RegExp(`Nothing is public yet\\. /build diff ${id} shows the patch; /build publish ${id} ${digest.slice(0, 8)} opens one draft`));
+  // Neither the completion message nor the status carries the command: it comes with the patch.
+  assert.match(s.chat.texts.at(-1)!, new RegExp(`Nothing is public yet\\. /build diff ${id} shows the whole patch, and its last message says how to publish it`));
+  await s.bot.handle(s.chat.says(`/build status ${id}`));
+  assert.doesNotMatch(s.chat.texts.join("\n"), /\/build publish bj_/);
 
-  const before = s.chat.texts.length;
-  await s.bot.handle(s.chat.says(`/build diff ${id}`));
-  const shown = s.chat.texts.slice(before);
-  assert.match(shown[0]!, new RegExp(`sha256 ${digest}`));
-  assert.equal(shown.slice(1).join(""), goodPatch());
-  assert.match(shown[1]!, /^diff --git a\/src\/skills\/generated\/first-links\/manifest\.json/);
+  const messages = await shown(s, id);
+  assert.match(messages[0]!, new RegExp(`sha256 ${digest}`));
+  assert.equal(messages.slice(1, -1).join(""), goodPatch());
+  assert.match(messages.at(-1)!, new RegExp(`^That was the whole patch\\. /build publish ${id} ${digest.slice(0, 8)} opens one draft pull request from exactly this`));
   assert.equal(s.sent.length, 0);
 
   await s.bot.handle(s.chat.says(`/build publish ${id} ${digest.slice(0, 8)}`));
@@ -131,9 +141,49 @@ test("the owner is shown the patch, then names its digest, and one draft opens",
   assert.match(s.chat.texts.at(-1)!, /A draft pull request was opened: https:\/\/github\.com\/brian-bell\/tuber\/pull\/1/);
 });
 
+test("a confirmation before the patch was shown whole, or after a preview that did not finish, sends nothing", async () => {
+  const s = setup();
+  const { id, digest } = await checked(s);
+  const command = `/build publish ${id} ${digest.slice(0, 8)}`;
+
+  // Typed straight from the digest, which the owner could have read in the status line.
+  await s.bot.handle(s.chat.says(command));
+  assert.match(s.chat.texts.at(-1)!, /You have not been shown .* patch yet/);
+
+  // A preview whose last message could not be sent is not a preview.
+  const send = s.chat.sendMessage.bind(s.chat);
+  let sent = 0;
+  s.chat.sendMessage = async (...args) => {
+    if (++sent === 3) throw new Error("Telegram is down");
+    return send(...args);
+  };
+  await s.bot.handle(s.chat.says(`/build diff ${id}`));
+  s.chat.sendMessage = send;
+  await s.bot.handle(s.chat.says(command));
+  assert.match(s.chat.texts.at(-1)!, /You have not been shown .* patch yet/);
+  assert.equal(s.queue.previewed(id, digest), false);
+
+  assert.equal(s.sent.length, 0);
+  assert.equal(s.github.seen.length, 0);
+
+  await shown(s, id);
+  assert.equal(s.queue.previewed(id, digest), true);
+  await s.bot.handle(s.chat.says(command));
+  assert.match(s.chat.texts.at(-1)!, /Opened the draft pull request/);
+});
+
+test("a patch that cannot be published is shown but never counts as the preview of one", async () => {
+  const s = setup({ publishing: false });
+  const { id } = await checked(s);
+  const messages = await shown(s, id);
+  assert.equal(messages.at(-1)!.startsWith("That was the whole patch"), false);
+  assert.equal(s.queue.previewed(id, s.queue.get(id, OWNER)!.digest!), false);
+});
+
 test("only the owner's own typed confirmation naming the right digest reaches the publisher", async () => {
   const s = setup();
   const { id, digest } = await checked(s);
+  await shown(s, id);
   const command = `/build publish ${id} ${digest.slice(0, 8)}`;
 
   await s.bot.handle(s.chat.says(command, 999));
@@ -161,11 +211,12 @@ test("only the owner's own typed confirmation naming the right digest reaches th
 test("a patch changed on disk after its check is never sent", async () => {
   const s = setup();
   const { id, digest } = await checked(s);
+  await shown(s, id);
   writeFileSync(s.build.patchPath(id), "diff --git a/src/bot.ts b/src/bot.ts\n");
 
   assert.match(await s.build.publish(id, OWNER, digest.slice(0, 8)), /not the one that was checked, so nothing was sent/);
   assert.equal(s.sent.length, 0);
-  assert.deepEqual(s.build.diff(id, OWNER), [`The patch for ${id} is no longer here or is not the one that was checked.`]);
+  assert.deepEqual(s.build.diff(id, OWNER), { messages: [`The patch for ${id} is no longer here or is not the one that was checked.`], previewable: false });
 });
 
 test("an unknown result is asked about again and a send in progress is not sent twice", async () => {
@@ -181,9 +232,10 @@ test("an unknown result is asked about again and a send in progress is not sent 
     },
   });
   const { id, digest } = await checked(s);
+  await shown(s, id);
   const ask = () => s.build.publish(id, OWNER, digest.slice(0, 8));
 
-  assert.match(await ask(), /not known \(the publisher did not answer\)\. Asking again reads GitHub first and never opens a second draft/);
+  assert.match(await ask(), /not known \(the publisher did not answer\)\. A branch may already be public\. Asking again reads GitHub first and never opens a second draft/);
   const second = ask();
   assert.match(await ask(), /is being published now/);
   release();
@@ -194,8 +246,63 @@ test("an unknown result is asked about again and a send in progress is not sent 
 test("a refusal from the publisher is told as it is, and a patch it refuses may be asked again later", async () => {
   const s = setup({ client: async () => ({ ok: false, kind: "refused", reason: "publication is off: the App could bypass ruleset main" }) });
   const { id, digest } = await checked(s);
+  await shown(s, id);
 
   assert.equal(await s.build.publish(id, OWNER, digest.slice(0, 8)), `Nothing was published for ${id}: publication is off: the App could bypass ruleset main.`);
   assert.equal(s.queue.publication(id)!.state, "refused");
   assert.notEqual(await s.build.publish(id, OWNER, digest.slice(0, 8)), `${id} is being published now; ask again in a few minutes.`);
+});
+
+test("a branch that is public without its draft is told as that, and survives a restart to be completed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
+  const state = mkdtempSync(join(tmpdir(), "tuber-state-"));
+  const github = new FakeGitHub();
+  const first = setup({ ledger: Ledger.open(dir), state, github });
+  const { id, digest } = await checked(first);
+  await shown(first, id);
+  github.drop = (method, path) => (method === "POST" && path.endsWith("/pulls") ? "before" : undefined);
+
+  const said = await first.build.publish(id, OWNER, digest.slice(0, 8));
+
+  assert.match(said, /^A branch for bj_[0-9a-f]{12} is already public on GitHub, https:\/\/github\.com\/brian-bell\/tuber\/tree\/tuber-auto\/bj_[0-9a-f]{12}-[0-9a-f]{12}, but its draft pull request is not open: .*may or may not/);
+  assert.equal(github.pulls.length, 0);
+  await first.bot.handle(first.chat.says(`/build status ${id}`));
+  assert.match(first.chat.texts.at(-1)!, /A branch is public on GitHub, .*with no draft pull request yet/);
+  first.store.close();
+
+  // The service restarts: the job, the owner's preview and what happened are in the ledger, and GitHub says the rest.
+  github.drop = () => undefined;
+  const second = setup({ ledger: Ledger.open(dir), state, github });
+  assert.equal(second.queue.publication(id)!.state, "branch");
+  assert.match(await second.build.publish(id, OWNER, digest.slice(0, 8)), /^Opened the draft pull request/);
+  assert.equal(github.pulls.length, 1);
+  assert.equal(github.refs.size, 2);
+  second.store.close();
+});
+
+test("a lost answer from the publisher is told as unknown with a branch possibly public, and asking again finds the one draft", async () => {
+  const github = new FakeGitHub();
+  let lose = true;
+  const s = setup({
+    github,
+    client: async (request) => {
+      const publisher = new Publisher({
+        repo: REPO,
+        permitKey: KEY,
+        check: async (edits) => ({ ok: true, passed: true, diagnostics: "", base: github.base, editsDigest: editsDigest(edits) }),
+        api: (access) => installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, Date.now(), github.fetch, access),
+      });
+      const reply = await publisher.publish(request);
+      // The draft was made; the socket closed before the answer arrived.
+      if (lose) return { ok: false, kind: "unknown", reason: "the publisher ended without an answer, so a branch may already be public" };
+      return reply;
+    },
+  });
+  const { id, digest } = await checked(s);
+  await shown(s, id);
+
+  assert.match(await s.build.publish(id, OWNER, digest.slice(0, 8)), /not known .*a branch may already be public/);
+  lose = false;
+  assert.match(await s.build.publish(id, OWNER, digest.slice(0, 8)), /^Found the draft pull request/);
+  assert.equal(github.pulls.length, 1);
 });

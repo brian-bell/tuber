@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createServer } from "node:net";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { parseEdits, renderPatch, TOTAL_BYTES } from "../src/build/edits.js";
+import { socketPublisher } from "../src/publish/client.js";
+import { PATCH_MAX_BYTES, PREVIEW_PIECES, PREVIEW_PIECE_CHARS, REQUEST_LINE_MAX_BYTES } from "../src/publish/limits.js";
+import { readPatch } from "../src/publish/patch.js";
+import { mintPermit } from "../src/publish/permit.js";
+import { goodPatch, EXAMPLES, MANIFEST } from "./skill-fixture.js";
+import { PRIVATE } from "./github.js";
+
+// Intent: TUBE-40 part 3, the publisher as the unit runs it: one request line in,
+// one reply line out, and every patch a build can make fits through it.
+
+const KEY = "p".repeat(40);
+const SERVICE = fileURLToPath(new URL("../src/publish/service.js", import.meta.url));
+
+// What systemd does for tuber-publish.socket: one process for each connection, with the
+// connection as its input and output and its credentials in a folder.
+async function listen() {
+  const folder = mkdtempSync(join(tmpdir(), "tuber-publish-"));
+  writeFileSync(join(folder, "permit-key"), KEY);
+  writeFileSync(join(folder, "app-key"), PRIVATE);
+  const path = join(folder, "publish.sock");
+  const server = createServer({ allowHalfOpen: true }, (connection) => {
+    const child = spawn(process.execPath, [SERVICE], { stdio: ["pipe", "pipe", "ignore"], env: { CREDENTIALS_DIRECTORY: folder, TUBER_PUBLISH_APP_ID: "1", TUBER_PUBLISH_INSTALLATION_ID: "2" } });
+    connection.pipe(child.stdin);
+    child.stdout.pipe(connection);
+    child.on("close", () => connection.end());
+    child.stdin.on("error", () => {});
+  });
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  return { path, close: () => new Promise<void>((resolve) => server.close(() => (rmSync(folder, { recursive: true, force: true }), resolve()))) };
+}
+
+// The largest patch a build can make: two files whose bytes are nearly all line breaks, which
+// are two bytes each in the patch and two characters each once the line is JSON.
+function largest(): { patch: string; ms: number } {
+  const blank = (head: string, tail: string, bytes: number) => `${head}${"\n".repeat(bytes - head.length - tail.length - 1)}${tail}`;
+  const manifest = { ...MANIFEST, slug: "big-skill", steps: [{ op: "transform", from: "text", to: "lines" }], transform: { file: "transform.ts", sha256: "0".repeat(64) } };
+  const examples = JSON.stringify(EXAMPLES);
+  const started = Date.now();
+  const made = parseEdits(
+    {
+      slug: "big-skill",
+      files: [
+        { path: "manifest.json", content: JSON.stringify(manifest) },
+        { path: "transform.ts", content: blank("//", "export function transform(a: string): string[] { return [a]; }", (TOTAL_BYTES - 2048) / 2) },
+        { path: "examples.json", content: blank(examples.slice(0, 1), examples.slice(1), (TOTAL_BYTES - 2048) / 2) },
+      ],
+    },
+    new Set(),
+  );
+  assert.equal(made.ok, true, (made as { reason?: string }).reason);
+  return { patch: renderPatch((made as { edits: Parameters<typeof renderPatch>[0] }).edits), ms: Date.now() - started };
+}
+
+test("the largest patch a build can make is read, shown in the messages allowed and carried through the publisher's socket", async () => {
+  const { patch, ms } = largest();
+  // A long run of line breaks is read in linear time: it took seconds when a trailing-break expression scanned it again from every position.
+  assert.ok(ms < 2_000, `${ms} ms to read the files`);
+  const bytes = Buffer.byteLength(patch);
+  assert.ok(bytes > 200_000 && bytes <= PATCH_MAX_BYTES, `${bytes} bytes`);
+  assert.equal(readPatch(patch).ok, true);
+  assert.ok(Math.ceil(patch.length / PREVIEW_PIECE_CHARS) <= PREVIEW_PIECES);
+
+  const request = { patch, permit: mintPermit(KEY, { job: "bj_0123456789ab", digest: "d".repeat(64), base: "a".repeat(40), slug: "big-skill", repo: "brian-bell/tuber", owner: 1 }, Date.now() - 3_600_000) };
+  assert.ok(Buffer.byteLength(JSON.stringify(request)) <= REQUEST_LINE_MAX_BYTES);
+  const service = await listen();
+  try {
+    const reply = await socketPublisher(service.path)(request, AbortSignal.timeout(20_000));
+    // Past the line limit and the patch's own reading, to the permit, which is an hour old and is refused for that.
+    assert.deepEqual(reply, { ok: false, kind: "refused", reason: "the permit has expired" });
+  } finally {
+    await service.close();
+  }
+});
+
+test("a request over the limit, or a request that is not one, is refused and nothing else is said", async () => {
+  const service = await listen();
+  try {
+    const call = socketPublisher(service.path);
+    const permit = mintPermit(KEY, { job: "bj_0123456789ab", digest: "d".repeat(64), base: "a".repeat(40), slug: "first-links", repo: "brian-bell/tuber", owner: 1 }, Date.now());
+    assert.deepEqual(await call({ patch: "x".repeat(PATCH_MAX_BYTES * 2 + 8 * 1024), permit }, AbortSignal.timeout(20_000)), { ok: false, kind: "refused", reason: "the publisher could not read a request or is not set up" });
+    const reply = await call({ patch: goodPatch().slice(0, -1), permit }, AbortSignal.timeout(20_000));
+    assert.deepEqual(reply, { ok: false, kind: "refused", reason: "the patch has no final line break" });
+  } finally {
+    await service.close();
+  }
+});

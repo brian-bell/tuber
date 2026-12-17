@@ -22,7 +22,7 @@ export interface Job {
 }
 
 // A try that was sent and never ended is given this long before it may be asked again.
-const PUBLISH_BUSY_MS = 5 * 60_000;
+const PUBLISH_BUSY_MS = 17 * 60_000;
 
 export const JOB_ID = /^bj_[0-9a-f]{12}$/;
 
@@ -83,6 +83,13 @@ export class BuildQueue {
       -- Every Telegram update that was accepted, and the job it came to. A
       -- redelivery finds its job here, whether it made one or joined a live one.
       CREATE TABLE IF NOT EXISTS build_updates (source TEXT PRIMARY KEY, job_id TEXT NOT NULL);
+      -- The patch the owner was shown whole, by its digest, and the last message that showed it.
+      CREATE TABLE IF NOT EXISTS build_previews (
+        job_id TEXT PRIMARY KEY,
+        digest TEXT NOT NULL,
+        message_id INTEGER NOT NULL,
+        shown_at INTEGER NOT NULL
+      );
       -- What became of the owner's confirmation to publish a job's patch.
       CREATE TABLE IF NOT EXISTS build_publications (
         job_id TEXT PRIMARY KEY,
@@ -230,6 +237,7 @@ export class BuildQueue {
       for (const id of ids) {
         this.db.prepare("DELETE FROM build_updates WHERE job_id = ?").run(id);
         this.db.prepare("DELETE FROM build_publications WHERE job_id = ?").run(id);
+        this.db.prepare("DELETE FROM build_previews WHERE job_id = ?").run(id);
         this.db.prepare("DELETE FROM build_jobs WHERE id = ?").run(id);
       }
       return ids;
@@ -251,7 +259,18 @@ export class BuildQueue {
     });
   }
 
-  endPublish(id: string, state: "published" | "refused" | "unknown", detail: { url?: string; reason?: string }, now: number): void {
+  // Saved only after the last message of the preview was sent.
+  recordPreview(id: string, digest: string, messageId: number, now: number): void {
+    this.db
+      .prepare("INSERT INTO build_previews (job_id, digest, message_id, shown_at) VALUES (?, ?, ?, ?) ON CONFLICT(job_id) DO UPDATE SET digest = excluded.digest, message_id = excluded.message_id, shown_at = excluded.shown_at")
+      .run(id, digest, messageId, now);
+  }
+
+  previewed(id: string, digest: string): boolean {
+    return this.db.prepare("SELECT 1 FROM build_previews WHERE job_id = ? AND digest = ?").get(id, digest) !== undefined;
+  }
+
+  endPublish(id: string, state: "published" | "branch" | "refused" | "unknown", detail: { url?: string; reason?: string }, now: number): void {
     this.db
       .prepare("UPDATE build_publications SET state = ?, url = ?, reason = ?, updated_at = ? WHERE job_id = ?")
       .run(state, detail.url ?? "", (detail.reason ?? "").slice(0, 300), now, id);

@@ -39,13 +39,15 @@ the tests; `npm run build` only builds.
   the draft publisher below.
 - The draft publisher (`src/publish/`, `tuber-publish@.service`) is off unless
   `TUBER_PUBLISH=confirm-diff`. It runs only on the owner's own typed
-  `/build publish <id> <start of the patch digest>` in the private chat, holds the
-  only GitHub App key, rechecks the patch and a signed permit itself, refuses
-  unless GitHub's rulesets read back as `deploy/github/` states and the App cannot
-  bypass them, and then makes one `tuber-auto/*` branch and one draft pull request,
-  reading GitHub before it writes again after any unknown result. It never merges,
-  updates `main`, writes another ref or deploys, and its token must be narrowed to
-  one repository with Contents and Pull requests write.
+  `/build publish <id> <start of the patch digest>` in the private chat, after the
+  whole patch was sent to them by `/build diff`. It holds the only GitHub App key.
+  With a read-only token it rechecks the patch, a signed permit, `main`, GitHub's
+  rulesets (as `src/publish/policy.ts` and `deploy/github/` state, the App
+  bypassing none) and the offline check, and only then asks for a write token
+  narrowed to one repository. It makes one `tuber-auto/*` branch and one draft
+  pull request, reading GitHub before it writes again after any unknown result. It
+  never merges, updates `main`, writes another ref or deploys, and sends its token
+  only to GitHub.
 - Paywalled text comes only from the owner's own mail: no cookies, archive sites
   or mirrors.
 

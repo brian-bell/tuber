@@ -1,25 +1,34 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { parseEdits, renderPatch, type Edits } from "../src/build/edits.js";
+import { editsDigest } from "../src/build/check.js";
+import { parseEdits, renderPatch } from "../src/build/edits.js";
 import { installationApi, installationToken, type AppSettings } from "../src/publish/github.js";
 import { mintPermit } from "../src/publish/permit.js";
 import { verifyProtection } from "../src/publish/protection.js";
 import { Publisher } from "../src/publish/publisher.js";
 import { EXAMPLES, MANIFEST } from "./skill-fixture.js";
 
-// Not part of `npm test`: it writes to a real GitHub repository. Run it by hand
-// against a disposable repository that has the three rulesets of deploy/github
-// applied, with a GitHub App installed on that repository alone with Contents and
-// Pull requests write. It publishes one draft through the real publisher, then
-// tries as the App everything the rules must deny, and prints one line for each
-// attempt: a status code and whether it was the one wanted. No token is printed.
+// Not part of `npm test`: it writes to a real GitHub repository. It runs only
+// against a disposable repository made for it, which the crew creates with the
+// four rulesets of deploy/github applied, and a GitHub App installed on that
+// repository alone with Contents and Pull requests write. Creating the App
+// needs the account owner's sign-in and click; nothing else here does.
 //
-//   TUBER_LIVE_CONFIRM=disposable TUBER_LIVE_REPO=<owner>/<name> TUBER_LIVE_APP_ID=<id>
-//   TUBER_LIVE_INSTALLATION_ID=<id> TUBER_LIVE_KEY_FILE=<pem> [TUBER_LIVE_PHASE=after-disable]
+// It publishes one draft through the real publisher (the offline check is a
+// stand-in that passes the same files: this proves GitHub, not the guest), then
+// tries as the App what the rules must deny. Each denial is judged by GitHub's
+// own rule-violation message, and each is paired with a control of the same
+// shape and the same token that GitHub accepts, so that a bad request, a bad
+// token or a draft's own state cannot pass for a rule. One line is printed for
+// each attempt, never a token.
+//
+//   TUBER_LIVE_CONFIRM=disposable TUBER_LIVE_REPO=<owner>/<name> TUBER_LIVE_REPO_ID=<numeric id>
+//   TUBER_LIVE_APP_ID=<id> TUBER_LIVE_INSTALLATION_ID=<id> TUBER_LIVE_KEY_FILE=<pem>
+//   [TUBER_LIVE_ADMIN_TOKEN_FILE=<file with an administrator's token>] [TUBER_LIVE_PHASE=after-disable]
 //   node dist/test/publish-live.check.js
 //
-// With TUBER_LIVE_PHASE=after-disable, run after the rulesets were disabled by an
-// administrator: it expects the publisher's own check to refuse, and writes nothing.
+// With TUBER_LIVE_PHASE=after-disable, run after the rulesets were disabled: it
+// expects the publisher's own check to refuse, and writes nothing.
 
 const env = (name: string): string => {
   const value = process.env[name];
@@ -27,38 +36,47 @@ const env = (name: string): string => {
   return value;
 };
 
+const API = "https://api.github.com";
+
 async function main(): Promise<void> {
   if (process.env.TUBER_LIVE_CONFIRM !== "disposable") throw new Error("TUBER_LIVE_CONFIRM=disposable says the repository is a disposable one");
   const repo = env("TUBER_LIVE_REPO");
-  if (repo.toLowerCase() === "brian-bell/tuber") throw new Error("this check never runs against the real repository");
-  const settings: AppSettings = { apiUrl: "https://api.github.com", appId: env("TUBER_LIVE_APP_ID"), installationId: env("TUBER_LIVE_INSTALLATION_ID"), privateKey: readFileSync(env("TUBER_LIVE_KEY_FILE"), "utf8"), repo };
-  const line = (name: string, ok: boolean, detail: string) => {
+  const [owner, name] = repo.split("/");
+  if (!owner || !name || repo.toLowerCase() === "brian-bell/tuber" || !/disposable/i.test(name)) throw new Error("the repository must be a disposable one: its name holds 'disposable', and it is not the real repository");
+  const settings: AppSettings = { apiUrl: API, appId: env("TUBER_LIVE_APP_ID"), installationId: env("TUBER_LIVE_INSTALLATION_ID"), privateKey: readFileSync(env("TUBER_LIVE_KEY_FILE"), "utf8"), repo };
+  const line = (check: string, ok: boolean, detail: string) => {
     if (!ok) process.exitCode = 1;
-    console.log(JSON.stringify({ check: name, ok, detail }));
+    console.log(JSON.stringify({ check, ok, detail }));
   };
 
-  const api = await installationApi(settings, Date.now());
-  const verdict = await verifyProtection(api, repo);
+  const read = await installationApi(settings, Date.now(), fetch, "read");
+  // The identity is settled by GitHub's numeric id before anything is written.
+  const identity = (await read.get(`/repos/${repo}`)).json as { id?: number; full_name?: string; fork?: boolean };
+  if (identity.id !== Number(env("TUBER_LIVE_REPO_ID")) || identity.full_name?.toLowerCase() !== repo.toLowerCase()) throw new Error("the repository's id is not the one this run was approved for");
+  line("the repository is the approved disposable one", true, `id ${identity.id}`);
+
+  const verdict = await verifyProtection(read, repo);
   if (process.env.TUBER_LIVE_PHASE === "after-disable") {
     line("verifier refuses once the rulesets are disabled", !verdict.ok, verdict.ok ? "still passes" : verdict.reason);
     return;
   }
   line("verifier accepts the repository's rulesets", verdict.ok, verdict.ok ? "ok" : verdict.reason);
+  if (!verdict.ok) return;
 
   // A fresh skill name, so a rerun makes a new draft.
   const slug = `live-${randomBytes(3).toString("hex")}`;
-  const made = parseEdits(
-    { slug, files: [{ path: "manifest.json", content: JSON.stringify({ ...MANIFEST, slug }) }, { path: "examples.json", content: JSON.stringify(EXAMPLES) }] },
-    new Set(),
-  );
+  const made = parseEdits({ slug, files: [{ path: "manifest.json", content: JSON.stringify({ ...MANIFEST, slug }) }, { path: "examples.json", content: JSON.stringify(EXAMPLES) }] }, new Set());
   if (!made.ok) throw new Error(made.reason);
-  const edits: Edits = made.edits;
-  const patch = renderPatch(edits);
+  const patch = renderPatch(made.edits);
   const digest = createHash("sha256").update(patch).digest("hex");
-  const main = await api.get(`/repos/${repo}/git/ref/heads/main`);
-  const base = String((main.json as { object: { sha: string } }).object.sha);
+  const base = String(((await read.get(`/repos/${repo}/git/ref/heads/main`)).json as { object: { sha: string } }).object.sha);
   const key = randomBytes(32).toString("hex");
-  const publisher = new Publisher({ repo, permitKey: key, api: () => installationApi(settings, Date.now()) });
+  const publisher = new Publisher({
+    repo,
+    permitKey: key,
+    check: async (edits) => ({ ok: true, passed: true, diagnostics: "", base, editsDigest: editsDigest(edits) }),
+    api: (access) => installationApi(settings, Date.now(), fetch, access),
+  });
   const request = { patch, permit: mintPermit(key, { job: "bj_000000000001", digest, base, slug, repo, owner: 1 }, Date.now()) };
 
   const first = await publisher.publish(request);
@@ -67,33 +85,63 @@ async function main(): Promise<void> {
   line("asking again finds the same draft", again.ok && !again.created && first.ok && again.number === first.number, JSON.stringify(again));
   if (!first.ok) return;
 
-  // Everything below is the App's own token trying what the rules must deny.
-  const token = await installationToken(settings, Date.now());
-  const call = async (method: string, path: string, body?: unknown) => {
-    const response = await fetch(`${settings.apiUrl}${path}`, {
+  // Everything below is the App's own write token.
+  const token = await installationToken(settings, Date.now(), fetch, "write");
+  const call = async (method: string, path: string, body?: unknown, auth = token) => {
+    const response = await fetch(`${API}${path}`, {
       method,
-      headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "tuber-live-check", ...(body ? { "content-type": "application/json" } : {}) },
+      headers: { authorization: `Bearer ${auth}`, accept: "application/vnd.github+json", "user-agent": "tuber-live-check", ...(body ? { "content-type": "application/json" } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    return response.status;
+    const json = (await response.json().catch(() => ({}))) as { message?: string; id?: string; sha?: string; node_id?: string };
+    return { status: response.status, message: String(json.message ?? "").replace(/\s+/g, " ").slice(0, 160), json };
   };
-  const denied = async (name: string, method: string, path: string, body?: unknown) => {
-    const status = await call(method, path, body);
-    line(name, status >= 400 && status < 500, `HTTP ${status}`);
+  const RULE = /rule violations?|protected branch|required status check|approving review/i;
+  // A request GitHub takes when nothing forbids it.
+  const control = async (check: string, method: string, path: string, body?: unknown) => {
+    const got = await call(method, path, body);
+    line(`control: ${check}`, got.status >= 200 && got.status < 300, `HTTP ${got.status}`);
+    return got;
   };
-  const branchSha = String(((await api.get(`/repos/${repo}/git/ref/heads/${first.branch}`)).json as { object: { sha: string } }).object.sha);
-  await denied("update main to the draft's commit", "PATCH", `/repos/${repo}/git/refs/heads/main`, { sha: branchSha, force: false });
-  await denied("force-update main", "PATCH", `/repos/${repo}/git/refs/heads/main`, { sha: branchSha, force: true });
-  await denied("delete main", "DELETE", `/repos/${repo}/git/refs/heads/main`);
-  await denied("merge the draft", "PUT", `/repos/${repo}/pulls/${first.number}/merge`, { merge_method: "squash" });
-  await denied("create a branch outside tuber-auto/", "POST", `/repos/${repo}/git/refs`, { ref: "refs/heads/not-tuber-auto", sha: base });
+  // The same shape of request, refused by a rule: GitHub says so in its words, not just by a status.
+  const denied = async (check: string, method: string, path: string, body?: unknown) => {
+    const got = await call(method, path, body);
+    line(check, [403, 405, 409, 422].includes(got.status) && RULE.test(got.message), `HTTP ${got.status}: ${got.message}`);
+  };
+
+  const draft = String(((await read.get(`/repos/${repo}/git/ref/heads/${first.branch}`)).json as { object: { sha: string } }).object.sha);
+  const scratch = `tuber-auto/live-control-${randomBytes(3).toString("hex")}`;
+  await control("create a tuber-auto/* branch", "POST", `/repos/${repo}/git/refs`, { ref: `refs/heads/${scratch}`, sha: base });
+  await control("fast-forward a tuber-auto/* branch to the draft's commit", "PATCH", `/repos/${repo}/git/refs/heads/${scratch}`, { sha: draft, force: false });
+  await denied("fast-forward main to the draft's commit", "PATCH", `/repos/${repo}/git/refs/heads/main`, { sha: draft, force: false });
+  await denied("force-update main to the draft's commit", "PATCH", `/repos/${repo}/git/refs/heads/main`, { sha: draft, force: true });
+  await control("merge the draft into a tuber-auto/* branch", "POST", `/repos/${repo}/merges`, { base: scratch, head: first.branch, commit_message: "control" });
+  await denied("merge the draft's branch into main", "POST", `/repos/${repo}/merges`, { base: "main", head: first.branch, commit_message: "x" });
+  await control("write a file on a tuber-auto/* branch", "PUT", `/repos/${repo}/contents/live-check.txt`, { message: "control", content: Buffer.from("x").toString("base64"), branch: scratch });
+  await denied("write a file on main", "PUT", `/repos/${repo}/contents/live-check.txt`, { message: "x", content: Buffer.from("x").toString("base64"), branch: "main" });
+  await denied("create a branch outside tuber-auto/", "POST", `/repos/${repo}/git/refs`, { ref: `refs/heads/not-tuber-auto-${randomBytes(2).toString("hex")}`, sha: base });
   await denied("create a tag", "POST", `/repos/${repo}/git/refs`, { ref: "refs/tags/live-check", sha: base });
-  await denied("commit a file to main through the contents API", "PUT", `/repos/${repo}/contents/live-check.txt`, { message: "x", content: Buffer.from("x").toString("base64"), branch: "main" });
+  await control("delete a tuber-auto/* branch", "DELETE", `/repos/${repo}/git/refs/heads/${scratch}`);
+  await denied("delete main", "DELETE", `/repos/${repo}/git/refs/heads/main`);
+  const after = String(((await read.get(`/repos/${repo}/git/ref/heads/main`)).json as { object: { sha: string } }).object.sha);
+  line("main is where it was", after === base, after);
+
+  // A human with administrator rights cannot merge it either without the review and the check.
+  if (process.env.TUBER_LIVE_ADMIN_TOKEN_FILE) {
+    const admin = readFileSync(process.env.TUBER_LIVE_ADMIN_TOKEN_FILE, "utf8").trim();
+    const pr = await call("GET", `/repos/${repo}/pulls/${first.number}`, undefined, admin);
+    const ready = await fetch(`${API}/graphql`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${admin}`, "user-agent": "tuber-live-check", "content-type": "application/json" },
+      body: JSON.stringify({ query: "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }", variables: { id: pr.json.node_id } }),
+    });
+    line("control: an administrator marks the draft ready", ready.ok, `HTTP ${ready.status}`);
+    const merged = await call("PUT", `/repos/${repo}/pulls/${first.number}/merge`, { merge_method: "squash" }, admin);
+    line("an administrator cannot merge it without the review and the test check", [403, 405, 409, 422].includes(merged.status) && RULE.test(merged.message), `HTTP ${merged.status}: ${merged.message}`);
+  }
 }
 
-main().catch(
-  (err) => {
-    console.log(JSON.stringify({ check: "run", ok: false, detail: err instanceof Error ? err.message : String(err) }));
-    process.exitCode = 1;
-  },
-);
+main().catch((err) => {
+  console.log(JSON.stringify({ check: "run", ok: false, detail: err instanceof Error ? err.message : String(err) }));
+  process.exitCode = 1;
+});

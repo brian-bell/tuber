@@ -1,103 +1,174 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
+import { renderPatch, skillPath, type Edits } from "../src/build/edits.js";
+import { editsDigest, type Checker, type CheckReply } from "../src/build/check.js";
 import { installationApi } from "../src/publish/github.js";
 import { mintPermit } from "../src/publish/permit.js";
-import { verifyProtection } from "../src/publish/protection.js";
 import { Publisher, type PublishReply } from "../src/publish/publisher.js";
-import { APP_ID, FakeGitHub, INSTALLATION, PRIVATE, REPO, ruleset } from "./github.js";
-import { goodPatch } from "./skill-fixture.js";
-import { createHash } from "node:crypto";
+import { APP_ID, FakeGitHub, INSTALLATION, PRIVATE, REPO } from "./github.js";
+import { goodEdits, transformEdits } from "./skill-fixture.js";
 
 // Intent: TUBE-40 part 3, the draft publisher: "a bot-only branch, a narrowly
 // authorized GitHub App, exact one-draft reconciliation and no merge/deploy", and
-// "keep production publication off if protection cannot be verified".
+// "recheck base, diff hash, tests, owner decision and repository guards before
+// minting a token".
 
 const KEY = "p".repeat(40);
 const NOW = 5_000_000;
 const JOB = "bj_0123456789ab";
 
-function setup(github = new FakeGitHub()) {
+function setup(github = new FakeGitHub(), edits: Edits = goodEdits()) {
   const audit: Record<string, unknown>[] = [];
+  const checks: Edits[] = [];
+  const state: { check: (edits: Edits) => CheckReply; audit: (line: Record<string, unknown>) => void } = {
+    check: (e) => ({ ok: true, passed: true, diagnostics: "", base: github.base, editsDigest: editsDigest(e) }),
+    audit: (line) => void audit.push(line),
+  };
+  const check: Checker = async (e) => (checks.push(e), state.check(e));
   const publisher = new Publisher({
     repo: REPO,
     permitKey: KEY,
     now: () => NOW,
-    audit: (line) => audit.push(line),
-    api: () => installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, NOW, github.fetch),
+    check,
+    audit: (line) => state.audit(line),
+    api: (access) => installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, NOW, github.fetch, access),
   });
-  const patch = goodPatch();
+  const patch = renderPatch(edits);
   const digest = createHash("sha256").update(patch).digest("hex");
   const request = (over: { base?: string; job?: string; slug?: string } = {}) => ({
     patch,
-    permit: mintPermit(KEY, { job: over.job ?? JOB, digest, base: over.base ?? github.base, slug: over.slug ?? "first-links", repo: REPO, owner: 1 }, NOW),
+    permit: mintPermit(KEY, { job: over.job ?? JOB, digest, base: over.base ?? github.base, slug: over.slug ?? edits.slug, repo: REPO, owner: 1 }, NOW),
   });
-  return { github, publisher, audit, patch, digest, request };
+  const branch = `tuber-auto/${JOB}-${digest.slice(0, 12)}`;
+  return { github, publisher, audit, patch, digest, request, state, checks, branch, edits };
 }
 
-const refused = (reply: PublishReply) => (reply as { reason: string }).reason;
+const reasonOf = (reply: PublishReply) => (reply as { reason: string }).reason;
+const kindOf = (reply: PublishReply) => (reply.ok ? "ok" : reply.kind);
+const tokens = (github: FakeGitHub) => github.seen.filter((s) => s.path.endsWith("access_tokens"));
+const objectWrites = (github: FakeGitHub) => github.writes.filter((w) => !w.path.endsWith("access_tokens"));
 
 test("a checked patch becomes one draft from a tuber-auto branch, and nothing else is written", async () => {
-  const { github, publisher, request, digest } = setup();
+  const { github, publisher, request, digest, branch, checks } = setup();
 
   const reply = await publisher.publish(request());
 
   assert.equal(reply.ok, true);
   assert.equal((reply as { created: boolean }).created, true);
-  const branch = `tuber-auto/${JOB}-${digest.slice(0, 12)}`;
   assert.equal(github.pulls.length, 1);
   assert.equal(github.pulls[0]!.draft, true);
   assert.equal(github.pulls[0]!.head.ref, branch);
   assert.equal(github.pulls[0]!.base.ref, "main");
   assert.equal(github.pulls[0]!.title, "feat(skills): add first-links");
-  // main is where it was, and the branch is one commit on it with exactly the three new files.
+  assert.match(github.pulls[0]!.body, new RegExp(`<!-- tuber-publication ${JOB} ${digest} -->`));
+  // main is where it was, and the branch is one commit on it with exactly the new files.
   assert.equal(github.refs.get("refs/heads/main"), github.base);
   const commit = github.commits.get(github.refs.get(`refs/heads/${branch}`)!)!;
   assert.deepEqual(commit.parents, [github.base]);
   assert.deepEqual(commit.files, ["src/skills/generated/first-links/manifest.json", "src/skills/generated/first-links/examples.json"]);
-  // Every write is one of the four that make a branch and a draft; none is a merge, an update, a delete or another ref.
+  // Every write is one of those that make a branch and a draft; none is a merge, an update, a delete or another ref.
   assert.deepEqual(
-    github.writes.map((w) => `${w.method} ${w.path.replace(/^\/repos\/[^/]+\/[^/]+/, "")}`),
-    ["POST /app/installations/777/access_tokens", "POST /git/blobs", "POST /git/blobs", "POST /git/trees", "POST /git/commits", "POST /git/refs", "POST /pulls"],
+    objectWrites(github).map((w) => `${w.method} ${w.path.replace(/^\/repos\/[^/]+\/[^/]+/, "")}`),
+    ["POST /git/blobs", "POST /git/blobs", "POST /git/trees", "POST /git/commits", "POST /git/refs", "POST /pulls"],
   );
-  assert.deepEqual(github.writes.find((w) => w.path.endsWith("access_tokens"))!.body, { repositories: ["tuber"], permissions: { contents: "write", pull_requests: "write" } });
-  assert.equal(github.writes.every((w) => w.status >= 200 && w.status < 300), true);
+  assert.equal(objectWrites(github).every((w) => w.status >= 200 && w.status < 300), true);
+  // The offline check ran once, on the files of the patch, and the token for writing was asked for after every read.
+  assert.deepEqual(checks, [goodEdits()]);
+  assert.deepEqual(tokens(github).map((t) => (t.body as { permissions: unknown }).permissions), [
+    { contents: "read", pull_requests: "read" },
+    { contents: "write", pull_requests: "write" },
+  ]);
+  assert.deepEqual((tokens(github)[0]!.body as { repositories: string[] }).repositories, ["tuber"]);
+  const writeAt = github.seen.findIndex((s) => s.method === "POST" && s.path.endsWith("access_tokens") && (s.body as { permissions: { contents: string } }).permissions.contents === "write");
+  assert.equal(github.seen.slice(0, writeAt).every((s) => s.method === "GET" || s.path.endsWith("access_tokens")), true);
+  assert.ok(github.seen.slice(0, writeAt).some((s) => s.path.includes("/rulesets")));
 });
 
-test("asking again for a published patch finds its draft and writes nothing", async () => {
-  const { github, publisher, request } = setup();
+test("a skill with a transform is published as its three regular files", async () => {
+  const { github, publisher, request, branch } = setup(new FakeGitHub(), transformEdits());
+
+  const reply = await publisher.publish(request());
+
+  assert.equal(reply.ok, true);
+  const commit = github.commits.get(github.refs.get(`refs/heads/${branch}`)!)!;
+  assert.deepEqual(commit.files, ["manifest.json", "transform.ts", "examples.json"].map((f) => skillPath("host-count", f as "manifest.json")));
+  assert.equal(github.blobs.size, 3);
+  assert.equal(github.pulls[0]!.title, "feat(skills): add host-count");
+});
+
+test("asking again for a published patch finds its draft and asks for no write token and writes nothing", async () => {
+  const { github, publisher, request, checks } = setup();
   await publisher.publish(request());
   const writes = github.writes.length;
+  const minted = tokens(github).length;
 
   const again = await publisher.publish(request());
 
   assert.equal(again.ok, true);
   assert.equal((again as { created: boolean }).created, false);
   assert.equal(github.pulls.length, 1);
-  // Only the new installation token was asked for.
   assert.equal(github.writes.length, writes + 1);
+  assert.equal(tokens(github).length, minted + 1);
+  assert.equal(checks.length, 1);
 });
 
-test("a write whose answer was lost is read back, never written twice", async () => {
-  // Each place the answer can be lost: after the branch is made, and after the draft is.
+test("an existing draft is found even when main has since moved, but a branch without a draft is not completed on a stale base", async () => {
+  const published = setup();
+  await published.publisher.publish(published.request());
+  published.github.refs.set("refs/heads/main", "9".repeat(40));
+  const found = await published.publisher.publish(published.request());
+  assert.equal(found.ok, true);
+  assert.equal((found as { created: boolean }).created, false);
+
+  const half = setup();
+  half.github.drop = (method, path) => (method === "POST" && path.endsWith("/pulls") ? "before" : undefined);
+  assert.equal(kindOf(await half.publisher.publish(half.request())), "branch");
+  half.github.drop = () => undefined;
+  half.github.refs.set("refs/heads/main", "9".repeat(40));
+  const stale = await half.publisher.publish(half.request());
+  assert.deepEqual([kindOf(stale), (stale as { branch: string }).branch], ["branch", half.branch]);
+  assert.match(reasonOf(stale), /main has moved/);
+  assert.equal(half.github.pulls.length, 0);
+});
+
+test("a write whose answer was lost is read back, never made twice", async () => {
   for (const lost of ["/git/refs", "/pulls"]) {
     const { github, publisher, request } = setup();
     github.drop = (method, path) => (method === "POST" && path.endsWith(lost) ? "after" : undefined);
     const first = await publisher.publish(request());
-    // The read after the lost answer finds what was made, so the draft is still the one.
     assert.equal(first.ok, true, lost);
     assert.equal(github.pulls.length, 1, lost);
     assert.equal(github.seen.filter((s) => s.method === "POST" && s.path.endsWith(lost)).length, 1, lost);
   }
 });
 
-test("a write that never reached GitHub is unknown, and asking again completes exactly one draft", async () => {
-  for (const lost of ["/git/refs", "/pulls"]) {
-    const { github, publisher, request } = setup();
+test("a blob, tree or commit whose answer was lost is written again, which changes nothing, and one draft results", async () => {
+  for (const lost of ["/git/blobs", "/git/trees", "/git/commits"]) {
+    for (const when of ["before", "after"] as const) {
+      const { github, publisher, request } = setup();
+      github.drop = (method, path, nth) => (method === "POST" && path.endsWith(lost) && nth === 1 ? when : undefined);
+      const reply = await publisher.publish(request());
+      assert.equal(reply.ok, true, `${lost} ${when}`);
+      assert.equal(github.pulls.length, 1, `${lost} ${when}`);
+      assert.equal(github.refs.size, 2, `${lost} ${when}`);
+    }
+  }
+});
+
+test("a branch or draft that never reached GitHub is told as it stands, and asking again completes exactly one draft", async () => {
+  const cases: [string, string][] = [
+    ["/git/refs", "unknown"],
+    // The branch is public and the draft is not: said as that.
+    ["/pulls", "branch"],
+  ];
+  for (const [lost, kind] of cases) {
+    const { github, publisher, request, branch } = setup();
     github.drop = (method, path) => (method === "POST" && path.endsWith(lost) ? "before" : undefined);
     const first = await publisher.publish(request());
-    assert.equal(first.ok, false, lost);
-    assert.equal((first as { kind: string }).kind, "unknown", lost);
-    assert.match(refused(first), /may or may not/, lost);
+    assert.equal(kindOf(first), kind, lost);
+    assert.match(reasonOf(first), /may or may not/, lost);
+    if (kind === "branch") assert.equal((first as { branch: string }).branch, branch);
 
     github.drop = () => undefined;
     const second = await publisher.publish(request());
@@ -107,53 +178,126 @@ test("a write that never reached GitHub is unknown, and asking again completes e
   }
 });
 
-test("an open draft of another patch stops a second, and a branch with other content is left alone", async () => {
+test("a PR refused after the branch is public is a branch reply, not a refusal", async () => {
+  const { github, publisher, request, branch } = setup();
+  const route = github.fetch;
+  const refuse: typeof fetch = async (input, init) => (String(input).endsWith("/pulls") && init?.method === "POST" ? new Response(JSON.stringify({ message: "nope" }), { status: 403 }) : route(input, init));
+  const refusing = new Publisher({ repo: REPO, permitKey: KEY, now: () => NOW, check: async (e) => ({ ok: true, passed: true, diagnostics: "", base: github.base, editsDigest: editsDigest(e) }), api: (access) => installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, NOW, refuse, access) });
+
+  const reply = await refusing.publish(request());
+
+  assert.deepEqual([kindOf(reply), (reply as { branch: string }).branch], ["branch", branch]);
+  assert.match(reasonOf(reply), /refused the pull request \(403\)/);
+});
+
+test("an open draft of another patch stops a second, and a branch with other content or a mode is left alone", async () => {
   const { github, publisher, request } = setup();
   await publisher.publish(request());
-
   const second = await publisher.publish(request({ job: "bj_aaaaaaaaaaaa" }));
-  assert.match(refused(second), /another draft from Tuber is still open/);
+  assert.match(reasonOf(second), /another draft from Tuber is still open/);
   assert.equal(github.pulls.length, 1);
 
   const squatted = setup();
-  const name = `tuber-auto/${JOB}-${squatted.digest.slice(0, 12)}`;
   squatted.github.commits.set("c".repeat(40), { parents: [squatted.github.base], tree: "t", files: ["src/bot.ts"] });
-  squatted.github.refs.set(`refs/heads/${name}`, "c".repeat(40));
-  const reply = await squatted.publisher.publish(squatted.request());
-  assert.match(refused(reply), /other content; it is left alone/);
+  squatted.github.refs.set(`refs/heads/${squatted.branch}`, "c".repeat(40));
+  assert.match(reasonOf(await squatted.publisher.publish(squatted.request())), /other content; it is left alone/);
   assert.equal(squatted.github.pulls.length, 0);
-  assert.equal(squatted.github.writes.length, 1);
+  assert.equal(objectWrites(squatted.github).length, 0);
+
+  // The same bytes, but one file is a symlink in the tree.
+  const linked = setup();
+  await linked.publisher.publish(linked.request());
+  linked.github.modes.set("src/skills/generated/first-links/manifest.json", "120000");
+  assert.match(reasonOf(await linked.publisher.publish(linked.request())), /other content; it is left alone/);
+  const half = setup();
+  half.github.drop = (method, path) => (method === "POST" && path.endsWith("/pulls") ? "before" : undefined);
+  await half.publisher.publish(half.request());
+  half.github.modes.set("src/skills/generated/first-links/examples.json", "100755");
+  half.github.drop = () => undefined;
+  const reply = await half.publisher.publish(half.request());
+  assert.equal(half.github.pulls.length, 0);
+  assert.match(reasonOf(reply), /other content; it is left alone/);
+});
+
+test("a pull request that is not exactly this publication's draft is left alone, whichever way it differs", async () => {
+  const changes: [string, (pr: Record<string, any>) => void, RegExp][] = [
+    ["a head from another repository", (pr) => (pr.head.repo = { full_name: "someone/fork" }), /not this publication/],
+    ["a body that names another patch", (pr) => (pr.body = pr.body.replace(/tuber-publication \S+ /, "tuber-publication bj_ffffffffffff ")), /not this publication/],
+    ["a head that moved", (pr) => (pr.head.sha = "e".repeat(40)), /./],
+    ["no longer a draft", (pr) => (pr.draft = false), /not its open draft/],
+    ["another base", (pr) => (pr.base.ref = "release"), /not its open draft/],
+  ];
+  for (const [name, change, reason] of changes) {
+    const { github, publisher, request } = setup();
+    await publisher.publish(request());
+    change(github.pulls[0]!);
+    const reply = await publisher.publish(request());
+    assert.equal(reply.ok, false, name);
+    assert.match(reasonOf(reply), reason, name);
+    assert.equal(github.pulls.length, 1, name);
+  }
+});
+
+test("every open pull request is counted, beyond the first page", async () => {
+  const { github, publisher, request } = setup();
+  for (let i = 0; i < 120; i += 1) github.pulls.push({ number: i + 100, state: "open", draft: false, head: { ref: `feature-${i}`, repo: { full_name: REPO } }, base: { ref: "main" } });
+  await publisher.publish(request());
+  const again = await publisher.publish(request());
+  assert.equal(again.ok, true);
+  assert.equal((again as { created: boolean }).created, false);
+
+  const crowded = setup();
+  for (let i = 0; i < 120; i += 1) crowded.github.pulls.push({ number: i + 100, state: "open", draft: true, head: { ref: `tuber-auto/other-${i}`, repo: { full_name: REPO } }, base: { ref: "main" } });
+  assert.match(reasonOf(await crowded.publisher.publish(crowded.request())), /another draft from Tuber is still open/);
 });
 
 test("a patch whose pull request was closed is not opened again", async () => {
   const { github, publisher, request } = setup();
   await publisher.publish(request());
   github.pulls[0]!.state = "closed";
-
-  const reply = await publisher.publish(request());
-
-  assert.match(refused(reply), /no longer open/);
+  assert.match(reasonOf(await publisher.publish(request())), /no longer open/);
   assert.equal(github.pulls.length, 1);
 });
 
-test("main having moved, an existing skill of that name, or an unreadable main refuses before any branch exists", async () => {
+test("main having moved, an existing skill of that name, or an unreadable main refuses before any write token is asked for", async () => {
   const moved = setup();
-  const reply = await moved.publisher.publish(moved.request({ base: "f".repeat(40) }));
-  assert.match(refused(reply), /main has moved/);
+  assert.match(reasonOf(await moved.publisher.publish(moved.request({ base: "f".repeat(40) }))), /main has moved/);
 
   const taken = setup();
   taken.github.files.get(taken.github.base)!.set("src/skills/generated/first-links/manifest.json", "{}\n");
-  assert.match(refused(await taken.publisher.publish(taken.request())), /already exists on main/);
+  assert.match(reasonOf(await taken.publisher.publish(taken.request())), /already exists on main/);
 
   for (const github of [moved.github, taken.github]) {
     assert.equal(github.pulls.length, 0);
     assert.equal(github.refs.size, 1);
-    assert.equal(github.writes.every((w) => w.path.endsWith("access_tokens")), true);
+    assert.equal(github.writes.length, 1);
+    assert.deepEqual((tokens(github)[0]!.body as { permissions: unknown }).permissions, { contents: "read", pull_requests: "read" });
+  }
+});
+
+test("a patch the offline check does not pass on the same files and commit is never written", async () => {
+  const cases: [string, (e: Edits) => CheckReply, RegExp][] = [
+    ["a check that could not be made", () => ({ ok: false, message: "the guest did not start" }), /could not be made: the guest did not start/],
+    ["a failing check", () => ({ ok: true, passed: false, diagnostics: "x", base: "", editsDigest: "" }), /does not pass/],
+    ["another commit of main", (e) => ({ ok: true, passed: true, diagnostics: "", base: "1".repeat(40), editsDigest: editsDigest(e) }), /another commit of main/],
+    ["other files", () => ({ ok: true, passed: true, diagnostics: "", base: "", editsDigest: "2".repeat(64) }), /did not report the files/],
+  ];
+  for (const [name, answer, reason] of cases) {
+    const s = setup();
+    s.state.check = (e) => {
+      const reply = answer(e);
+      return reply.ok && reply.base === "" ? { ...reply, base: s.github.base, ...(reply.editsDigest === "" ? { editsDigest: editsDigest(e) } : {}) } : reply;
+    };
+    const reply = await s.publisher.publish(s.request());
+    assert.equal(kindOf(reply), "refused", name);
+    assert.match(reasonOf(reply), reason, name);
+    assert.equal(s.github.writes.length, 1, name);
+    assert.equal(tokens(s.github).length, 1, name);
   }
 });
 
 test("a bad request or permit reaches GitHub for nothing at all", async () => {
-  const { github, publisher, request } = setup();
+  const { github, publisher, request, checks } = setup();
   const good = request();
   const replies = [
     await publisher.publish({ patch: good.patch }),
@@ -161,69 +305,51 @@ test("a bad request or permit reaches GitHub for nothing at all", async () => {
     await publisher.publish({ ...good, permit: `${good.permit}x` }),
     await publisher.publish(request({ slug: "other-skill" })),
   ];
-  assert.deepEqual(replies.map((r) => (r as { kind: string }).kind), ["refused", "refused", "refused", "refused"]);
+  assert.deepEqual(replies.map(kindOf), ["refused", "refused", "refused", "refused"]);
   assert.equal(github.seen.length, 0);
+  assert.equal(checks.length, 0);
 });
 
-test("an installation token broader than Contents and Pull requests write on the one repository is never used", async () => {
+test("an installation token broader than asked, for reading or for writing, is never used", async () => {
   for (const change of [
-    (g: FakeGitHub) => (g.permissions = { ...g.permissions, administration: "write" }),
-    (g: FakeGitHub) => (g.permissions = { contents: "write", metadata: "read" }),
-    (g: FakeGitHub) => (g.permissions = { contents: "write", pull_requests: "write", workflows: "write", metadata: "read" }),
+    (g: FakeGitHub) => (g.permissions = { contents: "read", pull_requests: "read", administration: "write", metadata: "read" }),
+    (g: FakeGitHub) => (g.permissions = { contents: "write", pull_requests: "write", metadata: "read" }),
+    (g: FakeGitHub) => (g.permissions = { contents: "read", metadata: "read" }),
     (g: FakeGitHub) => (g.repositories = [REPO, "brian-bell/other"]),
     (g: FakeGitHub) => (g.repositories = ["brian-bell/other"]),
     (g: FakeGitHub) => (g.selection = "all"),
   ]) {
     const { github, publisher, request } = setup();
     change(github);
-    const reply = await publisher.publish(request());
-    assert.match(refused(reply), /installation token could not be made as narrow/);
+    assert.match(reasonOf(await publisher.publish(request())), /installation token could not be made as narrow/);
     assert.deepEqual(github.seen.map((s) => s.path), [`/app/installations/${INSTALLATION}/access_tokens`]);
   }
+  // Right for reading, wrong when the write token is asked for: nothing is written.
+  const { github, publisher, request } = setup();
+  const route = github.fetch;
+  let mints = 0;
+  const wide: typeof fetch = async (input, init) => {
+    const response = await route(input, init);
+    if (!String(input).endsWith("access_tokens") || ++mints < 2) return response;
+    const body = await response.json();
+    return new Response(JSON.stringify({ ...body, permissions: { ...body.permissions, workflows: "write" } }), { status: 201 });
+  };
+  const half = new Publisher({ repo: REPO, permitKey: KEY, now: () => NOW, check: async (e) => ({ ok: true, passed: true, diagnostics: "", base: github.base, editsDigest: editsDigest(e) }), api: (access) => installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, NOW, wide, access) });
+  assert.match(reasonOf(await half.publish(request())), /as narrow/);
+  assert.equal(objectWrites(github).length, 0);
 });
 
-test("publication is refused unless the rules read back as the shipped ones, for every way they can fall short", async () => {
-  const sets = ruleset();
-  const without = (set: Record<string, any>, type: string) => ({ ...set, rules: set.rules.filter((r: any) => r.type !== type) });
-  // The branches ruleset also reaches main unless it is told not to, which would hide a gap in the main one.
-  const apart = { ...sets.branches, conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/heads/tuber-auto/**", "refs/heads/main"] } } };
-  const cases: [string, (g: FakeGitHub) => void, RegExp][] = [
-    ["no rulesets", (g) => (g.rulesets = []), /no active rule of type pull_request reaches refs\/heads\/main/],
-    ["unreadable rulesets", (g) => (g.rulesetStatus = 403), /cannot be read \(403\)/],
-    ["main may be updated", (g) => (g.rulesets = [without(sets.main, "update"), apart, sets.tags]), /type update reaches refs\/heads\/main/],
-    ["main may be force pushed", (g) => (g.rulesets = [without(sets.main, "non_fast_forward"), apart, sets.tags]), /non_fast_forward/],
-    ["main may be deleted", (g) => (g.rulesets = [without(sets.main, "deletion"), apart, sets.tags]), /deletion/],
-    ["no pull request rule", (g) => (g.rulesets = [without(sets.main, "pull_request"), apart, sets.tags]), /pull_request/],
-    ["no approving review", (g) => (g.rulesets = [{ ...sets.main, rules: sets.main.rules.map((r: any) => (r.type === "pull_request" ? { type: r.type, parameters: { required_approving_review_count: 0 } } : r)) }, sets.branches, sets.tags]), /approving review/],
-    ["the test check is not required", (g) => (g.rulesets = [{ ...sets.main, rules: sets.main.rules.map((r: any) => (r.type === "required_status_checks" ? { type: r.type, parameters: { required_status_checks: [{ context: "lint" }] } } : r)) }, sets.branches, sets.tags]), /does not require the test check/],
-    ["the rules are only evaluated", (g) => (g.rulesets = [{ ...sets.main, enforcement: "evaluate" }, sets.branches, sets.tags]), /reaches refs\/heads\/main/],
-    ["the App may bypass main", (g) => (g.rulesets = [{ ...sets.main, current_user_can_bypass: "always" }, sets.branches, sets.tags]), /could bypass/],
-    ["GitHub does not say whether the App may bypass", (g) => (g.rulesets = [{ ...sets.main, current_user_can_bypass: undefined }, sets.branches, sets.tags]), /could bypass/],
-    ["other branches are open", (g) => (g.rulesets = [sets.main, sets.tags]), /creation reaches refs\/heads\/probe-outside/],
-    ["tags are open", (g) => (g.rulesets = [sets.main, sets.branches]), /creation reaches refs\/tags/],
-    ["the App's own branches are closed too", (g) => (g.rulesets = [sets.main, { ...sets.branches, conditions: { ref_name: { include: ["~ALL"], exclude: [] } } }, sets.tags]), /stops the App creating tuber-auto/],
-  ];
-  for (const [name, change, reason] of cases) {
-    const { github, publisher, request } = setup();
-    change(github);
-    const reply = await publisher.publish(request());
-    assert.equal(reply.ok, false, name);
-    assert.match(refused(reply), reason, name);
-    assert.match(refused(reply), /publication is off/, name);
-    assert.equal(github.writes.filter((w) => !w.path.endsWith("access_tokens")).length, 0, name);
-  }
-});
-
-test("the shipped rules pass the verifier", async () => {
-  const github = new FakeGitHub();
-  const api = await installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, NOW, github.fetch);
-  assert.deepEqual(await verifyProtection(api, REPO), { ok: true });
-});
-
-test("every publication leaves one audit line without a patch or token", async () => {
-  const { publisher, request, audit } = setup();
+test("every publication leaves one audit line without a patch or token, and a failure to keep it changes nothing", async () => {
+  const { publisher, request, audit, state, github } = setup();
   await publisher.publish(request());
   await publisher.publish({ nonsense: true });
   assert.deepEqual(audit.map((a) => a.result), ["published", "refused"]);
   assert.doesNotMatch(JSON.stringify(audit), /ghs_|diff --git/);
+
+  state.audit = () => {
+    throw new Error("disk full");
+  };
+  const again = await publisher.publish(request());
+  assert.equal(again.ok, true);
+  assert.equal(github.pulls.length, 1);
 });

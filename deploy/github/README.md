@@ -1,15 +1,18 @@
 # Repository rules for draft publication
 
 Tuber's publisher may open a draft pull request only where GitHub itself stops
-its App from changing anything else. These three rulesets are what the
+its App from changing anything else. These four rulesets are what the
 publisher's own check (`src/publish/protection.ts`) requires and reads back
 before every publication, and what `test/publish-rules.test.ts` holds it to.
 
 | File | Effect |
 | --- | --- |
-| `ruleset-main.json` | main only changes by pull request with one approving review (not from the last pusher) and a passing `test` check; no direct update, force push or deletion. Only a repository administrator may bypass, and only through a pull request. |
+| `ruleset-main-update.json` | no direct update, force push or deletion of `main`. Only a repository administrator may bypass, and only through a pull request. |
+| `ruleset-main-review.json` | `main` changes only by pull request with one approving review (dismissed on a new push, and not from the last pusher) and a passing `test` check. It has no bypass list, so an administrator's merge needs the review and the check too. |
 | `ruleset-branches.json` | no one but an administrator creates, moves or deletes a branch outside `tuber-auto/*`. |
 | `ruleset-tags.json` | no one but an administrator creates, moves or deletes a tag. |
+
+`src/publish/policy.ts` holds the same list, and `test/publish-rules.test.ts` holds the two together.
 
 The App is installed on this one repository with only Contents and Pull
 requests write, and is not an administrator, so it is in no bypass list. A

@@ -18,6 +18,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The tests run code a draft supplies: no token is left in the checkout.
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:

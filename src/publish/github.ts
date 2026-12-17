@@ -63,13 +63,15 @@ async function call(doFetch: Fetch, url: string, method: string, token: string, 
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === "object" ? (value as Record<string, unknown>) : {});
 
 // Throws, with nothing used, unless the token is exactly as narrow as asked.
-export async function installationToken(settings: AppSettings, now: number, doFetch: Fetch = fetch): Promise<string> {
+export type Access = "read" | "write";
+
+export async function installationToken(settings: AppSettings, now: number, doFetch: Fetch = fetch, access: Access = "write"): Promise<string> {
   const [owner, name] = settings.repo.split("/");
   const jwt = appJwt(settings.appId, settings.privateKey, now);
   registerSecret(jwt);
   const minted = await call(doFetch, `${settings.apiUrl}/app/installations/${encodeURIComponent(settings.installationId)}/access_tokens`, "POST", jwt, {
     repositories: [name],
-    permissions: { contents: "write", pull_requests: "write" },
+    permissions: { contents: access, pull_requests: access },
   });
   const body = record(minted.json);
   if (minted.status !== 201 || typeof body.token !== "string") throw new Error(`GitHub did not give an installation token (${minted.status})`);
@@ -77,17 +79,17 @@ export async function installationToken(settings: AppSettings, now: number, doFe
   registerSecret(token);
   const permissions = record(body.permissions);
   const granted = Object.entries(permissions).filter(([key]) => key !== "metadata");
-  const exact = granted.length === 2 && permissions.contents === "write" && permissions.pull_requests === "write";
+  const exact = granted.length === 2 && permissions.contents === access && permissions.pull_requests === access;
   const repositories = Array.isArray(body.repositories) ? body.repositories.map((r) => record(r).full_name) : [];
   if (!exact || body.repository_selection !== "selected" || repositories.length !== 1 || repositories[0] !== `${owner}/${name}`) {
     // The token is left to expire; it is never used.
-    throw new Error("the installation token is broader or other than Contents and Pull requests write on the one repository");
+    throw new Error(`the installation token is broader or other than Contents and Pull requests (${access}) on the one repository`);
   }
   return token;
 }
 
-export async function installationApi(settings: AppSettings, now: number, doFetch: Fetch = fetch): Promise<Api> {
-  const token = await installationToken(settings, now, doFetch);
+export async function installationApi(settings: AppSettings, now: number, doFetch: Fetch = fetch, access: Access = "write"): Promise<Api> {
+  const token = await installationToken(settings, now, doFetch, access);
   return {
     get: (path) => call(doFetch, `${settings.apiUrl}${path}`, "GET", token),
     write: async (method, path, payload) => {

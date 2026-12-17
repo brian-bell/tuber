@@ -6,6 +6,9 @@ CollectMode=inactive-or-failed
 # The only account that holds the GitHub App's key. It has no Telegram, reading,
 # model or Claude credential, and Tuber's account cannot read its files.
 User=tuber-publish
+# Only to reach the offline check's socket (group tuber, mode 0660); the folders
+# below are hidden, so the group's files are not.
+SupplementaryGroups=tuber
 # The App is installed on one repository with Contents and Pull requests write, and
 # the publisher asks GitHub for a token narrowed to that and refuses a broader one.
 # Set by the rollout: TUBER_PUBLISH_APP_ID, TUBER_PUBLISH_INSTALLATION_ID.
@@ -17,7 +20,9 @@ ExecStart=/opt/tuber/node/bin/node --disable-warning=ExperimentalWarning /opt/tu
 StandardInput=socket
 StandardOutput=socket
 StandardError=null
-RuntimeMaxSec=150
+# The offline check is repeated here before any write: up to its own 11 minutes,
+# then the publication. src/publish/limits.ts holds the same number.
+RuntimeMaxSec=960
 TimeoutStartSec=30
 TimeoutStopSec=30
 MemoryMax=512M
@@ -29,7 +34,7 @@ LimitCORE=0
 # agent's files or sockets, nor any other service's.
 TemporaryFileSystem=/:ro
 BindReadOnlyPaths=-/usr -/lib -/lib64 -/bin -/sbin -/etc/ld.so.cache -/etc/ssl -/etc/ca-certificates -/etc/resolv.conf -/etc/hosts -/etc/nsswitch.conf -/etc/host.conf -/etc/localtime -/run/systemd/resolve -/opt/tuber
-BindPaths=/var/lib/tuber-publish
+BindPaths=/var/lib/tuber-publish /run/tuber-build-check.sock
 IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 NoNewPrivileges=yes

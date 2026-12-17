@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { exchange } from "../build/wire.js";
+import { PUBLISH_WAIT_MS } from "./limits.js";
 import type { PublishReply, PublishRequest } from "./publisher.js";
 
 // Tuber's side of the publisher's socket. The publisher is not trusted to answer
@@ -9,6 +10,7 @@ import type { PublishReply, PublishRequest } from "./publisher.js";
 const REPLY = z.union([
   z.strictObject({ ok: z.literal(true), url: z.string().url().max(300), number: z.number().int(), branch: z.string().max(100), created: z.boolean() }),
   z.strictObject({ ok: z.literal(false), kind: z.enum(["refused", "unknown"]), reason: z.string().max(300) }),
+  z.strictObject({ ok: z.literal(false), kind: z.literal("branch"), branch: z.string().regex(/^tuber-auto\/[A-Za-z0-9_.-]{1,80}$/), reason: z.string().max(300) }),
 ]);
 
 export type PublisherClient = (request: PublishRequest, signal: AbortSignal) => Promise<PublishReply>;
@@ -16,11 +18,11 @@ export type PublisherClient = (request: PublishRequest, signal: AbortSignal) => 
 export function socketPublisher(socketPath: string): PublisherClient {
   const unknown = (reason: string): PublishReply => ({ ok: false, kind: "unknown", reason });
   return async (request, signal) => {
-    const wire = await exchange(socketPath, JSON.stringify(request), { limit: 8 * 1024, timeoutMs: 120_000, signal });
+    const wire = await exchange(socketPath, JSON.stringify(request), { limit: 8 * 1024, timeoutMs: PUBLISH_WAIT_MS, signal });
     if (wire.kind === "cancelled") return unknown("cancelled before the publisher answered");
-    if (wire.kind === "timeout") return unknown("the publisher did not answer");
+    if (wire.kind === "timeout") return unknown("the publisher did not answer, so a branch may already be public");
     if (wire.kind === "failed") {
-      return wire.reason === "missing" ? { ok: false, kind: "refused", reason: "the publisher is not installed" } : unknown("the publisher ended without an answer");
+      return wire.reason === "missing" ? { ok: false, kind: "refused", reason: "the publisher is not installed" } : unknown("the publisher ended without an answer, so a branch may already be public");
     }
     try {
       const reply = REPLY.safeParse(JSON.parse(wire.line));

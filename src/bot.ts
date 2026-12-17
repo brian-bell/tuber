@@ -165,7 +165,7 @@ export class Bot {
         return;
       case "build":
         if (command.action === "diff") {
-          for (const piece of this.deps.build?.diff(command.id, this.deps.ownerId) ?? ["Building is off on this install."]) await this.deps.chat.sendMessage(chatId, piece, { plain: true });
+          await this.preview(chatId, command.id);
         } else {
           await this.deps.chat.sendMessage(chatId, command.action === "publish" ? await this.publish(command) : this.build(command, intake), { plain: true });
         }
@@ -233,6 +233,16 @@ export class Bot {
       chatId: message.chat.id,
       ask: command.ask,
     });
+  }
+
+  // The owner reads the whole patch, and only once its last message was sent is it recorded as shown.
+  private async preview(chatId: number, id: string): Promise<void> {
+    const service = this.deps.build;
+    if (!service) return void (await this.deps.chat.sendMessage(chatId, "Building is off on this install.", { plain: true }));
+    const shown = service.diff(id, this.deps.ownerId);
+    let last = 0;
+    for (const piece of shown.messages) last = await this.deps.chat.sendMessage(chatId, piece, { plain: true });
+    if (shown.previewable) service.previewShown(id, this.deps.ownerId, last);
   }
 
   // Only the owner's typed command reaches here: handle runs for the owner's private chat alone.

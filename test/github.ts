@@ -23,7 +23,7 @@ export interface Seen {
 
 export type Drop = (method: string, path: string, nth: number) => "before" | "after" | undefined;
 
-export function ruleset(overrides: Record<string, unknown> = {}) {
+export function ruleset() {
   return {
     main: {
       id: 1,
@@ -32,14 +32,19 @@ export function ruleset(overrides: Record<string, unknown> = {}) {
       enforcement: "active",
       current_user_can_bypass: "never",
       conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
+      rules: [{ type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }],
+    },
+    review: {
+      id: 4,
+      name: "review",
+      target: "branch",
+      enforcement: "active",
+      current_user_can_bypass: "never",
+      conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
       rules: [
-        { type: "update" },
-        { type: "deletion" },
-        { type: "non_fast_forward" },
-        { type: "pull_request", parameters: { required_approving_review_count: 1 } },
+        { type: "pull_request", parameters: { required_approving_review_count: 1, dismiss_stale_reviews_on_push: true, require_last_push_approval: true } },
         { type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }], strict_required_status_checks_policy: true } },
       ],
-      ...overrides,
     },
     branches: {
       id: 2,
@@ -68,11 +73,14 @@ export class FakeGitHub {
   readonly commits = new Map<string, { parents: string[]; tree: string; files: string[] }>();
   readonly files = new Map<string, Map<string, string>>();
   readonly blobs = new Map<string, string>();
+  // A mode other than a regular file, for a path, as a tree would report it.
+  readonly modes = new Map<string, string>();
   readonly trees = new Map<string, { base: string; entries: { path: string; sha: string }[] }>();
   readonly pulls: Record<string, any>[] = [];
   rulesets: Record<string, any>[] = Object.values(ruleset());
   rulesetStatus = 200;
-  permissions: Record<string, string> = { contents: "write", pull_requests: "write", metadata: "read" };
+  // Overrides what the token answer says it was given; by default what was asked for.
+  permissions: Record<string, string> | undefined;
   repositories: string[] = [REPO];
   selection = "selected";
   drop: Drop = () => undefined;
@@ -120,9 +128,11 @@ export class FakeGitHub {
       const jwt = auth.replace(/^Bearer /, "").split(".");
       const ok = jwt.length === 3 && createVerify("RSA-SHA256").update(`${jwt[0]}.${jwt[1]}`).verify(PUBLIC, Buffer.from(jwt[2]!, "base64url"));
       if (!ok || m[1] !== INSTALLATION) return [401, {}];
-      return [201, { token: "ghs_installationtoken0000000000000000000000", permissions: this.permissions, repository_selection: this.selection, repositories: this.repositories.map((full_name) => ({ full_name })) }];
+      return [201, { token: `ghs_${body.permissions.contents}0000000000000000000000000000`, permissions: this.permissions ?? { ...body.permissions, metadata: "read" }, repository_selection: this.selection, repositories: this.repositories.map((full_name) => ({ full_name })) }];
     }
     if (!auth.startsWith("Bearer ghs_")) return [401, {}];
+    // A read token reads: it is the one the guards are checked with, before any write is asked for.
+    if (method !== "GET" && auth.startsWith("Bearer ghs_read")) return [403, { message: "Resource not accessible by integration" }];
     if (method === "GET" && p === `/repos/${REPO}`) return [200, { default_branch: "main" }];
     if (method === "GET" && p === `/repos/${REPO}/rulesets`) return this.rulesetStatus === 200 ? [200, this.rulesets.map((r) => ({ id: r.id }))] : [this.rulesetStatus, {}];
     if (method === "GET" && (m = /\/rulesets\/(\d+)$/.exec(p))) {
@@ -139,7 +149,11 @@ export class FakeGitHub {
     }
     if (method === "GET" && (m = /\/commits\/([0-9a-f]{40})$/.exec(p))) {
       const c = this.commits.get(m[1]!);
-      return c ? [200, { parents: c.parents.map((sha) => ({ sha })), files: c.files.map((filename) => ({ filename, status: "added" })) }] : [404, {}];
+      return c ? [200, { parents: c.parents.map((sha) => ({ sha })), files: c.files.map((filename) => ({ filename, status: "added" })), commit: { tree: { sha: c.tree } } }] : [404, {}];
+    }
+    if (method === "GET" && (m = /\/git\/trees\/([0-9a-f]{40})$/.exec(p))) {
+      const t = this.trees.get(m[1]!);
+      return t ? [200, { truncated: false, tree: t.entries.map((e) => ({ path: e.path, mode: this.modes.get(e.path) ?? "100644", type: "blob", sha: e.sha })) }] : [404, {}];
     }
     if (method === "GET" && (m = /\/contents\/(.+)$/.exec(p))) {
       const at = url.searchParams.get("ref") ?? "";
@@ -152,7 +166,10 @@ export class FakeGitHub {
     if (method === "GET" && p === `/repos/${REPO}/pulls`) {
       const head = url.searchParams.get("head");
       const state = url.searchParams.get("state");
-      return [200, this.pulls.filter((pr) => (state === "all" || pr.state === state) && (!head || head === `${REPO.split("/")[0]}:${pr.head.ref}`))];
+      const page = Number(url.searchParams.get("page") ?? 1);
+      const size = Number(url.searchParams.get("per_page") ?? 30);
+      const matching = this.pulls.filter((pr) => (state === "all" || pr.state === state) && (!head || head === `${REPO.split("/")[0]}:${pr.head.ref}`));
+      return [200, matching.slice((page - 1) * size, page * size)];
     }
     if (method === "POST" && p === `/repos/${REPO}/git/blobs`) {
       const id = sha(`blob ${body.content}`);
@@ -183,7 +200,7 @@ export class FakeGitHub {
       if (body.base !== "main" || !this.refs.has(`refs/heads/${body.head}`)) return [422, {}];
       if (this.pulls.some((pr) => pr.head.ref === body.head && pr.state === "open")) return [422, { message: "A pull request already exists" }];
       const number = this.pulls.length + 1;
-      this.pulls.push({ number, state: "open", draft: body.draft === true, title: body.title, body: body.body, html_url: `https://github.com/${REPO}/pull/${number}`, head: { ref: body.head, sha: this.refs.get(`refs/heads/${body.head}`) }, base: { ref: "main", repo: { full_name: REPO } } });
+      this.pulls.push({ number, state: "open", draft: body.draft === true, title: body.title, body: body.body, html_url: `https://github.com/${REPO}/pull/${number}`, head: { ref: body.head, sha: this.refs.get(`refs/heads/${body.head}`), repo: { full_name: REPO } }, base: { ref: "main", repo: { full_name: REPO } } });
       return [201, this.pulls[number - 1]];
     }
     // Anything else, including moving or deleting main and merging, is what the rules deny.

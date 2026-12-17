@@ -1,13 +1,10 @@
 {
-  "name": "tuber main: pull request and test, human merge only",
+  "name": "tuber main: review and test for everyone",
   "target": "branch",
   "enforcement": "active",
   "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
-  "bypass_actors": [{ "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request" }],
+  "bypass_actors": [],
   "rules": [
-    { "type": "update" },
-    { "type": "deletion" },
-    { "type": "non_fast_forward" },
     {
       "type": "pull_request",
       "parameters": {
@@ -15,7 +12,8 @@
         "dismiss_stale_reviews_on_push": true,
         "require_code_owner_review": false,
         "require_last_push_approval": true,
-        "required_review_thread_resolution": false
+        "required_review_thread_resolution": false,
+        "allowed_merge_methods": ["squash", "merge", "rebase"]
       }
     },
     {

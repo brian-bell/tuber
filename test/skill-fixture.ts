@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { parseEdits, renderPatch, type Edits } from "../src/build/edits.js";
 
 // One valid new skill, as a build would write it, for the publisher's tests.
@@ -26,3 +27,24 @@ export function goodEdits(): Edits {
 
 export const goodPatch = () => renderPatch(goodEdits());
 
+
+// A skill with a transform, as the installed host-summary one is, under another name.
+export function transformEdits(): Edits {
+  const folder = new URL("../../src/skills/generated/host-summary/", import.meta.url);
+  const text = (name: string) => readFileSync(new URL(name, folder), "utf8");
+  const manifest = JSON.parse(text("manifest.json"));
+  manifest.slug = "host-count";
+  const parsed = parseEdits(
+    {
+      slug: "host-count",
+      files: [
+        { path: "manifest.json", content: JSON.stringify(manifest) },
+        { path: "transform.ts", content: text("transform.ts") },
+        { path: "examples.json", content: text("examples.json") },
+      ],
+    },
+    new Set(),
+  );
+  assert.equal(parsed.ok, true);
+  return (parsed as { edits: Edits }).edits;
+}

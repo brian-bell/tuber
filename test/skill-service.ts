@@ -62,9 +62,10 @@ export interface Service {
   close(): Promise<void>;
 }
 
-// isolated runs each transform under the unit's directives; otherwise the host
-// runs as a plain child, which tests what the host does with a transform.
-export async function startService(isolated = false): Promise<Service> {
+// Under the unit's own directives wherever a per-user systemd allows them, which is where a
+// draft's transform must not reach the runner's credentials or network; elsewhere a plain child with an empty environment,
+// which tests what the host does with a transform.
+export async function startService(isolated = systemdRunUsable()): Promise<Service> {
   const folder = mkdtempSync(join(tmpdir(), "tuber-skill-service-"));
   const path = join(folder, "skill.sock");
   const command = hostCommand();

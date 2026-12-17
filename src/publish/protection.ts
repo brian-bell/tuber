@@ -1,17 +1,17 @@
 import type { Api } from "./github.js";
+import { BRANCH_PREFIX, POLICY, type RuleSpec, type RulesetSpec } from "./policy.js";
 
-// Whether GitHub itself keeps the App from changing main, merging, or writing
-// outside tuber-auto/*. The App has no right to read the rules' bypass lists,
-// but GitHub tells it whether it, the caller, could bypass each one, and that is
-// the fact that matters. Anything unreadable or short of the list below is a no:
-// publication stays off rather than guess.
+export { BRANCH_PREFIX, REQUIRED_CHECK } from "./policy.js";
 
-export const BRANCH_PREFIX = "tuber-auto/";
-export const REQUIRED_CHECK = "test";
+// Whether GitHub itself keeps the App from changing main, and from writing any
+// ref outside tuber-auto/*. The live rulesets must each contain, in an active
+// ruleset covering exactly the refs the policy names, every rule of the policy at
+// least as strict, and GitHub must say the App, as the caller, could bypass none
+// of them. Anything unreadable or short is a no: publication stays off.
 
 type Verdict = { ok: true } | { ok: false; reason: string };
 
-interface Ruleset {
+interface Live {
   name: string;
   target: string;
   enforcement: string;
@@ -24,28 +24,12 @@ interface Ruleset {
 const obj = (value: unknown): Record<string, unknown> => (value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
 
-// GitHub's ref patterns: * stays inside one path segment, ** crosses them.
-function matches(pattern: string, ref: string, isDefault: boolean): boolean {
-  if (pattern === "~ALL") return true;
-  if (pattern === "~DEFAULT_BRANCH") return isDefault;
-  const source = pattern
-    .split("**")
-    .map((part) => part.split("*").map((p) => p.replace(/[.+^${}()|[\]\\?]/g, "\\$&")).join("[^/]*"))
-    .join(".*");
-  return new RegExp(`^${source}$`).test(ref);
-}
-
-function applies(set: Ruleset, ref: string): boolean {
-  const kind = ref.startsWith("refs/tags/") ? "tag" : "branch";
-  if (set.target !== kind || set.enforcement !== "active") return false;
-  const isDefault = ref === "refs/heads/main";
-  return set.include.some((p) => matches(p, ref, isDefault)) && !set.exclude.some((p) => matches(p, ref, isDefault));
-}
-
-async function readRulesets(api: Api, repo: string): Promise<Ruleset[] | string> {
+async function readRulesets(api: Api, repo: string): Promise<Live[] | string> {
   const list = await api.get(`/repos/${repo}/rulesets?includes_parents=true&per_page=100`);
   if (list.status !== 200 || !Array.isArray(list.json)) return `the repository's rulesets cannot be read (${list.status})`;
-  const sets: Ruleset[] = [];
+  // A page that is full may hide more; that is not read as complete.
+  if (list.json.length >= 100) return "the repository has too many rulesets to read in one page";
+  const sets: Live[] = [];
   for (const entry of list.json) {
     const id = obj(entry).id;
     if (typeof id !== "number") return "a ruleset has no id";
@@ -66,37 +50,67 @@ async function readRulesets(api: Api, repo: string): Promise<Ruleset[] | string>
   return sets;
 }
 
-// Rules that must reach each probe ref, and the ones that must not.
-const MUST: { ref: string; types: string[] }[] = [
-  { ref: "refs/heads/main", types: ["pull_request", "required_status_checks", "non_fast_forward", "deletion", "update"] },
-  { ref: "refs/heads/probe-outside-tuber-auto", types: ["creation", "update", "deletion"] },
-  { ref: "refs/tags/probe", types: ["creation", "update", "deletion"] },
-];
+const sameSet = (a: string[], b: string[]) => a.length === b.length && new Set(a).size === a.length && a.every((x) => b.includes(x));
+
+// Why a live rule falls short of the spec's, or nothing.
+function short(rule: RuleSpec, live: Record<string, unknown> | undefined): string | undefined {
+  if (live === undefined) return `no ${rule.type} rule`;
+  for (const [key, want] of Object.entries(rule.minimum ?? {})) {
+    const have = live[key];
+    const fine = typeof want === "number" ? typeof have === "number" && have >= want : have === want;
+    if (!fine) return `${rule.type}.${key} is not ${String(want)} or stricter`;
+  }
+  if (rule.contexts) {
+    const have = (Array.isArray(live.required_status_checks) ? live.required_status_checks : []).map((c) => obj(c).context);
+    for (const context of rule.contexts) if (!have.includes(context)) return `the ${context} check is not required`;
+  }
+  return undefined;
+}
+
+const NONE = "no ruleset covers it";
+
+function covered(spec: RulesetSpec, live: Live[]): string | undefined {
+  let why = NONE;
+  for (const set of live) {
+    if (set.target !== spec.target || set.enforcement !== "active" || !sameSet(set.include, spec.include) || !sameSet(set.exclude, spec.exclude)) continue;
+    const gap = spec.rules.map((rule) => short(rule, set.rules.get(rule.type))).find((g) => g !== undefined);
+    if (gap) {
+      // Only a ruleset meant for these rules explains a gap in them.
+      if (why === NONE && spec.rules.some((r) => set.rules.has(r.type))) why = `${set.name}: ${gap}`;
+      continue;
+    }
+    // GitHub says "never" only for a caller that cannot bypass; an absent answer is not that.
+    if (set.bypass !== "never") return `the App could bypass ruleset ${set.name}`;
+    return undefined;
+  }
+  return why;
+}
+
+// GitHub's ref patterns: * stays inside one path segment, ** crosses them.
+function matches(pattern: string, ref: string): boolean {
+  if (pattern === "~ALL") return true;
+  if (pattern === "~DEFAULT_BRANCH") return false;
+  const source = pattern
+    .split("**")
+    .map((part) => part.split("*").map((p) => p.replace(/[.+^${}()|[\]\\?]/g, "\\$&")).join("[^/]*"))
+    .join(".*");
+  return new RegExp(`^${source}$`).test(ref);
+}
 
 export async function verifyProtection(api: Api, repo: string): Promise<Verdict> {
   const repository = await api.get(`/repos/${repo}`);
   if (repository.status !== 200 || obj(repository.json).default_branch !== "main") return { ok: false, reason: "the repository's default branch is not main, or it cannot be read" };
   const sets = await readRulesets(api, repo);
   if (typeof sets === "string") return { ok: false, reason: sets };
-  for (const probe of MUST) {
-    const here = sets.filter((s) => applies(s, probe.ref));
-    for (const type of probe.types) {
-      if (!here.some((s) => s.rules.has(type))) return { ok: false, reason: `no active rule of type ${type} reaches ${probe.ref}` };
-    }
-    // GitHub says "never" only for a caller that cannot bypass; an absent answer is not that.
-    const open = here.find((s) => s.bypass !== "never");
-    if (open) return { ok: false, reason: `the App could bypass ruleset ${open.name}` };
+  for (const spec of POLICY) {
+    const gap = covered(spec, sets);
+    if (gap) return { ok: false, reason: `${spec.name}: ${gap}` };
   }
-  const main = sets.filter((s) => applies(s, "refs/heads/main"));
-  const approvals = main.map((s) => Number(s.rules.get("pull_request")?.required_approving_review_count ?? 0));
-  if (!approvals.some((n) => n >= 1)) return { ok: false, reason: "main does not require an approving review" };
-  const checks = main.flatMap((s) => {
-    const parameters = s.rules.get("required_status_checks");
-    return parameters ? (Array.isArray(parameters.required_status_checks) ? parameters.required_status_checks : []).map((c) => obj(c).context) : [];
-  });
-  if (!checks.includes(REQUIRED_CHECK)) return { ok: false, reason: `main does not require the ${REQUIRED_CHECK} check` };
-  // The one place the App must be able to write.
-  const own = sets.filter((s) => applies(s, `refs/heads/${BRANCH_PREFIX}probe`));
-  if (own.some((s) => s.rules.has("creation"))) return { ok: false, reason: `a rule stops the App creating ${BRANCH_PREFIX}* branches` };
+  // The one place the App must be able to write: no other active rule may close it.
+  const own = `refs/heads/${BRANCH_PREFIX}probe`;
+  const blocked = sets.find(
+    (s) => s.target === "branch" && s.enforcement === "active" && s.rules.has("creation") && s.include.some((p) => matches(p, own)) && !s.exclude.some((p) => matches(p, own)),
+  );
+  if (blocked) return { ok: false, reason: `a rule stops the App creating ${BRANCH_PREFIX}* branches` };
   return { ok: true };
 }
