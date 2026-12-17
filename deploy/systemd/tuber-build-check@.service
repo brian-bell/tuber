@@ -1,0 +1,56 @@
+[Unit]
+Description=Tuber's offline check of a generated skill, for one check
+CollectMode=inactive-or-failed
+
+[Service]
+# An account of its own, allowed /dev/kvm and nothing of Tuber's: it holds no
+# token, no key and no Claude sign-in, and Tuber's own unit, which hides devices,
+# could not run the guest. It starts the guest of src/build/vm.ts.
+User=tuber-check
+SupplementaryGroups=kvm
+ExecStart=/opt/tuber/node/bin/node --disable-warning=ExperimentalWarning /opt/tuber/live/current/dist/src/build/vm-check.js
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+# Ten minutes for the guest, and a minute to start and end.
+RuntimeMaxSec=660
+# Start and stop are bounded too: the bot holds the next job for all three, and a minute.
+TimeoutStartSec=60
+TimeoutStopSec=60
+# The guest's 2 GiB and the emulator's own.
+MemoryMax=3G
+MemorySwapMax=0
+TasksMax=64
+LimitCORE=0
+
+# An empty root holding only what node and qemu need, the prepared image, and the
+# few devices they open. There is no network at all: not even a local one.
+TemporaryFileSystem=/:ro
+BindReadOnlyPaths=-/usr -/lib -/lib64 -/bin -/sbin -/etc/ld.so.cache -/opt/tuber -/var/lib/tuber-build-vm
+BindPaths=/dev/kvm /dev/null /dev/urandom
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+DeviceAllow=/dev/null rw
+DeviceAllow=/dev/urandom r
+PrivateNetwork=yes
+PrivateIPC=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

@@ -1,3 +1,5 @@
+import { BUILD_LIMITS } from "./build/limits.js";
+import { JOB_ID } from "./build/queue.js";
 import { extractUrls } from "./links.js";
 
 export type Command =
@@ -11,6 +13,11 @@ export type Command =
   | { kind: "model"; spec: string | undefined }
   // Only the explicit /skill form: a skill never runs from ordinary words.
   | { kind: "skill"; action: "list" } | { kind: "skill"; action: "run"; slug: string; text: string } | { kind: "skill"; action: "usage" | "forwarded" }
+  // Only the explicit /build form, and only the owner's own typing: a build
+  // spends the owner's Claude allowance, so ordinary words never start one.
+  | { kind: "build"; action: "start"; ask: string }
+  | { kind: "build"; action: "status" | "cancel"; id: string }
+  | { kind: "build"; action: "usage" | "forwarded" | "long" }
   | { kind: "help" }
   | { kind: "free"; text: string };
 
@@ -63,6 +70,19 @@ export function parseCommand(text: string): Command {
     const run = /^\/skill\s+run\s+([A-Za-z0-9-]+)(?:\s+([\s\S]*))?$/i.exec(trimmed);
     if (run) return { kind: "skill", action: "run", slug: run[1]!.toLowerCase(), text: run[2] ?? "" };
     return { kind: "skill", action: "usage" };
+  }
+
+  if (/^\/build(?:\s|$)/i.test(trimmed)) {
+    const follow = /^\/build\s+(status|cancel)(?:\s+(\S+))?$/i.exec(trimmed);
+    if (follow) {
+      const id = follow[2] && JOB_ID.test(follow[2]) ? follow[2] : undefined;
+      return id ? { kind: "build", action: follow[1]!.toLowerCase() as "status" | "cancel", id } : { kind: "build", action: "usage" };
+    }
+    const ask = trimmed.replace(/^\/build\s*/i, "").replace(/\s+/g, " ").trim();
+    // A word that names a subcommand is never an ask, so a mistyped one starts nothing.
+    if (!ask || /^(status|cancel)\b/i.test(ask)) return { kind: "build", action: "usage" };
+    if (ask.length > BUILD_LIMITS.askChars) return { kind: "build", action: "long" };
+    return { kind: "build", action: "start", ask };
   }
 
   const model = /^\/?model(?:\s+(\S+:\S+|anthropic|openai|google|xai))?$/i.exec(trimmed);

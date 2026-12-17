@@ -29,6 +29,13 @@ the tests; `npm run build` only builds.
   only in `tuber-skill@.service`, which has no network and none of the agent's
   files or sockets, never in the process that holds the tokens; skills come only
   from the installed release, read as regular files without following links.
+- `/build` starts only from the owner's own typed command in the private chat,
+  is off unless `TUBER_BUILD=on`, and a job is saved before it is acknowledged.
+  Claude Code runs only in the launcher's own account, pinned, restricted, with an
+  environment that holds no API key, and never falls back to one or to another
+  provider; quota, paid overage and sign-in errors stop the job. Tuber and the
+  offline check never hold its sign-in, and generated files go only to the
+  offline check. A build ends as a private local patch, never a publication.
 - Paywalled text comes only from the owner's own mail: no cookies, archive sites
   or mirrors.
 
@@ -54,6 +61,13 @@ disposable, credential-free Linux VM (ssh:// only, with its daemon labelled
 Docker. It installs the real unit into the container with systemd to show that the
 runner reaches no file, socket or network and that taking a restriction out changes
 the answer.
+
+Change `deploy/systemd/tuber-claude@.service` and also run `npm run check:unit-probe`. It
+is not part of `npm test`: it applies the unit's own sandbox directives that a user
+manager can enforce to a harmless probe in a transient `systemd-run --user` unit,
+with a synthetic secret file and socket, and a control run without them. It holds no
+credential and needs no root; `User=`, `LoadCredential=`, groups, devices and
+`IPAddressDeny` still need the installed system unit.
 
 Reach the VM with an ssh identity made only for it and its host key pinned in a known-hosts file made for it, never
 your own keys or agent: put a wrapper named `ssh` first on `PATH` that passes

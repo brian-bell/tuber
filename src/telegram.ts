@@ -11,6 +11,9 @@ export interface TelegramMessage {
   // Set on a forwarded message, by the current and the older Bot API.
   forward_origin?: unknown;
   forward_date?: number;
+  // Set when an inline bot composed the message: the sender is the owner but the
+  // words are not typed by them.
+  via_bot?: unknown;
 }
 
 export interface TelegramUpdate {

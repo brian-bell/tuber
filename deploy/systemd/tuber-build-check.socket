@@ -1,0 +1,14 @@
+[Unit]
+Description=Where Tuber asks for a generated skill to be checked offline
+
+[Socket]
+ListenStream=/run/tuber-build-check.sock
+SocketUser=root
+SocketGroup=tuber
+SocketMode=0660
+# One check at a time: the guest takes the memory.
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

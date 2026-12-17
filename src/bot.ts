@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
+import type { BuildService } from "./build/service.js";
 import { parseCommand, type Command } from "./command.js";
+import { BUILD_LIMITS } from "./build/limits.js";
 import type { Config } from "./config.js";
 import { expiryWarning } from "./expiry.js";
 import type { DeleteGate } from "./gate.js";
@@ -33,6 +35,7 @@ skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
 keep: whose mail is always imported; keep add <sender>, keep remove <sender>
 model: which model reads your messages; model <provider:name> changes it
 /skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
+/build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>
 Anything else goes to the model.`;
 
 const HISTORY = 6;
@@ -52,6 +55,8 @@ export interface BotDeps {
   mailbox?: Mailbox | undefined;
   // The skills installed with this version; none when absent.
   skills?: Library;
+  // The build route; absent when it is off.
+  build?: BuildService;
   // Called once, when the bot first reads from the chat.
   ready?: () => void;
   now?: () => number;
@@ -95,7 +100,7 @@ export class Bot {
   }
 
   // Resolves once the message is handled; the caller need not wait.
-  handle(update: TelegramUpdate): Promise<void> {
+  handle(update: TelegramUpdate, intake: string | undefined = this.admit(update)): Promise<void> {
     const message = update.message;
     if (!message) return Promise.resolve();
     // A stranger, or any group, gets no answer at all.
@@ -103,20 +108,15 @@ export class Bot {
       log(`ignored a message from ${message.from?.id ?? "nobody"} in a ${message.chat.type} chat`);
       return Promise.resolve();
     }
-    let command = parseCommand(textOf(message));
-    // A skill runs only from a command the owner types: a forwarded message
-    // carries someone else's words.
-    if (command.kind === "skill" && (message.forward_origin !== undefined || message.forward_date !== undefined)) {
-      command = { kind: "skill", action: "forwarded" };
-    }
+    let command = this.typedCommand(message);
     let done: Promise<void>;
     if (command.kind === "import" || command.kind === "repair") {
       // These close an open delete question like any other message, in their
       // turn: a "yes" sent before one is answered first. The fetching does not wait.
       this.queue = this.queue.then(() => this.deps.gate.drop());
-      done = this.respond(message, command);
+      done = this.respond(message, command, intake);
     } else {
-      done = this.queue.then(() => this.respond(message, command));
+      done = this.queue.then(() => this.respond(message, command, intake));
       this.queue = done;
     }
     this.running.add(done);
@@ -127,7 +127,7 @@ export class Bot {
     return Promise.allSettled([...this.running]);
   }
 
-  private async respond(message: TelegramMessage, command: Command): Promise<void> {
+  private async respond(message: TelegramMessage, command: Command, intake: string | undefined): Promise<void> {
     const chatId = message.chat.id;
     try {
       if (command.kind !== "import" && command.kind !== "repair") {
@@ -135,14 +135,14 @@ export class Bot {
         if (answered !== null) return void (await this.deps.chat.sendMessage(chatId, answered));
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
-      await this.run(chatId, command);
+      await this.run(chatId, command, intake);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
       await this.deps.chat.sendMessage(chatId, `That failed: ${errorText(err)}`).catch((sendErr) => log(errorText(sendErr)));
     }
   }
 
-  private async run(chatId: number, command: Command): Promise<void> {
+  private async run(chatId: number, command: Command, intake: string | undefined): Promise<void> {
     const send = (text: string) => this.deps.chat.sendMessage(chatId, text);
     switch (command.kind) {
       case "help":
@@ -162,6 +162,9 @@ export class Bot {
         return;
       case "skill":
         await this.deps.chat.sendMessage(chatId, await this.skill(command), { plain: true });
+        return;
+      case "build":
+        await this.deps.chat.sendMessage(chatId, this.build(command, intake), { plain: true });
         return;
       case "delete": {
         const question = await this.deps.gate.ask(command.id);
@@ -192,6 +195,57 @@ export class Bot {
         this.deps.gate.asked(sent);
         return;
       }
+    }
+  }
+
+  // A skill or a build runs only from a command the owner types: a forwarded or
+  // inline-bot message can carry the owner's id but someone else's words.
+  private typedCommand(message: TelegramMessage): Command {
+    let command = parseCommand(textOf(message));
+    const forwarded = message.forward_origin !== undefined || message.forward_date !== undefined;
+    const typed = !forwarded && message.via_bot === undefined;
+    // A forwarded message never runs a skill, as before; an inline-bot one only
+    // may not run one, since listing changes nothing.
+    if (command.kind === "skill" && (forwarded || (!typed && command.action === "run"))) command = { kind: "skill", action: "forwarded" };
+    if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel")) command = { kind: "build", action: "forwarded" };
+    return command;
+  }
+
+  // Every change a build command makes to the queue, done in Telegram order and
+  // before the cursor moves past its update: a crash after it replays the update
+  // onto the same job, and a crash before it replays the update onto a new one.
+  // Its answer is what the owner is told; nothing else is done here.
+  admit(update: TelegramUpdate): string | undefined {
+    const message = update.message;
+    const service = this.deps.build;
+    if (!message || !service || message.chat.type !== "private" || message.from?.id !== this.deps.ownerId) return undefined;
+    const command = this.typedCommand(message);
+    if (command.kind !== "build") return undefined;
+    if (command.action === "cancel") return service.cancel(command.id, this.deps.ownerId);
+    if (command.action !== "start") return undefined;
+    return service.submit({
+      source: `telegram:${this.deps.config.telegramToken?.split(":")[0] ?? ""}:${update.update_id}`,
+      ownerId: this.deps.ownerId,
+      chatId: message.chat.id,
+      ask: command.ask,
+    });
+  }
+
+  private build(command: Extract<Command, { kind: "build" }>, intake: string | undefined): string {
+    const service = this.deps.build;
+    if (!service) return "Building is off on this install.";
+    switch (command.action) {
+      case "forwarded":
+        return "A build starts only from a /build command you type yourself, not from a forwarded or inline-bot message.";
+      case "long":
+        return `Keep the request to ${BUILD_LIMITS.askChars} characters.`;
+      case "usage":
+        return "/build <what the skill should do> queues one; /build status <id> and /build cancel <id> follow it.";
+      case "status":
+        return service.status(command.id, this.deps.ownerId);
+      case "cancel":
+      case "start":
+        return intake ?? "That request was not saved, so nothing was queued.";
     }
   }
 
@@ -334,10 +388,15 @@ export class Bot {
           ready = true;
         }
         for (const update of updates) {
+          // A build command is saved first, so neither cursor passes an update
+          // whose effect was not written; a failure here polls the update again.
+          // Then the cursor, before handling: a crash must not replay a "yes"
+          // after restart.
+          const intake = this.admit(update);
+          // The live offset moves only once the saved cursor has.
+          this.deps.ledger.setSetting(cursor, String(update.update_id + 1));
           offset = update.update_id + 1;
-          // Saved before handling: a crash must not replay a "yes" after restart.
-          this.deps.ledger.setSetting(cursor, String(offset));
-          void this.handle(update);
+          void this.handle(update, intake);
         }
         pause = 1_000;
       } catch (err) {

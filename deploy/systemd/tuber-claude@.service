@@ -1,0 +1,59 @@
+[Unit]
+Description=Tuber's Claude Code launcher, for one call
+CollectMode=inactive-or-failed
+
+[Service]
+# The only account that holds the owner's Claude sign-in, in its own home. It
+# owns nothing of Tuber's and Tuber's account cannot read its home.
+User=tuber-claude
+Environment=TUBER_CLAUDE_BIN=/opt/tuber-claude/claude TUBER_CLAUDE_HOME=/var/lib/tuber-claude
+# Root-owned and read-only here: the file that says paid overage is off for this
+# token, which the call itself could otherwise write. Only the rollout writes it.
+Environment=TUBER_CLAUDE_OVERAGE_MARK=/etc/tuber-claude/no-overage
+LoadCredential=claude-token:/etc/tuber-claude/claude-token
+ExecStart=/opt/tuber/node/bin/node --disable-warning=ExperimentalWarning /opt/tuber/live/current/dist/src/build/launcher.js
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+# A job's 15 minutes, and a minute to start and end.
+RuntimeMaxSec=960
+# Start and stop are bounded too: the bot holds the next job for all three, and a minute.
+TimeoutStartSec=60
+TimeoutStopSec=60
+MemoryMax=2G
+MemorySwapMax=0
+TasksMax=256
+LimitCORE=0
+
+# Claude Code sees an empty root holding only what it needs to start and reach
+# the network, and its own home. The files and sockets of the agent, of the
+# browser and skill services and of the setup are not there.
+TemporaryFileSystem=/:ro
+BindReadOnlyPaths=-/usr -/lib -/lib64 -/bin -/sbin -/etc/ld.so.cache -/etc/ssl -/etc/ca-certificates -/etc/resolv.conf -/etc/hosts -/etc/nsswitch.conf -/etc/host.conf -/etc/localtime -/run/systemd/resolve -/opt/tuber -/opt/tuber-claude -/etc/tuber-claude
+BindPaths=/var/lib/tuber-claude
+# Private networks, the tailnet and the host's own link-local range are not
+# reachable. Naming Claude's own hosts needs the host firewall, by account: the
+# rollout adds it.
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

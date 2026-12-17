@@ -1,0 +1,254 @@
+import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { errorText, log } from "../log.js";
+import type { Chat } from "../telegram.js";
+import { EDITS_JSON_SCHEMA, parseEdits, patchDigest, renderPatch, skillPath, type Edits } from "./edits.js";
+import { cleanDiagnostics, editsDigest, type Checker } from "./check.js";
+import type { Launcher } from "./clients.js";
+import type { TeardownHold } from "./wire.js";
+import { BUILD_LIMITS } from "./limits.js";
+import { firstPrompt, repairPrompt } from "./prompt.js";
+import type { BuildQueue, Job } from "./queue.js";
+
+export interface BuildDeps {
+  queue: BuildQueue;
+  launcher: Launcher;
+  checker: Checker;
+  chat: Chat;
+  // Private patches are written here, one folder for each job.
+  stateDir: string;
+  // The job's whole time; the limit unless a test shortens it.
+  wallMs?: number;
+  // The release's own skills: examples to show Claude and slugs a build must not reuse.
+  skillsDir: string;
+  // The commit of main the offline check's image is pinned to by the rollout; a
+  // check that reports another is not a check of this release's tree.
+  base: string;
+  // How long the first wait is before a terminal write that failed is tried again.
+  retryMs?: number;
+  // Set by the clients when a service was lost with its end unseen; nothing starts meanwhile.
+  hold?: TeardownHold;
+  now?: () => number;
+}
+
+const plain = { plain: true } as const;
+
+
+// What the owner asks of the build route, and the loop that runs one job at a
+// time. Nothing here publishes: the end of a job is a checked patch kept
+// privately on this machine.
+export class BuildService {
+  private readonly running = new Map<string, AbortController>();
+
+  constructor(private readonly deps: BuildDeps) {}
+
+  private get now(): number {
+    return (this.deps.now ?? Date.now)();
+  }
+
+  private slugs(): string[] {
+    try {
+      return readdirSync(this.deps.skillsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
+    } catch {
+      return [];
+    }
+  }
+
+  submit(input: { source: string; ownerId: number; chatId: number; ask: string }): string {
+    // Saved before the owner is told: a restart must find the job.
+    const queued = this.deps.queue.enqueue(input, this.now);
+    if (queued.kind === "full") return `${BUILD_LIMITS.waiting} builds are already waiting. Cancel one with /build cancel <id>, or wait for one to finish.`;
+    const { job } = queued;
+    // A redelivered message whose job has ended is answered with how it ended.
+    if (queued.kind === "existing" && job.state !== "queued" && job.state !== "running") return `That message was already handled. ${this.describe(job)}`;
+    const same = queued.kind === "existing" ? "That request is already queued as " : "Queued as ";
+    return `${same}${job.id}. Claude Code will write a skill and it will be checked offline; nothing is published. /build status ${job.id} shows how it is going, /build cancel ${job.id} stops it.`;
+  }
+
+  status(id: string, ownerId: number): string {
+    const job = this.deps.queue.get(id, ownerId);
+    if (!job) return `I have no build ${id}.`;
+    return this.describe(job);
+  }
+
+  private describe(job: Job): string {
+    const calls = `${job.calls} of ${BUILD_LIMITS.calls} Claude calls used`;
+    switch (job.state) {
+      case "queued": {
+        const at = this.deps.queue.nextStart(this.now);
+        return at > this.now
+          ? `${job.id} is waiting: two builds have already started in the last day. It can start in about ${Math.ceil((at - this.now) / 3_600_000)} hours.`
+          : `${job.id} is waiting for its turn.`;
+      }
+      case "running":
+        return `${job.id} is running; ${calls}.`;
+      case "checked":
+        return `${job.id} is done: a checked patch is kept on this machine (sha256 ${job.digest?.slice(0, 16)}, checked against main at ${job.base?.slice(0, 12)}). Nothing is published. ${calls}.`;
+      case "cancelled":
+        return `${job.id} was cancelled; ${calls}.`;
+      case "failed":
+      case "stopped":
+        return `${job.id} ${job.state === "stopped" ? "was stopped" : "failed"}: ${job.reason} ${calls}.`;
+    }
+  }
+
+  cancel(id: string, ownerId: number): string {
+    const result = this.deps.queue.cancel(id, ownerId, this.now);
+    if (result.kind === "unknown") return `I have no build ${id}.`;
+    if (result.kind === "finished") return `${id} had already ended. ${this.describe(result.job)}`;
+    if (result.wasRunning) this.running.get(id)?.abort();
+    return `${id} is cancelled.`;
+  }
+
+  // The owner's own patch, for them to read on this machine.
+  patchPath(id: string): string {
+    return join(this.deps.stateDir, "builds", id, "patch.diff");
+  }
+
+  async tell(job: Job, text: string): Promise<void> {
+    await this.deps.chat.sendMessage(job.chatId, text, plain).catch((err) => log(`build message failed: ${errorText(err)}`));
+  }
+
+  // Runs until the signal: one job at a time, as the daily start limit allows.
+  async drain(signal: AbortSignal): Promise<void> {
+    let recovered = false;
+    while (!signal.aborted) {
+      try {
+        // Until a restart's leftovers are dealt with, nothing is claimed: a stuck
+        // running row would answer every claim with busy. A failure is tried again.
+        if (!recovered) {
+          // A call or guest of a job cut off by a restart is still held by the
+          // guard its dispatch saved.
+          for (const job of this.deps.queue.interrupted(this.now)) {
+            await this.tell(job, `${job.id} was interrupted by a restart. Its result is unknown, so it was not run again.`);
+          }
+          recovered = true;
+        }
+        if (this.deps.hold?.active(this.now)) {
+          await delay(5_000, undefined, { signal }).catch(() => {});
+          continue;
+        }
+        const claimed = this.deps.queue.claim(this.now);
+        if (claimed.kind === "job") await this.run(claimed.job, signal);
+        else await delay(5_000, undefined, { signal }).catch(() => {});
+      } catch (err) {
+        log(`build loop failed: ${errorText(err)}`);
+        await delay(5_000, undefined, { signal }).catch(() => {});
+      }
+    }
+  }
+
+  // The job's end is written until it holds, without the call being made again:
+  // a running row left behind would turn every later claim away. Only a stopping
+  // service gives up, and its restart finds the row.
+  private async record(id: string, state: "checked" | "failed" | "stopped", reason: string, kept: { digest: string; base: string } | undefined, outer?: AbortSignal): Promise<boolean> {
+    for (let wait = this.deps.retryMs ?? 1_000; ; wait = Math.min(wait * 2, 30_000)) {
+      try {
+        return this.deps.queue.finish(id, state, reason, this.now, kept);
+      } catch (err) {
+        log(`build ${id} could not be recorded: ${errorText(err)}`);
+        if (outer?.aborted) throw err;
+        await delay(wait, undefined, outer ? { signal: outer } : undefined).catch(() => {});
+      }
+    }
+  }
+
+  async run(job: Job, outer?: AbortSignal): Promise<void> {
+    const cancel = new AbortController();
+    this.running.set(job.id, cancel);
+    const wallMs = this.deps.wallMs ?? BUILD_LIMITS.wallMs;
+    // One clock for the whole job: Claude calls and the offline check share it.
+    const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(wallMs), ...(outer ? [outer] : [])]);
+    const started = this.now;
+    // A job cancelled by the owner stays cancelled, and they were told so; any
+    // other end is written here, so the job never stays running.
+    const end = async (state: "checked" | "failed" | "stopped", reason: string, kept?: { digest: string; base: string }): Promise<boolean> => {
+      if (!(await this.record(job.id, state, reason, kept, outer))) return false;
+      await this.tell(job, this.describe(this.deps.queue.get(job.id, job.ownerId)!));
+      return true;
+    };
+    const interrupted = () => (outer?.aborted ? "the service was stopping" : "it ran out of time");
+    try {
+      const taken = this.slugs();
+      const first = firstPrompt(job.ask, this.deps.skillsDir, taken);
+      let prompt = first;
+      for (;;) {
+        if (signal.aborted) return void (await end("stopped", `${interrupted()}.`));
+        if (!this.deps.queue.takeCall(job.id)) {
+          if (this.deps.queue.get(job.id, job.ownerId)?.state !== "running") return;
+          return void (await end("failed", `it did not pass its check in ${BUILD_LIMITS.calls} Claude calls.`));
+        }
+        const remaining = Math.max(1_000, wallMs - (this.now - started));
+        const reply = await this.deps.launcher({ prompt, schema: EDITS_JSON_SCHEMA, timeoutMs: remaining }, signal);
+        if (!reply.ok) {
+          // Quota, paid use, sign-in and time are final: no second try and no other provider.
+          if (reply.stop === "failed") return void (await end("failed", `Claude Code did not give a usable answer: ${reply.message}.`));
+          if (reply.stop === "cancelled") return void (await end("stopped", `${interrupted()}.`));
+          return void (await end("stopped", `${reply.message}. No other provider is tried.`));
+        }
+        const parsed = parseEdits(reply.output, new Set(taken));
+        if (!parsed.ok) {
+          prompt = repairPrompt(first, parsed.reason);
+          continue;
+        }
+        const check = await this.deps.checker(parsed.edits, signal);
+        if (signal.aborted) continue;
+        // A check that could not be made is nothing new files can fix: no call is spent on it.
+        if (!check.ok) return void (await end("stopped", `the offline check could not be made: ${check.message}.`));
+        if (check.base !== this.deps.base) return void (await end("stopped", "the offline check ran against a commit of main other than the one this release pins."));
+        if (check.editsDigest !== editsDigest(parsed.edits)) return void (await end("stopped", "the offline check did not report the files it was given."));
+        if (!check.passed) {
+          prompt = repairPrompt(first, `the offline check failed:\n${cleanDiagnostics(check.diagnostics)}`);
+          continue;
+        }
+        const digest = this.keep(job.id, parsed.edits, check.base, check.editsDigest);
+        if (!(await end("checked", "checked offline.", { digest, base: check.base }))) rmSync(join(this.deps.stateDir, "builds", job.id), { recursive: true, force: true });
+        return;
+      }
+    } catch (err) {
+      log(`build ${job.id} failed: ${errorText(err)}`);
+      await end("failed", "the build hit an internal error.");
+    } finally {
+      this.running.delete(job.id);
+    }
+  }
+
+  // The checked patch, with the commit of main and the digest of the bytes it was
+  // checked as, private to this account. Written aside and moved into place, so a
+  // stop never leaves a folder that looks whole.
+  private keep(id: string, edits: Edits, base: string, checkedDigest: string): string {
+    const builds = join(this.deps.stateDir, "builds");
+    const folder = join(builds, id);
+    const partial = `${folder}.tmp`;
+    rmSync(partial, { recursive: true, force: true });
+    mkdirSync(partial, { recursive: true, mode: 0o700 });
+    const patch = renderPatch(edits);
+    const digest = patchDigest(patch);
+    writeFileSync(join(partial, "patch.diff"), patch, { mode: 0o600 });
+    writeFileSync(
+      join(partial, "files.json"),
+      JSON.stringify({ slug: edits.slug, paths: edits.files.map((f) => skillPath(edits.slug, f.path)), base, checkedDigest, patchDigest: digest }),
+      { mode: 0o600 },
+    );
+    chmodSync(partial, 0o700);
+    renameSync(partial, folder);
+    return digest;
+  }
+}
+
+// Removes what is past its keeping time, and any patch folder that no job owns
+// or that was left half written by a stop. It needs no Claude call and no
+// service, so it runs whether or not the build route is on.
+export function expireBuilds(queue: BuildQueue, stateDir: string, now: number): void {
+  const builds = join(stateDir, "builds");
+  for (const id of queue.purge(now)) rmSync(join(builds, id), { recursive: true, force: true });
+  const owned = queue.patches();
+  let names: string[] = [];
+  try {
+    names = readdirSync(builds);
+  } catch {
+    return;
+  }
+  for (const name of names) if (!owned.has(name)) rmSync(join(builds, name), { recursive: true, force: true });
+}
