@@ -105,8 +105,9 @@ and, if it is not this repository, `TUBER_PUBLISH_REPO`. Then `/build diff <id>`
 sends you the whole patch in messages, and the last of them offers
 `/build publish <id> <first 8 or more characters of its digest>`. Nothing else
 shows that command. Only that typed command from you, in the private chat, after
-a preview whose last message was sent, with the digest of the patch you were
-shown, asks the publisher; a forwarded message, another chat, a wrong digest, a
+a preview whose last message was sent, sent after that last message and with
+the digest of the patch you were shown, asks the publisher; a patch holding text
+that looks like one of the bot's secrets is neither shown nor published; a forwarded message, another chat, a wrong digest, a
 preview that did not finish, or a patch that changed on disk since its check sends
 nothing.
 
@@ -119,7 +120,9 @@ shared key, for that digest and repository, and is under ten minutes old. Before
 it asks for any write access it uses a read-only installation token to read the
 repository's rulesets back, `main`, the open pull requests and the branch, and
 repeats the offline check through the check service on exactly those files,
-against the commit the patch names; it refuses unless the check passes. The write
+against the commit the patch names; it refuses unless the check passes. After the
+check it reads the permit's age, `main` and the rulesets again, and before it opens
+the draft it reads `main` and the branch once more. The write
 token is then asked for narrowed to the one repository with Contents and Pull
 requests write, and none that is broader is used. GitHub's address is fixed in
 the code, so the App's signed token goes nowhere else.
@@ -130,7 +133,7 @@ directly, and changes only by pull request with an approving review and the `tes
 check, which no one bypasses; no branch outside `tuber-auto/*` and no tag is
 created, moved or deleted; and GitHub says the App could bypass none of them. It
 also requires `main` to still be the commit the patch was checked against. It then
-makes one commit on that commit holding the new files as regular files, a branch
+makes one commit on that commit holding the new files as regular files, with fixed author, committer and date so that writing it again gives the same commit, a branch
 `tuber-auto/<job>-<digest>`, and one draft pull request into `main` whose
 description names the job and digest. It does not merge, mark ready, update `main`
 or deploy: a person reviews and merges, and the update timer installs merged
@@ -143,8 +146,10 @@ repository, branch, head commit, files and description) is reported, even if
 other content, a mode that is not a regular file, a pull request that is not this
 patch's, a closed pull request, or a second open draft from Tuber is left alone
 and refused. What you are told says what stands: nothing written, a branch that is
-public without its draft, a draft, or a result that is not known and may have made
-a branch public. Asking again is safe.
+public without its draft, a draft, or a result that is not known (which names the
+branch when it is public and only the draft is in doubt). A publisher that closes
+its connection without a word is a result that is not known, never nothing
+written. Asking again is safe.
 
 `deploy/github/README.md` says how the rulesets are applied. The disposable
 repository check, `node dist/test/publish-live.check.js` after `npm run build`

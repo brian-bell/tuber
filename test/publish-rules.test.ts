@@ -5,6 +5,7 @@ import { installationApi } from "../src/publish/github.js";
 import { POLICY } from "../src/publish/policy.js";
 import { verifyProtection } from "../src/publish/protection.js";
 import { PUBLISH_UNIT_SECONDS } from "../src/publish/limits.js";
+import { isolationSkip } from "./skill-service.js";
 import { APP_ID, FakeGitHub, INSTALLATION, PRIVATE, REPO } from "./github.js";
 
 // Intent: TUBE-40 part 3 "prepare repository rules and credential-free CI
@@ -97,4 +98,12 @@ test("the publisher's unit holds the App's key alone, with no other service's cr
   assert.match(socket, /^SocketMode=0600$/m);
   // The bot's own unit never names the App's key.
   assert.doesNotMatch(read("deploy/systemd/tuber.service"), /app-key|tuber-publish\/|PRIVATE KEY/);
+});
+
+// Intent: TUBE-40 part 3 "credential-free CI checks": a draft's transform never runs in a plain child beside the runner's token.
+test("hosted CI fails, not skips, when it cannot run generated code under the unit's directives", () => {
+  const ci = { GITHUB_ACTIONS: "true" };
+  assert.throws(() => isolationSkip(false, ci), /hosted CI must run generated code/);
+  assert.equal(isolationSkip(true, ci), false);
+  assert.equal(typeof isolationSkip(false, {}), "string");
 });

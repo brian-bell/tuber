@@ -75,6 +75,7 @@ export class FakeGitHub {
   readonly blobs = new Map<string, string>();
   // A mode other than a regular file, for a path, as a tree would report it.
   readonly modes = new Map<string, string>();
+  private stamps = 0;
   readonly trees = new Map<string, { base: string; entries: { path: string; sha: string }[] }>();
   readonly pulls: Record<string, any>[] = [];
   rulesets: Record<string, any>[] = Object.values(ruleset());
@@ -145,7 +146,7 @@ export class FakeGitHub {
     }
     if (method === "GET" && (m = /\/git\/commits\/([0-9a-f]{40})$/.exec(p))) {
       const c = this.commits.get(m[1]!);
-      return c ? [200, { tree: { sha: c.tree } }] : [404, {}];
+      return c ? [200, { tree: { sha: c.tree }, committer: { date: "2026-01-01T00:00:00Z" } }] : [404, {}];
     }
     if (method === "GET" && (m = /\/commits\/([0-9a-f]{40})$/.exec(p))) {
       const c = this.commits.get(m[1]!);
@@ -168,7 +169,7 @@ export class FakeGitHub {
       const state = url.searchParams.get("state");
       const page = Number(url.searchParams.get("page") ?? 1);
       const size = Number(url.searchParams.get("per_page") ?? 30);
-      const matching = this.pulls.filter((pr) => (state === "all" || pr.state === state) && (!head || head === `${REPO.split("/")[0]}:${pr.head.ref}`));
+      const matching = this.pulls.filter((pr) => (state === "all" || pr.state === state) && (!head || head === `${String(pr.head.repo?.full_name).split("/")[0]}:${pr.head.ref}`));
       return [200, matching.slice((page - 1) * size, page * size)];
     }
     if (method === "POST" && p === `/repos/${REPO}/git/blobs`) {
@@ -182,7 +183,9 @@ export class FakeGitHub {
       return [201, { sha: id }];
     }
     if (method === "POST" && p === `/repos/${REPO}/git/commits`) {
-      const id = sha(`commit ${JSON.stringify(body)}`);
+      // Like GitHub, a commit made without a committer date is stamped with the time it is made.
+      this.stamps += 1;
+      const id = sha(`commit ${JSON.stringify(body)}${body.committer?.date ? "" : this.stamps}`);
       const tree = this.trees.get(body.tree)!;
       this.commits.set(id, { parents: body.parents, tree: body.tree, files: tree.entries.map((e) => e.path) });
       const files = new Map(this.files.get(body.parents[0]) ?? []);

@@ -90,7 +90,8 @@ export function exchange(socketPath: string, request: string, options: WireOptio
     const answered = (): Wire => {
       const bytes = Buffer.concat(chunks);
       const end = bytes.indexOf(10);
-      if (bytes.length === 0) return { kind: "failed", reason: "missing" };
+      // Only a connection that was never made is a service that is not there; one that closed silently after the request was sent may have acted.
+      if (bytes.length === 0) return { kind: "failed", reason: connected ? "error" : "missing" };
       if (end !== bytes.length - 1) return { kind: "failed", reason: "unterminated" };
       return { kind: "line", line: bytes.subarray(0, end).toString("utf8") };
     };

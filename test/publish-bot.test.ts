@@ -7,7 +7,8 @@ import { Bot } from "../src/bot.js";
 import { editsDigest, type Checker } from "../src/build/check.js";
 import type { PublisherClient } from "../src/publish/client.js";
 import { BuildQueue } from "../src/build/queue.js";
-import { BuildService } from "../src/build/service.js";
+import { BuildService, messagePieces } from "../src/build/service.js";
+import { registerSecret } from "../src/log.js";
 import { setupBuild } from "../src/build/setup.js";
 import { Ledger } from "../src/ledger.js";
 import { DeleteGate } from "../src/gate.js";
@@ -109,7 +110,7 @@ test("publication is off unless TUBER_PUBLISH is confirm-diff with a long enough
   for (const [name, env, on] of cases) {
     const { build, stop } = setupBuild(config(env), freshLedger(), new FakeChat());
     assert.ok(build, name);
-    assert.equal((await build.publish("bj_000000000000", OWNER, "abcdef12")) !== "Publishing is off on this install.", on, name);
+    assert.equal((await build.publish("bj_000000000000", OWNER, "abcdef12", 1)) !== "Publishing is off on this install.", on, name);
     stop();
   }
 });
@@ -161,15 +162,37 @@ test("a confirmation before the patch was shown whole, or after a preview that d
   s.chat.sendMessage = send;
   await s.bot.handle(s.chat.says(command));
   assert.match(s.chat.texts.at(-1)!, /You have not been shown .* patch yet/);
-  assert.equal(s.queue.previewed(id, digest), false);
+  assert.equal(s.queue.previewed(id, digest, 1_000_000), false);
 
   assert.equal(s.sent.length, 0);
   assert.equal(s.github.seen.length, 0);
 
   await shown(s, id);
-  assert.equal(s.queue.previewed(id, digest), true);
+  assert.equal(s.queue.previewed(id, digest, 1_000_000), true);
   await s.bot.handle(s.chat.says(command));
   assert.match(s.chat.texts.at(-1)!, /Opened the draft pull request/);
+});
+
+test("a confirmation sent before the preview's last message, even if queued behind it, publishes nothing", async () => {
+  const s = setup();
+  const { id, digest } = await checked(s);
+  // Typed while the diff is still arriving: its message number comes before the preview's last message.
+  const early = s.chat.says(`/build publish ${id} ${digest.slice(0, 8)}`);
+  await shown(s, id);
+  await s.bot.handle(early);
+
+  assert.match(s.chat.texts.at(-1)!, /You have not been shown .* patch yet/);
+  assert.equal(s.sent.length, 0);
+  await s.bot.handle(s.chat.says(`/build publish ${id} ${digest.slice(0, 8)}`));
+  assert.match(s.chat.texts.at(-1)!, /Opened the draft pull request/);
+});
+
+test("a character outside the basic plane is never cut in two between messages", () => {
+  const text = `a${"\u{1F600}".repeat(4)}`;
+  const pieces = messagePieces(text, 4);
+  assert.deepEqual(pieces, ["a\u{1F600}", "\u{1F600}\u{1F600}", "\u{1F600}"]);
+  assert.equal(pieces.join(""), text);
+  assert.ok(pieces.every((piece) => !/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/.test(piece)));
 });
 
 test("a patch that cannot be published is shown but never counts as the preview of one", async () => {
@@ -177,7 +200,7 @@ test("a patch that cannot be published is shown but never counts as the preview 
   const { id } = await checked(s);
   const messages = await shown(s, id);
   assert.equal(messages.at(-1)!.startsWith("That was the whole patch"), false);
-  assert.equal(s.queue.previewed(id, s.queue.get(id, OWNER)!.digest!), false);
+  assert.equal(s.queue.previewed(id, s.queue.get(id, OWNER)!.digest!, 1_000_000), false);
 });
 
 test("only the owner's own typed confirmation naming the right digest reaches the publisher", async () => {
@@ -199,7 +222,7 @@ test("only the owner's own typed confirmation naming the right digest reaches th
   await s.bot.handle(s.chat.says(`/build publish ${id}`));
   await s.bot.handle(s.chat.says(`/build publish bj_000000000000 ${digest.slice(0, 8)}`));
   await s.bot.handle(s.chat.says(`please publish ${id} ${digest.slice(0, 8)}`));
-  const other = s.build.publish(id, OWNER + 1, digest.slice(0, 8));
+  const other = s.build.publish(id, OWNER + 1, digest.slice(0, 8), 1_000_000);
 
   assert.equal(await other, `I have no checked build ${id}.`);
   assert.equal(s.sent.length, 0);
@@ -214,7 +237,7 @@ test("a patch changed on disk after its check is never sent", async () => {
   await shown(s, id);
   writeFileSync(s.build.patchPath(id), "diff --git a/src/bot.ts b/src/bot.ts\n");
 
-  assert.match(await s.build.publish(id, OWNER, digest.slice(0, 8)), /not the one that was checked, so nothing was sent/);
+  assert.match(await s.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), /not the one that was checked, so nothing was sent/);
   assert.equal(s.sent.length, 0);
   assert.deepEqual(s.build.diff(id, OWNER), { messages: [`The patch for ${id} is no longer here or is not the one that was checked.`], previewable: false });
 });
@@ -233,7 +256,7 @@ test("an unknown result is asked about again and a send in progress is not sent 
   });
   const { id, digest } = await checked(s);
   await shown(s, id);
-  const ask = () => s.build.publish(id, OWNER, digest.slice(0, 8));
+  const ask = () => s.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000);
 
   assert.match(await ask(), /not known \(the publisher did not answer\)\. A branch may already be public\. Asking again reads GitHub first and never opens a second draft/);
   const second = ask();
@@ -248,9 +271,9 @@ test("a refusal from the publisher is told as it is, and a patch it refuses may 
   const { id, digest } = await checked(s);
   await shown(s, id);
 
-  assert.equal(await s.build.publish(id, OWNER, digest.slice(0, 8)), `Nothing was published for ${id}: publication is off: the App could bypass ruleset main.`);
+  assert.equal(await s.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), `Nothing was published for ${id}: publication is off: the App could bypass ruleset main.`);
   assert.equal(s.queue.publication(id)!.state, "refused");
-  assert.notEqual(await s.build.publish(id, OWNER, digest.slice(0, 8)), `${id} is being published now; ask again in a few minutes.`);
+  assert.notEqual(await s.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), `${id} is being published now; ask again in a few minutes.`);
 });
 
 test("a branch that is public without its draft is told as that, and survives a restart to be completed", async () => {
@@ -262,19 +285,19 @@ test("a branch that is public without its draft is told as that, and survives a 
   await shown(first, id);
   github.drop = (method, path) => (method === "POST" && path.endsWith("/pulls") ? "before" : undefined);
 
-  const said = await first.build.publish(id, OWNER, digest.slice(0, 8));
+  const said = await first.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000);
 
-  assert.match(said, /^A branch for bj_[0-9a-f]{12} is already public on GitHub, https:\/\/github\.com\/brian-bell\/tuber\/tree\/tuber-auto\/bj_[0-9a-f]{12}-[0-9a-f]{12}, but its draft pull request is not open: .*may or may not/);
+  assert.match(said, /^The result of publishing bj_[0-9a-f]{12} is not known .* Its branch is public, https:\/\/github\.com\/brian-bell\/tuber\/tree\/tuber-auto\/bj_[0-9a-f]{12}-[0-9a-f]{12}, and whether the draft pull request exists is not known/);
   assert.equal(github.pulls.length, 0);
   await first.bot.handle(first.chat.says(`/build status ${id}`));
-  assert.match(first.chat.texts.at(-1)!, /A branch is public on GitHub, .*with no draft pull request yet/);
+  assert.match(first.chat.texts.at(-1)!, /its branch is public, https:\/\/github\.com\/.*tuber-auto\/.*, and whether a draft exists is not known/);
   first.store.close();
 
   // The service restarts: the job, the owner's preview and what happened are in the ledger, and GitHub says the rest.
   github.drop = () => undefined;
   const second = setup({ ledger: Ledger.open(dir), state, github });
-  assert.equal(second.queue.publication(id)!.state, "branch");
-  assert.match(await second.build.publish(id, OWNER, digest.slice(0, 8)), /^Opened the draft pull request/);
+  assert.equal(second.queue.publication(id)!.state, "unknown");
+  assert.match(await second.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), /^Opened the draft pull request/);
   assert.equal(github.pulls.length, 1);
   assert.equal(github.refs.size, 2);
   second.store.close();
@@ -301,8 +324,46 @@ test("a lost answer from the publisher is told as unknown with a branch possibly
   const { id, digest } = await checked(s);
   await shown(s, id);
 
-  assert.match(await s.build.publish(id, OWNER, digest.slice(0, 8)), /not known .*a branch may already be public/);
+  assert.match(await s.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), /not known .*a branch may already be public/);
   lose = false;
-  assert.match(await s.build.publish(id, OWNER, digest.slice(0, 8)), /^Found the draft pull request/);
+  assert.match(await s.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), /^Found the draft pull request/);
   assert.equal(github.pulls.length, 1);
+});
+
+// Intent: TUBE-53 review, "a restart after a write with unknown outcome": a send the publisher took, whose
+// answer never came back, is asked about again after the service restarts, and still yields one draft.
+test("a send whose answer never came back is asked again after a restart and yields one draft", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
+  const state = mkdtempSync(join(tmpdir(), "tuber-state-"));
+  const github = new FakeGitHub();
+  const lost: PublisherClient = async () => ({ ok: false, kind: "unknown", reason: "the publisher ended without an answer, so a branch may already be public" });
+  const first = setup({ ledger: Ledger.open(dir), state, github, client: lost });
+  const { id, digest } = await checked(first);
+  await shown(first, id);
+  assert.match(await first.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), /not known/);
+  first.store.close();
+
+  const second = setup({ ledger: Ledger.open(dir), state, github });
+  assert.equal(second.queue.publication(id)!.state, "unknown");
+  // The owner's preview survived the restart, and a stale "sending" row does not hold the job.
+  assert.match(await second.build.publish(id, OWNER, digest.slice(0, 8), 1_000_000), /^Opened the draft pull request/);
+  assert.equal(github.pulls.length, 1);
+});
+
+// Intent: the approved plan's "preview" means the owner sees what would be public, so text the bot knows to
+// be one of its secrets is never sent in a message nor published. Last, since a registered secret stays registered.
+test("a patch holding a secret the bot knows is neither shown nor published", async () => {
+  const s = setup();
+  const { id, digest } = await checked(s);
+  const secret = goodPatch().match(/First links/)![0];
+  registerSecret(secret);
+
+  const messages = await shown(s, id);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0]!, /looks like one of my secrets/);
+  assert.equal(messages[0]!.includes(secret), false);
+  await s.bot.handle(s.chat.says(`/build publish ${id} ${digest.slice(0, 8)}`));
+  assert.match(s.chat.texts.at(-1)!, /not been shown|looks like one of my secrets/);
+  assert.equal(s.sent.length, 0);
+  assert.equal(s.github.seen.length, 0);
 });

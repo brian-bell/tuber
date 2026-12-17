@@ -23,8 +23,9 @@ export type PublishReply =
   | { ok: true; url: string; number: number; branch: string; created: boolean }
   // Nothing was written, or what was written is left as it is.
   | { ok: false; kind: "refused"; reason: string }
-  // A write's outcome could not be read back; asking again reads, never replays.
-  | { ok: false; kind: "unknown"; reason: string }
+  // A write's outcome could not be read back; asking again reads, never replays. The branch is
+  // named when it is public and its draft is the part that is not known.
+  | { ok: false; kind: "unknown"; reason: string; branch?: string }
   // The branch is public and verified, and the draft is not open.
   | { ok: false; kind: "branch"; branch: string; reason: string };
 
@@ -65,13 +66,19 @@ export class Publisher {
       if (!permit.ok) throw new Refuse(permit.reason);
       job = permit.permit.job;
       if (permit.permit.slug !== patch.edits.slug) throw new Refuse("the permit is for a different skill");
-      reply = { ok: true, ...(await this.send(permit.permit, patch.edits, patch.digest, progress)) };
+      const fresh = () => {
+        const again = checkPermit(this.deps.permitKey, request.data.permit, { digest: patch.digest, repo: this.deps.repo }, (this.deps.now ?? Date.now)());
+        if (!again.ok) throw new Refuse(again.reason);
+      };
+      reply = { ok: true, ...(await this.send(permit.permit, patch.edits, patch.digest, progress, fresh)) };
     } catch (err) {
       const reason =
         err instanceof Refuse || err instanceof Unknown || err instanceof Ambiguous
           ? err.message
           : "publishing failed before its result was known; asking again reads GitHub first";
-      if (progress.branch) reply = { ok: false, kind: "branch", branch: progress.branch, reason };
+      // A pull request that may exist is not a draft known to be missing.
+      if (progress.branch && err instanceof Unknown) reply = { ok: false, kind: "unknown", reason, branch: progress.branch };
+      else if (progress.branch) reply = { ok: false, kind: "branch", branch: progress.branch, reason };
       else reply = { ok: false, kind: err instanceof Refuse ? "refused" : "unknown", reason };
     }
     try {
@@ -82,7 +89,7 @@ export class Publisher {
     return reply;
   }
 
-  private async send(permit: Permit, edits: Edits, digest: string, progress: { branch?: string }) {
+  private async send(permit: Permit, edits: Edits, digest: string, progress: { branch?: string }, fresh: () => void) {
     const repo = this.deps.repo;
     const read = await this.deps.api("read").catch(() => {
       throw new Refuse("the App's installation token could not be made as narrow as asked");
@@ -96,7 +103,9 @@ export class Publisher {
 
     // What already exists is reported whatever main has done since.
     if (found.own) {
-      const sha = String(obj(found.own.head).sha);
+      // The branch itself is read, not taken from the pull request's own account of it.
+      const sha = await this.branchHead(read, repo, branch);
+      if (sha === undefined || sha !== obj(found.own.head).sha) throw new Refuse("the draft's branch is not at the commit the draft names; it is left alone");
       await this.verifyBranch(read, repo, sha, permit.base, edits, paths);
       progress.branch = branch;
       return { ...this.exact(found.own, branch, sha, permit.job, digest), created: false };
@@ -109,11 +118,7 @@ export class Publisher {
     // Only one draft from Tuber is open at a time.
     if (found.others > 0) throw new Refuse("another draft from Tuber is still open; close or merge it first");
 
-    const main = await read.get(`/repos/${repo}/git/ref/heads/main`);
-    const head = obj(obj(main.json).object).sha;
-    if (main.status !== 200 || typeof head !== "string") throw new Refuse("main cannot be read");
-    // The check ran against this commit; a patch is not carried onto another.
-    if (head !== permit.base) throw new Refuse("main has moved since this patch was checked; build it again");
+    const head = await this.mainIsBase(read, repo, permit.base);
     if (sha === undefined) {
       const slug = await read.get(`/repos/${repo}/contents/src/skills/generated/${edits.slug}?ref=${head}`);
       if (slug.status !== 404) throw new Refuse(`a skill named ${edits.slug} already exists on main`);
@@ -126,6 +131,12 @@ export class Publisher {
     if (check.base !== permit.base) throw new Refuse("the offline check ran against another commit of main than the patch's");
     if (check.editsDigest !== editsDigest(edits)) throw new Refuse("the offline check did not report the files in the patch");
 
+    // The check can take longer than the permit lives and than GitHub stays as it was.
+    fresh();
+    await this.mainIsBase(read, repo, permit.base);
+    const again = await verifyProtection(read, repo);
+    if (!again.ok) throw new Refuse(`publication is off: ${again.reason}`);
+
     const write = await this.deps.api("write").catch(() => {
       throw new Refuse("the App's installation token could not be made as narrow as asked");
     });
@@ -134,8 +145,20 @@ export class Publisher {
       await this.verifyBranch(read, repo, sha, permit.base, edits, paths);
       progress.branch = branch;
     }
+    // The ref and base the draft will name are what they were verified to be, read last.
+    await this.mainIsBase(read, repo, permit.base);
+    if ((await this.branchHead(read, repo, branch)) !== sha) throw new Unknown("the branch changed before the draft was opened; ask again to find out");
     const opened = await this.openDraft(read, write, repo, branch, sha, permit.job, digest, edits.slug, paths);
     return { ...this.exact(opened, branch, sha, permit.job, digest), created: true };
+  }
+
+  // The check ran against this commit; a patch is not carried onto another.
+  private async mainIsBase(api: Api, repo: string, base: string): Promise<string> {
+    const main = await api.get(`/repos/${repo}/git/ref/heads/main`);
+    const head = obj(obj(main.json).object).sha;
+    if (main.status !== 200 || typeof head !== "string") throw new Refuse("main cannot be read");
+    if (head !== base) throw new Refuse("main has moved since this patch was checked; build it again");
+    return head;
   }
 
   // The pull request is this publication's open draft, on this repository's own branch, at this head.
@@ -167,7 +190,8 @@ export class Publisher {
       if (got.json.length < 100) break;
       if (page === 10) throw new Refuse("there are too many open pull requests to account for");
     }
-    const mine = open.filter((pr) => String(obj(pr.head).ref).startsWith(BRANCH_PREFIX));
+    // Only the publisher's own branches count; a fork's branch of the same name is not its draft.
+    const mine = open.filter((pr) => String(obj(pr.head).ref).startsWith(BRANCH_PREFIX) && obj(obj(pr.head).repo).full_name === repo);
     const same = mine.filter((pr) => obj(pr.head).ref === branch);
     const own = same.find((pr) => obj(obj(pr.head).repo).full_name === repo && typeof pr.body === "string" && pr.body.includes(marker(job, digest)));
     if (same.length > 0 && !own) throw new Refuse("a pull request exists for that branch name but is not this publication; it is left alone");
@@ -191,9 +215,11 @@ export class Publisher {
   private async createBranch(read: Api, write: Api, repo: string, branch: string, base: string, edits: Edits, paths: string[]): Promise<string> {
     const baseCommit = await read.get(`/repos/${repo}/git/commits/${base}`);
     const baseTree = obj(obj(baseCommit.json).tree).sha;
-    if (baseCommit.status !== 200 || typeof baseTree !== "string") throw new Refuse("the checked commit cannot be read");
+    const stamp = obj(obj(baseCommit.json).committer).date;
+    if (baseCommit.status !== 200 || typeof baseTree !== "string" || typeof stamp !== "string") throw new Refuse("the checked commit cannot be read");
     const tree: { path: string; mode: "100644"; type: "blob"; sha: string }[] = [];
-    // Objects written before the branch exists reach nothing: an uncertain one is simply written again.
+    // Objects written before the branch exists reach nothing: an uncertain one is simply written again. The
+    // commit's author and date are fixed, since GitHub would stamp the time otherwise and a repeat would be another commit.
     for (const [i, file] of edits.files.entries()) {
       const blob = await this.write(write, `/repos/${repo}/git/blobs`, { content: file.content, encoding: "utf-8" });
       const sha = obj(blob.json).sha;
@@ -203,7 +229,7 @@ export class Publisher {
     const made = await this.write(write, `/repos/${repo}/git/trees`, { base_tree: baseTree, tree });
     const treeSha = obj(made.json).sha;
     if (made.status !== 201 || typeof treeSha !== "string") throw new Refuse("GitHub did not accept the tree");
-    const commit = await this.write(write, `/repos/${repo}/git/commits`, { message: `feat(skills): add ${edits.slug}\n\nBuilt by Tuber from an owner request and checked offline.`, tree: treeSha, parents: [base] });
+    const commit = await this.write(write, `/repos/${repo}/git/commits`, { message: `feat(skills): add ${edits.slug}\n\nBuilt by Tuber from an owner request and checked offline.`, tree: treeSha, parents: [base], author: { name: "Tuber", email: "tuber@users.noreply.github.com", date: stamp }, committer: { name: "Tuber", email: "tuber@users.noreply.github.com", date: stamp } });
     const commitSha = obj(commit.json).sha;
     if (commit.status !== 201 || typeof commitSha !== "string") throw new Refuse("GitHub did not accept the commit");
     try {

@@ -21,7 +21,8 @@ const JOB = "bj_0123456789ab";
 function setup(github = new FakeGitHub(), edits: Edits = goodEdits()) {
   const audit: Record<string, unknown>[] = [];
   const checks: Edits[] = [];
-  const state: { check: (edits: Edits) => CheckReply; audit: (line: Record<string, unknown>) => void } = {
+  const state: { check: (edits: Edits) => CheckReply; audit: (line: Record<string, unknown>) => void; now: number } = {
+    now: NOW,
     check: (e) => ({ ok: true, passed: true, diagnostics: "", base: github.base, editsDigest: editsDigest(e) }),
     audit: (line) => void audit.push(line),
   };
@@ -29,7 +30,7 @@ function setup(github = new FakeGitHub(), edits: Edits = goodEdits()) {
   const publisher = new Publisher({
     repo: REPO,
     permitKey: KEY,
-    now: () => NOW,
+    now: () => state.now,
     check,
     audit: (line) => state.audit(line),
     api: (access) => installationApi({ apiUrl: "https://api.github.test", appId: APP_ID, installationId: INSTALLATION, privateKey: PRIVATE, repo: REPO }, NOW, github.fetch, access),
@@ -123,7 +124,9 @@ test("an existing draft is found even when main has since moved, but a branch wi
 
   const half = setup();
   half.github.drop = (method, path) => (method === "POST" && path.endsWith("/pulls") ? "before" : undefined);
-  assert.equal(kindOf(await half.publisher.publish(half.request())), "branch");
+  // Whether the draft exists is not known, and that is not told as its being missing.
+  const lost = await half.publisher.publish(half.request());
+  assert.deepEqual([kindOf(lost), (lost as { branch: string }).branch], ["unknown", half.branch]);
   half.github.drop = () => undefined;
   half.github.refs.set("refs/heads/main", "9".repeat(40));
   const stale = await half.publisher.publish(half.request());
@@ -159,8 +162,8 @@ test("a blob, tree or commit whose answer was lost is written again, which chang
 test("a branch or draft that never reached GitHub is told as it stands, and asking again completes exactly one draft", async () => {
   const cases: [string, string][] = [
     ["/git/refs", "unknown"],
-    // The branch is public and the draft is not: said as that.
-    ["/pulls", "branch"],
+    // The branch is public and whether the draft exists is not known: said as that.
+    ["/pulls", "unknown"],
   ];
   for (const [lost, kind] of cases) {
     const { github, publisher, request, branch } = setup();
@@ -168,7 +171,7 @@ test("a branch or draft that never reached GitHub is told as it stands, and aski
     const first = await publisher.publish(request());
     assert.equal(kindOf(first), kind, lost);
     assert.match(reasonOf(first), /may or may not/, lost);
-    if (kind === "branch") assert.equal((first as { branch: string }).branch, branch);
+    if (lost === "/pulls") assert.equal((first as { branch: string }).branch, branch);
 
     github.drop = () => undefined;
     const second = await publisher.publish(request());
@@ -221,7 +224,7 @@ test("an open draft of another patch stops a second, and a branch with other con
 
 test("a pull request that is not exactly this publication's draft is left alone, whichever way it differs", async () => {
   const changes: [string, (pr: Record<string, any>) => void, RegExp][] = [
-    ["a head from another repository", (pr) => (pr.head.repo = { full_name: "someone/fork" }), /not this publication/],
+    ["a head from another repository", (pr) => (pr.head.repo = { full_name: "someone/fork" }), /./],
     ["a body that names another patch", (pr) => (pr.body = pr.body.replace(/tuber-publication \S+ /, "tuber-publication bj_ffffffffffff ")), /not this publication/],
     ["a head that moved", (pr) => (pr.head.sha = "e".repeat(40)), /./],
     ["no longer a draft", (pr) => (pr.draft = false), /not its open draft/],
@@ -352,4 +355,50 @@ test("every publication leaves one audit line without a patch or token, and a fa
   const again = await publisher.publish(request());
   assert.equal(again.ok, true);
   assert.equal(github.pulls.length, 1);
+});
+
+// Intent: TUBE-53 review, "revalidate expiry, base and protection after the offline check" and
+// "recheck the intended ref and base before the draft write".
+test("what the offline check outlasts is read again before a write token is asked for", async () => {
+  const cases: [string, (s: ReturnType<typeof setup>) => void, RegExp][] = [
+    ["the permit expiring", (s) => (s.state.now += 11 * 60_000), /permit has expired/],
+    ["main moving", (s) => s.github.refs.set("refs/heads/main", "9".repeat(40)), /main has moved/],
+    ["a ruleset being deleted", (s) => s.github.rulesets.splice(0), /publication is off/],
+  ];
+  for (const [name, change, reason] of cases) {
+    const s = setup();
+    const answer = s.state.check;
+    s.state.check = (e) => (change(s), answer(e));
+    const reply = await s.publisher.publish(s.request());
+    assert.equal(kindOf(reply), "refused", name);
+    assert.match(reasonOf(reply), reason, name);
+    assert.equal(tokens(s.github).length, 1, name);
+    assert.equal(s.github.refs.size, 1, name);
+    assert.equal(s.github.pulls.length, 0, name);
+  }
+});
+
+test("an existing draft is reported only when its branch is really at the commit it names", async () => {
+  const { github, publisher, request, branch } = setup();
+  await publisher.publish(request());
+  github.refs.set(`refs/heads/${branch}`, "d".repeat(40));
+  const reply = await publisher.publish(request());
+  assert.equal(reply.ok, false);
+  assert.match(reasonOf(reply), /not at the commit the draft names/);
+});
+
+test("an open pull request from another repository's branch of that kind is not a draft of Tuber's", async () => {
+  const { github, publisher, request } = setup();
+  github.pulls.push({ number: 50, state: "open", draft: true, head: { ref: "tuber-auto/elsewhere", repo: { full_name: "someone/fork" } }, base: { ref: "main" } });
+  const reply = await publisher.publish(request());
+  assert.equal(reply.ok, true);
+});
+
+test("a commit written twice after a lost answer is the same commit", async () => {
+  const { github, publisher, request } = setup();
+  github.drop = (method, path, nth) => (method === "POST" && path.endsWith("/git/commits") && nth === 1 ? "after" : undefined);
+  const reply = await publisher.publish(request());
+  assert.equal(reply.ok, true);
+  // GitHub stamps the time on a commit with no date of its own, so the request names one.
+  assert.equal(github.commits.size, 2);
 });

@@ -7,7 +7,7 @@ import type { PublisherClient } from "../publish/client.js";
 import { PREVIEW_PIECES, PREVIEW_PIECE_CHARS, PUBLISH_WAIT_MS } from "../publish/limits.js";
 import { readPatch } from "../publish/patch.js";
 import type { PublishReply } from "../publish/publisher.js";
-import { errorText, log } from "../log.js";
+import { errorText, log, redact } from "../log.js";
 import type { Chat } from "../telegram.js";
 import { EDITS_JSON_SCHEMA, parseEdits, patchDigest, renderPatch, skillPath, type Edits } from "./edits.js";
 import { cleanDiagnostics, editsDigest, type Checker } from "./check.js";
@@ -51,6 +51,18 @@ const plain = { plain: true } as const;
 // What the owner asks of the build route, and the loop that runs one job at a
 // time. Nothing here publishes: the end of a job is a checked patch kept
 // privately on this machine.
+// The text in pieces a message can hold, never cut between the two halves of a character outside the basic plane.
+export function messagePieces(text: string, size = PREVIEW_PIECE_CHARS): string[] {
+  const pieces: string[] = [];
+  for (let at = 0; at < text.length; ) {
+    let end = Math.min(at + size, text.length);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end -= 1;
+    pieces.push(text.slice(at, end));
+    at = end;
+  }
+  return pieces;
+}
+
 export class BuildService {
   private readonly running = new Map<string, AbortController>();
 
@@ -101,7 +113,7 @@ export class BuildService {
         const publication = this.deps.queue.publication(job.id);
         if (publication?.state === "published") return `${kept} A draft pull request was opened: ${publication.url} ${calls}.`;
         if (publication?.state === "branch") return `${kept} A branch is public on GitHub, ${publication.url}, with no draft pull request yet. ${calls}.`;
-        if (publication?.state === "unknown") return `${kept} Publishing was tried and its result is not known; a branch may be public. ${calls}.`;
+        if (publication?.state === "unknown") return `${kept} Publishing was tried and its result is not known; ${publication.url ? `its branch is public, ${publication.url}, and whether a draft exists is not known` : "a branch may be public"}. ${calls}.`;
         if (!this.deps.publish) return `${kept} Nothing is published. ${calls}.`;
         // The command to publish is in the last message of the preview, not here.
         return `${kept} Nothing is public yet. /build diff ${job.id} shows the whole patch, and its last message says how to publish it. ${calls}.`;
@@ -135,8 +147,9 @@ export class BuildService {
     if (!job || job.state !== "checked") return { messages: [`I have no checked build ${id}.`], previewable: false };
     const patch = this.readKept(job);
     if (patch === undefined) return { messages: [`The patch for ${id} is no longer here or is not the one that was checked.`], previewable: false };
-    const pieces: string[] = [];
-    for (let at = 0; at < patch.length; at += PREVIEW_PIECE_CHARS) pieces.push(patch.slice(at, at + PREVIEW_PIECE_CHARS));
+    // A secret the bot knows is never put in a message, and so is never part of what is shown or published.
+    if (redact(patch) !== patch) return { messages: [`${id}'s patch holds text that looks like one of my secrets, so I will not show or publish it.`], previewable: false };
+    const pieces = messagePieces(patch);
     const head = `${id}: ${patch.length} characters in ${pieces.length} messages, sha256 ${job.digest}`;
     const publishable = this.deps.publish !== undefined && readPatch(patch).ok && pieces.length <= PREVIEW_PIECES;
     if (!publishable) return { messages: [head, ...pieces], previewable: false };
@@ -164,16 +177,17 @@ export class BuildService {
 
   // The owner's typed confirmation: the first characters of the digest of the patch
   // they were shown whole. Nothing but a draft pull request can come of it.
-  async publish(id: string, ownerId: number, digest: string): Promise<string> {
+  async publish(id: string, ownerId: number, digest: string, messageId: number): Promise<string> {
     const publication = this.deps.publish;
     if (!publication) return "Publishing is off on this install.";
     const job = this.deps.queue.get(id, ownerId);
     if (!job || job.state !== "checked" || !job.digest || !job.base) return `I have no checked build ${id}.`;
     if (!job.digest.startsWith(digest)) return `That is not the start of ${id}'s digest. /build diff ${id} shows it.`;
     // The approved choice is to confirm the checked diff: this one has to have been shown, whole, first.
-    if (!this.deps.queue.previewed(id, job.digest)) return `You have not been shown ${id}'s patch yet. /build diff ${id} shows it, and its last message says how to publish it.`;
+    if (!this.deps.queue.previewed(id, job.digest, messageId)) return `You have not been shown ${id}'s patch yet. /build diff ${id} shows it, and its last message says how to publish it.`;
     const patch = this.readKept(job);
     if (patch === undefined) return `The patch for ${id} is no longer here or is not the one that was checked, so nothing was sent.`;
+    if (redact(patch) !== patch) return `${id}'s patch holds text that looks like one of my secrets, so nothing was sent.`;
     const begun = this.deps.queue.beginPublish(id, this.now);
     if (begun.kind === "published") return `${id} already has its draft pull request: ${begun.url}`;
     if (begun.kind === "busy") return `${id} is being published now; ask again in a few minutes.`;
@@ -195,10 +209,10 @@ export class BuildService {
       this.deps.queue.endPublish(id, "branch", { url, reason: reply.reason }, this.now);
       return `A branch for ${id} is already public on GitHub, ${url}, but its draft pull request is not open: ${reply.reason}. Asking again reads GitHub first and opens the draft only if it is safe to.`;
     }
-    this.deps.queue.endPublish(id, reply.kind, { reason: reply.reason }, this.now);
-    return reply.kind === "refused"
-      ? `Nothing was published for ${id}: ${reply.reason}.`
-      : `The result of publishing ${id} is not known (${reply.reason}). A branch may already be public. Asking again reads GitHub first and never opens a second draft.`;
+    const branchUrl = reply.kind === "unknown" && reply.branch ? `https://github.com/${publication.repo}/tree/${reply.branch}` : "";
+    this.deps.queue.endPublish(id, reply.kind, { reason: reply.reason, ...(branchUrl ? { url: branchUrl } : {}) }, this.now);
+    if (reply.kind === "refused") return `Nothing was published for ${id}: ${reply.reason}.`;
+    return `The result of publishing ${id} is not known (${reply.reason}). ${branchUrl ? `Its branch is public, ${branchUrl}, and whether the draft pull request exists is not known.` : "A branch may already be public."} Asking again reads GitHub first and never opens a second draft.`;
   }
 
   async tell(job: Job, text: string): Promise<void> {

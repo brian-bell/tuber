@@ -7,10 +7,13 @@ import type { PublishReply, PublishRequest } from "./publisher.js";
 // well: its line is parsed, and anything else is an unknown result, which is
 // asked about again and never taken as a failure that may be repeated blindly.
 
+const BRANCH = z.string().regex(/^tuber-auto\/[A-Za-z0-9_.-]{1,80}$/);
+
 const REPLY = z.union([
   z.strictObject({ ok: z.literal(true), url: z.string().url().max(300), number: z.number().int(), branch: z.string().max(100), created: z.boolean() }),
-  z.strictObject({ ok: z.literal(false), kind: z.enum(["refused", "unknown"]), reason: z.string().max(300) }),
-  z.strictObject({ ok: z.literal(false), kind: z.literal("branch"), branch: z.string().regex(/^tuber-auto\/[A-Za-z0-9_.-]{1,80}$/), reason: z.string().max(300) }),
+  z.strictObject({ ok: z.literal(false), kind: z.literal("refused"), reason: z.string().max(300) }),
+  z.strictObject({ ok: z.literal(false), kind: z.literal("unknown"), reason: z.string().max(300), branch: BRANCH.optional() }),
+  z.strictObject({ ok: z.literal(false), kind: z.literal("branch"), branch: BRANCH, reason: z.string().max(300) }),
 ]);
 
 export type PublisherClient = (request: PublishRequest, signal: AbortSignal) => Promise<PublishReply>;

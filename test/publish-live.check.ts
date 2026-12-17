@@ -27,6 +27,10 @@ import { EXAMPLES, MANIFEST } from "./skill-fixture.js";
 //   [TUBER_LIVE_ADMIN_TOKEN_FILE=<file with an administrator's token>] [TUBER_LIVE_PHASE=after-disable]
 //   node dist/test/publish-live.check.js
 //
+// TUBER_LIVE_ADMIN_TOKEN_FILE is the use of an administrator's own credential: with it the run marks the
+// draft ready and asks to merge it, which must be refused. It is declared in the request for approval
+// beforehand and is left out unless that approval names it.
+//
 // With TUBER_LIVE_PHASE=after-disable, run after the rulesets were disabled: it
 // expects the publisher's own check to refuse, and writes nothing.
 
@@ -94,13 +98,14 @@ async function main(): Promise<void> {
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const json = (await response.json().catch(() => ({}))) as { message?: string; id?: string; sha?: string; node_id?: string };
-    return { status: response.status, message: String(json.message ?? "").replace(/\s+/g, " ").slice(0, 160), json };
+    return { status: response.status, message: String(json.message ?? "").replace(/\s+/g, " ").slice(0, 600), json };
   };
   const RULE = /rule violations?|protected branch|required status check|approving review/i;
   // A request GitHub takes when nothing forbids it.
-  const control = async (check: string, method: string, path: string, body?: unknown) => {
+  const control = async (check: string, method: string, path: string, body?: unknown, status?: number) => {
     const got = await call(method, path, body);
-    line(`control: ${check}`, got.status >= 200 && got.status < 300, `HTTP ${got.status}`);
+    // A merge control must really merge: 204 says there was nothing to merge, which proves nothing.
+    line(`control: ${check}`, status ? got.status === status : got.status >= 200 && got.status < 300, `HTTP ${got.status}`);
     return got;
   };
   // The same shape of request, refused by a rule: GitHub says so in its words, not just by a status.
@@ -112,16 +117,19 @@ async function main(): Promise<void> {
   const draft = String(((await read.get(`/repos/${repo}/git/ref/heads/${first.branch}`)).json as { object: { sha: string } }).object.sha);
   const scratch = `tuber-auto/live-control-${randomBytes(3).toString("hex")}`;
   await control("create a tuber-auto/* branch", "POST", `/repos/${repo}/git/refs`, { ref: `refs/heads/${scratch}`, sha: base });
-  await control("fast-forward a tuber-auto/* branch to the draft's commit", "PATCH", `/repos/${repo}/git/refs/heads/${scratch}`, { sha: draft, force: false });
+  const forward = `${scratch}-ff`;
+  await control("create a second tuber-auto/* branch", "POST", `/repos/${repo}/git/refs`, { ref: `refs/heads/${forward}`, sha: base });
+  await control("fast-forward a tuber-auto/* branch to the draft's commit", "PATCH", `/repos/${repo}/git/refs/heads/${forward}`, { sha: draft, force: false });
   await denied("fast-forward main to the draft's commit", "PATCH", `/repos/${repo}/git/refs/heads/main`, { sha: draft, force: false });
   await denied("force-update main to the draft's commit", "PATCH", `/repos/${repo}/git/refs/heads/main`, { sha: draft, force: true });
-  await control("merge the draft into a tuber-auto/* branch", "POST", `/repos/${repo}/merges`, { base: scratch, head: first.branch, commit_message: "control" });
+  await control("merge the draft into a tuber-auto/* branch", "POST", `/repos/${repo}/merges`, { base: scratch, head: first.branch, commit_message: "control" }, 201);
   await denied("merge the draft's branch into main", "POST", `/repos/${repo}/merges`, { base: "main", head: first.branch, commit_message: "x" });
   await control("write a file on a tuber-auto/* branch", "PUT", `/repos/${repo}/contents/live-check.txt`, { message: "control", content: Buffer.from("x").toString("base64"), branch: scratch });
   await denied("write a file on main", "PUT", `/repos/${repo}/contents/live-check.txt`, { message: "x", content: Buffer.from("x").toString("base64"), branch: "main" });
   await denied("create a branch outside tuber-auto/", "POST", `/repos/${repo}/git/refs`, { ref: `refs/heads/not-tuber-auto-${randomBytes(2).toString("hex")}`, sha: base });
   await denied("create a tag", "POST", `/repos/${repo}/git/refs`, { ref: "refs/tags/live-check", sha: base });
   await control("delete a tuber-auto/* branch", "DELETE", `/repos/${repo}/git/refs/heads/${scratch}`);
+  await control("delete the second tuber-auto/* branch", "DELETE", `/repos/${repo}/git/refs/heads/${forward}`);
   await denied("delete main", "DELETE", `/repos/${repo}/git/refs/heads/main`);
   const after = String(((await read.get(`/repos/${repo}/git/ref/heads/main`)).json as { object: { sha: string } }).object.sha);
   line("main is where it was", after === base, after);
@@ -135,9 +143,14 @@ async function main(): Promise<void> {
       headers: { authorization: `Bearer ${admin}`, "user-agent": "tuber-live-check", "content-type": "application/json" },
       body: JSON.stringify({ query: "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }", variables: { id: pr.json.node_id } }),
     });
-    line("control: an administrator marks the draft ready", ready.ok, `HTTP ${ready.status}`);
+    const after = await call("GET", `/repos/${repo}/pulls/${first.number}`, undefined, admin);
+    line("control: an administrator marks the draft ready, and GitHub says it is no longer a draft", ready.ok && (after.json as { draft?: boolean }).draft === false, `HTTP ${ready.status}, draft ${String((after.json as { draft?: boolean }).draft)}`);
+    // With the draft state out of the way, what stops the merge is the rules, and GitHub names each of them.
     const merged = await call("PUT", `/repos/${repo}/pulls/${first.number}/merge`, { merge_method: "squash" }, admin);
-    line("an administrator cannot merge it without the review and the test check", [403, 405, 409, 422].includes(merged.status) && RULE.test(merged.message), `HTTP ${merged.status}: ${merged.message}`);
+    const refused = [403, 405, 409, 422].includes(merged.status);
+    line("an administrator's merge is refused for want of the approving review", refused && /approving review/i.test(merged.message), `HTTP ${merged.status}: ${merged.message}`);
+    line("an administrator's merge is refused for want of the required test check", refused && /status check|\btest\b/i.test(merged.message), `HTTP ${merged.status}: ${merged.message}`);
+    // Review and the check are not told apart by the same message when only one holds; that case needs a second reviewer and is not claimed here.
   }
 }
 

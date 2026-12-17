@@ -135,14 +135,14 @@ export class Bot {
         if (answered !== null) return void (await this.deps.chat.sendMessage(chatId, answered));
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
-      await this.run(chatId, command, intake);
+      await this.run(chatId, command, intake, message.message_id);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
       await this.deps.chat.sendMessage(chatId, `That failed: ${errorText(err)}`).catch((sendErr) => log(errorText(sendErr)));
     }
   }
 
-  private async run(chatId: number, command: Command, intake: string | undefined): Promise<void> {
+  private async run(chatId: number, command: Command, intake: string | undefined, messageId: number): Promise<void> {
     const send = (text: string) => this.deps.chat.sendMessage(chatId, text);
     switch (command.kind) {
       case "help":
@@ -167,7 +167,7 @@ export class Bot {
         if (command.action === "diff") {
           await this.preview(chatId, command.id);
         } else {
-          await this.deps.chat.sendMessage(chatId, command.action === "publish" ? await this.publish(command) : this.build(command, intake), { plain: true });
+          await this.deps.chat.sendMessage(chatId, command.action === "publish" ? await this.publish(command, messageId) : this.build(command, intake), { plain: true });
         }
         return;
       case "delete": {
@@ -246,9 +246,9 @@ export class Bot {
   }
 
   // Only the owner's typed command reaches here: handle runs for the owner's private chat alone.
-  private async publish(command: Extract<Command, { kind: "build"; action: "publish" }>): Promise<string> {
+  private async publish(command: Extract<Command, { kind: "build"; action: "publish" }>, messageId: number): Promise<string> {
     const service = this.deps.build;
-    return service ? service.publish(command.id, this.deps.ownerId, command.digest) : "Building is off on this install.";
+    return service ? service.publish(command.id, this.deps.ownerId, command.digest, messageId) : "Building is off on this install.";
   }
 
   private build(command: Extract<Command, { kind: "build" }>, intake: string | undefined): string {

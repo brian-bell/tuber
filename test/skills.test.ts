@@ -9,7 +9,7 @@ import { after, before, test } from "node:test";
 import { checkExamples, loadSkills, SKILLS_DIR, runNamed } from "../src/skills/registry.js";
 import { SkillError } from "../src/skills/runtime.js";
 import { socketTransform } from "../src/skills/sandbox.js";
-import { install, MANIFEST, startService, systemdRunUsable, listPath, unitProperties, withTransform, type Service } from "./skill-service.js";
+import { install, isolationSkip, MANIFEST, startService, systemdRunUsable, listPath, unitProperties, withTransform, type Service } from "./skill-service.js";
 
 // Intent: the TUBE-40 plan's skill runtime: a versioned, schema-checked manifest
 // with allowlisted bounded operations, one effect (a preview), an optional
@@ -318,7 +318,7 @@ test("with no sandbox the probe reaches a local server, a socket and a file", as
   assert.equal(seen.secretEnv, true);
 });
 
-test("under the unit's directives the same probe reaches no network, socket, abstract socket or file", { skip: systemdRunUsable() ? false : "no per-user systemd here" }, async () => {
+test("under the unit's directives the same probe reaches no network, socket, abstract socket or file", { skip: isolationSkip() }, async () => {
   const seen = await probe(true);
 
   assert.equal(seen.tcp === "reached", false, `loopback: ${String(seen.tcp)}`);
@@ -329,7 +329,7 @@ test("under the unit's directives the same probe reaches no network, socket, abs
   assert.deepEqual((seen.interfaces as string[]).filter((name) => name !== "lo" && name !== "blocked"), []);
 });
 
-test("under the unit's directives a run that takes more memory than the unit allows is killed, and one within it is not", { skip: systemdRunUsable() ? false : "no per-user systemd here" }, () => {
+test("under the unit's directives a run that takes more memory than the unit allows is killed, and one within it is not", { skip: isolationSkip() }, () => {
   const allocate = (megabytes: number) => {
     const script = `const b = Buffer.alloc(${megabytes}e6, 1); let s = 0; for (let i = 0; i < b.length; i += 4096) s += b[i]; console.log("allocated");`;
     return spawnSync("systemd-run", ["--user", "--pipe", "--wait", ...unitProperties(), process.execPath, "-e", script], { encoding: "utf8" });
@@ -345,7 +345,7 @@ test("under the unit's directives a run that takes more memory than the unit all
   assert.doesNotMatch(beyond.stdout, /allocated/);
 });
 
-test("under the unit's directives the real service runs a transform skill and refuses what a transform cannot be trusted to give", { skip: systemdRunUsable() ? false : "no per-user systemd here" }, async () => {
+test("under the unit's directives the real service runs a transform skill and refuses what a transform cannot be trusted to give", { skip: isolationSkip() }, async () => {
   const isolated = await startService(true);
   try {
     const library = loadSkills(isolated.transform, SKILLS_DIR);
@@ -395,7 +395,7 @@ test("a registry reached through a link, or a skill folder that is one, reads no
   assert.deepEqual(loadSkills(service.transform, real).problems, []);
 });
 
-test("a bind path with a space reaches the unit's mount list whole", { skip: systemdRunUsable() ? false : "no per-user systemd here" }, () => {
+test("a bind path with a space reaches the unit's mount list whole", { skip: isolationSkip() }, () => {
   const folder = join(mkdtempSync(join(tmpdir(), "tuber space ")), "bound");
   mkdirSync(folder);
   writeFileSync(join(folder, "f"), "bound");

@@ -93,3 +93,34 @@ test("a request over the limit, or a request that is not one, is refused and not
     await service.close();
   }
 });
+
+// Intent: TUBE-53 review, "preserve confirmed branch exposure": only a socket that was never reached is a
+// publisher that is not installed; one that took the request and closed without a word may have written.
+test("a publisher that is not there is told apart from one that closed on the request without answering", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "tuber-publish-wire-"));
+  const request = { patch: goodPatch(), permit: mintPermit(KEY, { job: "bj_0123456789ab", digest: "0".repeat(64), base: "1".repeat(40), slug: "first-links", repo: "brian-bell/tuber", owner: 1 }, Date.now()) };
+  try {
+    const absent = await socketPublisher(join(folder, "none.sock"))(request, AbortSignal.timeout(5_000));
+    assert.deepEqual(absent, { ok: false, kind: "refused", reason: "the publisher is not installed" });
+
+    const answers: (string | undefined)[] = [undefined, `${JSON.stringify({ ok: false, kind: "unknown", reason: "the pull request may or may not exist", branch: "tuber-auto/bj_0123456789ab-0123456789ab" })}\n`];
+    const path = join(folder, "p.sock");
+    const server = createServer({ allowHalfOpen: true }, (connection) => {
+      connection.once("data", () => {
+        const answer = answers.shift();
+        if (answer) connection.write(answer);
+        connection.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+    const silent = await socketPublisher(path)(request, AbortSignal.timeout(5_000));
+    assert.equal(silent.ok, false);
+    assert.equal((silent as { kind: string }).kind, "unknown");
+    assert.match((silent as { reason: string }).reason, /may already be public/);
+    const named = await socketPublisher(path)(request, AbortSignal.timeout(5_000));
+    assert.deepEqual([(named as { kind: string }).kind, (named as { branch?: string }).branch], ["unknown", "tuber-auto/bj_0123456789ab-0123456789ab"]);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

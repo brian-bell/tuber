@@ -266,8 +266,9 @@ export class BuildQueue {
       .run(id, digest, messageId, now);
   }
 
-  previewed(id: string, digest: string): boolean {
-    return this.db.prepare("SELECT 1 FROM build_previews WHERE job_id = ? AND digest = ?").get(id, digest) !== undefined;
+  // Only a message sent after the preview's last one confirms it: an earlier one was written before the owner could have read it.
+  previewed(id: string, digest: string, after: number): boolean {
+    return this.db.prepare("SELECT 1 FROM build_previews WHERE job_id = ? AND digest = ? AND message_id < ?").get(id, digest, after) !== undefined;
   }
 
   endPublish(id: string, state: "published" | "branch" | "refused" | "unknown", detail: { url?: string; reason?: string }, now: number): void {
