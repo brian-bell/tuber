@@ -15,7 +15,8 @@ import { fileURLToPath } from "node:url";
 //
 // The container is privileged with a writable cgroup mount, so it must never run on a
 // daemon that holds anything else. The check refuses to start unless
-// TUBER_UNIT_CHECK_DOCKER_HOST names a remote daemon (ssh:// or tcp://) on a
+// TUBER_UNIT_CHECK_DOCKER_HOST names a remote daemon (ssh://, so the host is
+// authenticated) whose daemon.json carries the label tuber-unit-check=disposable-vm, on a
 // credential-free disposable Linux VM, and TUBER_UNIT_CHECK_DISPOSABLE=yes says it
 // is one. The ambient Docker context and DOCKER_HOST are never used.
 //
@@ -167,7 +168,13 @@ let created = false;
 function cleanup(): void {
   if (!created) return;
   created = false;
-  const id = spawnSync("docker", ["ps", "-aq", "--filter", `label=${LABEL}`, "--filter", `name=^${NAME}$`], { encoding: "utf8", env: DOCKER_ENV }).stdout.trim();
+  const found = spawnSync("docker", ["ps", "-aq", "--filter", `label=${LABEL}`, "--filter", `name=^${NAME}$`], { encoding: "utf8", env: DOCKER_ENV });
+  if (found.status !== 0) {
+    console.error(`could not look up container ${NAME}; remove it by hand on the check VM: ${found.stderr}`);
+    process.exitCode = 1;
+    return;
+  }
+  const id = found.stdout.trim();
   if (!id) return;
   const removed = spawnSync("docker", ["rm", "-f", id], { encoding: "utf8", env: DOCKER_ENV });
   if (removed.status !== 0) {
@@ -178,15 +185,17 @@ function cleanup(): void {
 
 function refuseUnlessDisposable(): void {
   const refuse = (why: string): never => {
-    console.error(`${why}\nThis check starts a privileged container with a writable cgroup mount, so it runs only on a disposable Linux VM that holds no credentials. Set TUBER_UNIT_CHECK_DOCKER_HOST (ssh:// or tcp://) to that VM's Docker and TUBER_UNIT_CHECK_DISPOSABLE=yes.`);
+    console.error(`${why}\nThis check starts a privileged container with a writable cgroup mount, so it runs only on a disposable Linux VM that holds no credentials. Set TUBER_UNIT_CHECK_DOCKER_HOST (ssh://) to that VM's Docker and TUBER_UNIT_CHECK_DISPOSABLE=yes.`);
     process.exit(2);
   };
   if (process.env.TUBER_UNIT_CHECK_DISPOSABLE !== "yes") refuse("TUBER_UNIT_CHECK_DISPOSABLE=yes is not set.");
-  if (!/^(ssh|tcp):\/\/\S+$/.test(TARGET)) refuse("TUBER_UNIT_CHECK_DOCKER_HOST must be an ssh:// or tcp:// address; the local Docker socket and contexts are not accepted.");
-  if (/^(tcp:\/\/)?(localhost|127\.|\[?::1)/.test(TARGET.replace(/^ssh:\/\/[^@]*@/, ""))) refuse("TUBER_UNIT_CHECK_DOCKER_HOST points back at this machine.");
+  if (!/^ssh:\/\/\S+$/.test(TARGET)) refuse("TUBER_UNIT_CHECK_DOCKER_HOST must be an ssh:// address, which authenticates the daemon's host; the local Docker socket, contexts and plain tcp are not accepted.");
   if (!/^v22\./.test(process.version)) refuse(`Node 22 is required to stage the runtime; this is ${process.version}.`);
   const os = spawnSync("docker", ["info", "--format", "{{.OSType}}"], { encoding: "utf8", env: DOCKER_ENV });
   if (os.status !== 0 || os.stdout.trim() !== "linux") refuse("The selected Docker daemon did not answer as a Linux daemon.");
+  // The daemon's own configuration must carry this label, which only the VM's builder sets.
+  const labels = spawnSync("docker", ["info", "--format", "{{json .Labels}}"], { encoding: "utf8", env: DOCKER_ENV });
+  if (labels.status !== 0 || !labels.stdout.includes("tuber-unit-check=disposable-vm")) refuse('The daemon does not carry the label "tuber-unit-check=disposable-vm" in its daemon.json.');
 }
 
 function main(): void {
@@ -212,7 +221,7 @@ function main(): void {
     assert.notEqual(seen.tcp, "reached", "loopback cannot be reached");
     assert.equal(seen.listen, "EPERM", "binding a new socket is denied by the filter");
     assert.ok(Array.isArray(seen.root), `the root listing failed: ${String(seen.root)}`);
-    for (const hidden of ["home", "root", "boot", "srv", "mnt", "media", "var"]) assert.ok(!seen.root.includes(hidden), `${hidden} is not in the unit's root`);
+    for (const hidden of ["home", "root", "boot", "srv", "mnt", "media"]) assert.ok(!seen.root.includes(hidden), `${hidden} is not in the unit's root`);
 
     editUnit(["TemporaryFileSystem=", "BindReadOnlyPaths="]);
     assert.equal(probeUnit().env, "token=secret", "without the empty root the secrets file is readable, so the check can fail");

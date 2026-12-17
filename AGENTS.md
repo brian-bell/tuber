@@ -46,7 +46,8 @@ Change the skill runner (`src/skills/host.ts`, `src/skills/sandbox.ts`) or
 `deploy/systemd/tuber-skill*` and also run `npm run check:skill-unit`. It is not
 part of `npm test`: it starts a privileged container with a writable cgroup mount,
 so it refuses to run unless `TUBER_UNIT_CHECK_DOCKER_HOST` names the Docker of a
-disposable, credential-free Linux VM (ssh:// or tcp://) and
+disposable, credential-free Linux VM (ssh:// only, with its daemon labelled
+`tuber-unit-check=disposable-vm`) and
 `TUBER_UNIT_CHECK_DISPOSABLE=yes` says so; never point it at a shared or local
 Docker. It installs the real unit into the container with systemd to show that the
 runner reaches no file, socket or network and that taking a restriction out changes
