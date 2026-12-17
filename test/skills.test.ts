@@ -9,7 +9,7 @@ import { after, before, test } from "node:test";
 import { checkExamples, loadSkills, SKILLS_DIR, runNamed } from "../src/skills/registry.js";
 import { SkillError } from "../src/skills/runtime.js";
 import { socketTransform } from "../src/skills/sandbox.js";
-import { install, MANIFEST, startService, systemdRunUsable, unitProperties, withTransform, type Service } from "./skill-service.js";
+import { install, MANIFEST, startService, systemdRunUsable, listPath, unitProperties, withTransform, type Service } from "./skill-service.js";
 
 // Intent: the TUBE-40 plan's skill runtime: a versioned, schema-checked manifest
 // with allowlisted bounded operations, one effect (a preview), an optional
@@ -232,10 +232,14 @@ test("with no skill runner installed, a transform skill does not run and says so
   assert.match(await runNamed(library, "numbered-links", "https://a.com/x"), /1\. https:\/\/a\.com\/x/);
 });
 
-test("a transform that throws gives a plain failure, not the owner's data", async () => {
-  const root = withTransform('export function transform(links: string[]): string[] { throw new Error("boom"); }');
+test("a transform that throws gives a plain failure with none of the owner's text in it", async () => {
+  const root = withTransform("export function transform(links: string[]): string[] { throw new Error(`failed on ${JSON.stringify(links)}`); }");
 
-  await assert.rejects(runDemo(root), /the transform threw/);
+  await assert.rejects(runDemo(root, "https://private-marker.example/x"), (err: unknown) => {
+    assert.ok(err instanceof SkillError);
+    assert.equal(err.message, "step 2 (transform): the transform threw.");
+    return true;
+  });
 });
 
 test("text longer than a skill reads is refused before anything runs", async () => {
@@ -257,7 +261,7 @@ const net = require("node:net");
 const fs = require("node:fs");
 const os = require("node:os");
 const [port, socket, file] = process.argv.slice(1);
-const abstract = "\\0tuber-ipc-fixture";
+const abstract = "\\0" + process.argv[4];
 const tries = {
   tcp: (done) => net.connect(Number(port), "127.0.0.1").on("connect", () => done("reached")).on("error", (e) => done(e.code)),
   abstract: (done) => net.connect(abstract).on("connect", () => done("reached")).on("error", (e) => done(e.code)),
@@ -277,12 +281,14 @@ async function probe(sandboxed: boolean): Promise<Record<string, unknown>> {
   const tcp = createServer((c) => c.end());
   const unix = createServer((c) => c.end());
   const abstract = createServer((c) => c.end());
-  await new Promise<void>((r) => abstract.listen("\0tuber-ipc-fixture", r));
+  // Machine-wide, so named for this run: other checkouts may probe at the same time.
+  const abstractName = `tuber-ipc-${process.pid}-${Math.random().toString(36).slice(2)}`;
+  await new Promise<void>((r) => abstract.listen(`\0${abstractName}`, r));
   await Promise.all([new Promise<void>((r) => tcp.listen(0, "127.0.0.1", r)), new Promise<void>((r) => unix.listen(socketPath, r))]);
   const port = (tcp.address() as { port: number }).port;
   process.env.TUBER_TEST_SECRET = "disposable-secret";
   try {
-    const command = [process.execPath, "-e", PROBE, String(port), socketPath, secretFile];
+    const command = [process.execPath, "-e", PROBE, String(port), socketPath, secretFile, abstractName];
     const child = sandboxed
       ? spawn("systemd-run", ["--user", "--pipe", "--wait", "--quiet", ...unitProperties(), ...command], { stdio: ["ignore", "pipe", "pipe"] })
       : spawn(command[0]!, command.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
@@ -387,4 +393,19 @@ test("a registry reached through a link, or a skill folder that is one, reads no
   assert.deepEqual(loadSkills(service.transform, link).skills, []);
   assert.match(loadSkills(service.transform, link).problems[0]?.reason ?? "", /reached through a link/);
   assert.deepEqual(loadSkills(service.transform, real).problems, []);
+});
+
+test("a bind path with a space reaches the unit's mount list whole", { skip: systemdRunUsable() ? false : "no per-user systemd here" }, () => {
+  const folder = join(mkdtempSync(join(tmpdir(), "tuber space ")), "bound");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "f"), "bound");
+  const nodeFolder = join(process.execPath, "..", "..");
+
+  const run = spawnSync(
+    "systemd-run",
+    ["--user", "--pipe", "--wait", "--quiet", "-p", "TemporaryFileSystem=/:ro", "-p", `BindReadOnlyPaths=/usr /lib /lib64 ${listPath(nodeFolder)} ${listPath(folder)}`, process.execPath, "-e", 'process.stdout.write(require("fs").readFileSync(process.argv[1], "utf8"))', join(folder, "f")],
+    { encoding: "utf8" },
+  );
+
+  assert.equal(run.stdout, "bound");
 });

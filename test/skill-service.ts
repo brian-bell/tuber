@@ -29,6 +29,9 @@ function hostCommand(): string[] {
 // standard input), where this checkout's node and files are bound in place of
 // /opt/tuber, and a shared /tmp so that the disposable fixtures are hidden by the
 // unit's empty root and nothing else.
+// systemd splits a path list at spaces, so a path is quoted.
+export const listPath = (path: string): string => `"${path.replace(/(["\\])/g, "\\$1")}"`;
+
 export function unitProperties(): string[] {
   const skipped = new Set(["User", "ExecStart", "StandardInput", "StandardOutput", "StandardError", "PrivateTmp"]);
   const properties: string[] = ["-p", "PrivateTmp=no"];
@@ -40,7 +43,7 @@ export function unitProperties(): string[] {
     const [key, ...rest] = line.split("=");
     if (skipped.has(key!)) continue;
     let value = rest.join("=");
-    if (key === "BindReadOnlyPaths") value = value.replace("-/opt/tuber", `${dirname(dirname(process.execPath))} ${ROOT}`);
+    if (key === "BindReadOnlyPaths") value = value.replace("-/opt/tuber", `${listPath(dirname(dirname(process.execPath)))} ${listPath(ROOT)}`);
     properties.push("-p", `${key}=${value}`);
   }
   return properties;
