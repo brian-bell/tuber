@@ -177,17 +177,24 @@ offers to sign in again. Entering a different client drops the kept sign-in.
 
 Each sweep run, from a timer or from `sweep`, leaves a record for its job in
 `/var/lib/tuber-status`: when it started and finished, its outcome (`changed`,
-`quiet`, `partial` or `failed`), its counts by kind, up to 20 of the lines the
-chat got and any error, with tokens and keys removed. A job keeps its last run
-whole and the outcomes of its last 10 runs. The folder belongs to `tuber` and
-only the group `tuber-status` can read it.
+`quiet`, `partial` or `failed`), its counts by kind, up to 20 status lines and
+any error. A run is `partial` when it left an item where it was: a paywall, a
+video with no transcript, a failed import or removal. The status lines are made
+for the record from titles, links and outcomes, not copied from the chat, and
+an error is redacted and cut to 100 characters. A job keeps its last run whole
+and the outcomes of its last 10 runs in one file, `<job>.json`. The folder
+belongs to `tuber` and only the group `tuber-status` can read it.
 
 A read-only reader answers over stdio with one tool, `sweeps`. For the newsletter
 sweep, the saved-video sweep and the updater it gives the schedule, last trigger,
 next run, unit result and exit status from `systemctl show`, whether the timer is
 late (over 30 minutes past its time), the last record and the last 10 outcomes;
 for the updater, the release `/opt/tuber/live/current` points to and when it
-switched. It runs as the account `tuber-status`, which cannot read
+switched, and the last install that was rolled back. A timer is late when a slot
+was due more than 30 minutes ago and nothing has triggered since, also when
+systemd has moved on or the timer is stopped; it is unknown for a timer that
+never started or cannot be read. A job whose record file is damaged says so
+instead of reading as one that never ran. It runs as the account `tuber-status`, which cannot read
 `/etc/tuber/tuber.env` or `/var/lib/tuber`, and opens no port.
 
 Setup gives one SSH key the right to start the reader and nothing else, from
@@ -195,13 +202,18 @@ tailnet addresses only (`restrict`, `from=` and a fixed command):
 
 ```sh
 sudo deploy/setup.sh --status-key 'ssh-ed25519 AAAA...'
+sudo deploy/setup.sh --status-key-file ~/tuber-sweeps.pub   # the key as data, not on a command line
+sudo deploy/setup.sh --keep-settings ...   # asks nothing: keeps every value, no model change, no sign-in
 ssh tuber-status@<machine> -i <private key>    # speaks MCP on its input and output
 ```
 
 Only one `ssh-ed25519` public key is taken; a value with options, a newline or a
-second key is refused. Without the option the key already installed is kept.
-Setup ends by running the reader once as `tuber-status` and saying whether it
-answered.
+second key is refused. Its comment, which may hold spaces, is dropped: only the
+key itself is written into the line. Without the option the key already installed is kept.
+Setup checks that `tuber-status` is in no other group and cannot read `/etc/tuber`
+or `/var/lib/tuber` before it installs a key, and ends by running the reader once
+as `tuber-status`: it says it answered only when the answer shows the status
+folder read, every timer found and the release known.
 
 ## A paid trial run
 
@@ -295,7 +307,9 @@ what code runs with your tokens.
 - The system's `chromium` package, and `tuber-browser.socket` with the service it
   starts.
 - The `ffmpeg` package, and yt-dlp and Deno in `/opt/tuber/tools`.
-- Secrets in `/etc/tuber/tuber.env`, readable by root and `tuber`.
+- Secrets in `/etc/tuber/tuber.env`, readable by root and `tuber`. `/etc/tuber`
+  can be entered but not listed, and the update source in it is readable by root
+  and `tuber-build` alone.
 - Node 22 in `/opt/tuber/node`, releases in `/opt/tuber/releases`.
 - `tuber.service`, `tuber-update.service`, `tuber-update.timer`,
   `tuber-sweep.service`, `tuber-sweep.timer`, `tuber-videos.service` and
