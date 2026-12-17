@@ -5,8 +5,25 @@
   "title": "Links by site",
   "description": "Counts the links in your text for each site. Saves nothing.",
   "effect": "preview",
-  "input": { "maxChars": 20000 },
-  "steps": [{ "op": "extract-links" }, { "op": "transform", "from": "links", "to": "lines" }],
-  "transform": { "file": "transform.ts", "sha256": "a8a1ef4bd3936b008ec63d50091a3b8fb8daaa1cd041b4bfe10462d5bc60d00e" },
+  "input": {
+    "maxChars": 20000
+  },
+  "steps": [
+    {
+      "op": "extract-links"
+    },
+    {
+      "op": "hostnames"
+    },
+    {
+      "op": "transform",
+      "from": "links",
+      "to": "lines"
+    }
+  ],
+  "transform": {
+    "file": "transform.ts",
+    "sha256": "895a0f663bda6dfc3d81f08b3c7d2f37aebece745b1ed67e6d51c4a7d68ca83c"
+  },
   "examples": "examples.json"
 }

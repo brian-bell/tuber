@@ -464,6 +464,8 @@ else
 fi
 systemctl enable --quiet --now tuber-update.timer
 systemctl enable --quiet --now tuber-browser.socket
+# Skills with a transform run only here, kept from the network and the agent's files.
+systemctl enable --quiet --now tuber-skill.socket
 # Said by setup itself, so no command after it has to name the unit. A public
 # page, because the service is kept from local addresses.
 sudo -u tuber "$OPT/node/bin/node" "$OPT/releases/$HEAD_SHA/dist/src/repair/browser-check.js" \

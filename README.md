@@ -30,11 +30,13 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
 - `status` shows the version, the model, the connection and when the token ends.
   The bot also warns you a week before it ends.
 - `model` shows which model reads other messages; `model provider:name` changes
-  it. Anything that is not one of the commands above goes to that model. Changing
+  it. Anything that is not one of these commands goes to that model. Changing
   the provider starts a new conversation, so what you told one company is not sent
   to another.
 - `sweep` takes the newsletters out of your Gmail inbox now. `skip` shows and
   edits whose mail is left there, `keep` whose mail is always imported. See [Newsletters](#newsletters).
+- `/skill list` and `/skill run <name> <text>` list and run installed skills,
+  with no model. See [Skills](#skills).
 
 The bot answers only your Telegram account, in your private chat with it.
 
@@ -43,15 +45,24 @@ The bot answers only your Telegram account, in your private chat with it.
 A skill is a small, reviewed folder under `src/skills/generated/<slug>/`: a
 `manifest.json`, an `examples.json` and, optionally, a `transform.ts`. Send
 `/skill list` to see what the installed version has and `/skill run <name> <text>`
-to run one; it replies with a preview and saves nothing. Skills use no model and
-cannot reach your library, mail, the network or any token. Their steps come from a
-fixed list (`extract-links`, `split-lines`, `unique`, `take`, `number`) plus one
-optional transform, a TypeScript function from typed JSON to a list of lines, run
-in a separate process with no environment, files or child processes. The manifest
-names its format `schema` (1), the skill's own `version`, its one `effect`
-(`preview`) and the hash of its transform; anything else is refused when the skill
-loads, as is output that is not at most 50 plain lines. A skill exists only once a
-version carrying it is installed. The tests run every skill's examples.
+to run one. These two commands use no model, and only a command you type
+yourself runs a skill: a forwarded message never does. The reply is a preview in
+plain text, so it shows a skill's words exactly as written, and nothing is saved.
+
+A skill's steps come from a fixed list (`extract-links`, `split-lines`,
+`hostnames`, `unique`, `take`, `number`) plus at most one transform, a TypeScript
+module that exports `function transform` from typed JSON to a list of text. Tuber
+runs a transform only in `tuber-skill@.service`, which setup installs: a
+throwaway account with no network, none of the agent's files or sockets, and
+limits on memory, tasks and time. Without that service, a skill with a transform
+does not run.
+
+Two checks apply, at different times. When Tuber starts, each manifest is read
+for its format `schema` (1), the skill's own `version`, its one `effect`
+(`preview`), its steps and the hash of its transform; a skill that fails is listed
+as not available. Each time a skill runs, its output is checked: at most 50 lines
+of at most 1000 plain characters, or nothing is shown. A skill exists only once a
+version carrying it is installed, and the tests run every skill's examples.
 
 ## Repairing a failed reading
 

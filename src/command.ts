@@ -10,7 +10,7 @@ export type Command =
   | { kind: "senders"; list: "skip" | "keep"; action?: "add" | "remove"; name?: string }
   | { kind: "model"; spec: string | undefined }
   // Only the explicit /skill form: a skill never runs from ordinary words.
-  | { kind: "skill"; action: "list" } | { kind: "skill"; action: "run"; slug: string; text: string } | { kind: "skill"; action: "usage" }
+  | { kind: "skill"; action: "list" } | { kind: "skill"; action: "run"; slug: string; text: string } | { kind: "skill"; action: "usage" | "forwarded" }
   | { kind: "help" }
   | { kind: "free"; text: string };
 

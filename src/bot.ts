@@ -96,7 +96,12 @@ export class Bot {
       log(`ignored a message from ${message.from?.id ?? "nobody"} in a ${message.chat.type} chat`);
       return Promise.resolve();
     }
-    const command = parseCommand(textOf(message));
+    let command = parseCommand(textOf(message));
+    // A skill runs only from a command the owner types: a forwarded message
+    // carries someone else's words.
+    if (command.kind === "skill" && (message.forward_origin !== undefined || message.forward_date !== undefined)) {
+      command = { kind: "skill", action: "forwarded" };
+    }
     let done: Promise<void>;
     if (command.kind === "import" || command.kind === "repair") {
       // These close an open delete question like any other message, in their
@@ -149,7 +154,7 @@ export class Bot {
         await send(await this.chooseModel(command.spec));
         return;
       case "skill":
-        await send(await this.skill(command));
+        await this.deps.chat.sendMessage(chatId, await this.skill(command), { plain: true });
         return;
       case "delete": {
         const question = await this.deps.gate.ask(command.id);
@@ -184,9 +189,11 @@ export class Bot {
   }
 
   private async skill(command: Extract<Command, { kind: "skill" }>): Promise<string> {
-    const library = this.deps.skills ?? { skills: [], problems: [] };
-    if (command.action === "usage") return "/skill list shows the installed skills; /skill run <name> <text> runs one.";
+    const library = this.deps.skills;
+    if (!library) return "No skills are installed.";
+    if (command.action === "forwarded") return "A skill runs only from a /skill command you type yourself, not from a forwarded message.";
     if (command.action === "list") return listSkills(library);
+    if (command.action !== "run") return "/skill list shows the installed skills; /skill run <name> <text> runs one.";
     try {
       return await runNamed(library, command.slug, command.text);
     } catch (err) {

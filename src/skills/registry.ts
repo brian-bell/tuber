@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatPreview, runSkill, type Skill } from "./runtime.js";
 import { describeIssues, EXAMPLES, MANIFEST, type Examples } from "./schema.js";
-import { toScript } from "./sandbox.js";
+import type { Transform } from "./sandbox.js";
 
 // The skills shipped in the installed release: nothing registers itself while
 // Tuber runs, so a skill exists only after a reviewed version carrying it is
@@ -22,34 +22,53 @@ export interface Library {
   skills: InstalledSkill[];
   // A skill that did not load, with why; the others still run.
   problems: { folder: string; reason: string }[];
+  // Where a skill's transform runs.
+  transform: Transform;
 }
 
-function readBounded(path: string): string {
-  if (statSync(path).size > MAX_FILE_BYTES) throw new Error(`${path.split("/").pop()} is larger than ${MAX_FILE_BYTES} bytes`);
-  return readFileSync(path, "utf8");
+// Only a regular file inside the folder, opened without following a link, and
+// never more than the cap read: the loader runs where the tokens are, so a link or
+// a device named by a skill must not be followed.
+function readBounded(path: string): Buffer {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`${path.split("/").pop()} is not a regular file`);
+    const bytes = Buffer.alloc(MAX_FILE_BYTES + 1);
+    let size = 0;
+    for (let read = 1; read > 0 && size < bytes.length; ) {
+      read = readSync(fd, bytes, size, bytes.length - size, null);
+      size += read;
+    }
+    if (size > MAX_FILE_BYTES) throw new Error(`${path.split("/").pop()} is larger than ${MAX_FILE_BYTES} bytes`);
+    return bytes.subarray(0, size);
+  } finally {
+    closeSync(fd);
+  }
 }
+
+const text = (bytes: Buffer): string => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 
 export function loadSkill(folder: string, slug: string): InstalledSkill {
-  const parsed = MANIFEST.safeParse(JSON.parse(readBounded(join(folder, "manifest.json"))));
+  const parsed = MANIFEST.safeParse(JSON.parse(text(readBounded(join(folder, "manifest.json")))));
   if (!parsed.success) throw new Error(describeIssues(parsed.error));
   const manifest = parsed.data;
   if (manifest.slug !== slug) throw new Error(`the manifest's slug ${manifest.slug} does not match its folder`);
 
-  const examples = EXAMPLES.safeParse(JSON.parse(readBounded(join(folder, manifest.examples))));
+  const examples = EXAMPLES.safeParse(JSON.parse(text(readBounded(join(folder, manifest.examples)))));
   if (!examples.success) throw new Error(`examples: ${describeIssues(examples.error)}`);
 
   const skill: InstalledSkill = { manifest, examples: examples.data.examples };
   if (manifest.transform) {
-    const source = readBounded(join(folder, manifest.transform.file));
-    const hash = createHash("sha256").update(source).digest("hex");
+    const bytes = readBounded(join(folder, manifest.transform.file));
+    const hash = createHash("sha256").update(bytes).digest("hex");
     if (hash !== manifest.transform.sha256) throw new Error("the transform file is not the one the manifest names");
-    skill.script = toScript(stripTypeScriptTypes(source));
+    skill.code = stripTypeScriptTypes(text(bytes));
   }
   return skill;
 }
 
-export function loadSkills(root: string = SKILLS_DIR): Library {
-  const library: Library = { skills: [], problems: [] };
+export function loadSkills(transform: Transform, root: string = SKILLS_DIR): Library {
+  const library: Library = { skills: [], problems: [], transform };
   let folders: string[];
   try {
     folders = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
@@ -67,11 +86,11 @@ export function loadSkills(root: string = SKILLS_DIR): Library {
 }
 
 // Every example of a skill, run as the owner's /skill run would. Empty when all pass.
-export async function checkExamples(skill: InstalledSkill): Promise<string[]> {
+export async function checkExamples(skill: InstalledSkill, transform: Transform): Promise<string[]> {
   const failures: string[] = [];
   for (const example of skill.examples) {
     try {
-      const lines = await runSkill(skill, example.input);
+      const lines = await runSkill(skill, example.input, transform);
       if (JSON.stringify(lines) !== JSON.stringify(example.output)) {
         failures.push(`${skill.manifest.slug}: "${example.name}" gave ${JSON.stringify(lines)}`);
       }
@@ -94,5 +113,5 @@ export async function runNamed(library: Library, slug: string, text: string): Pr
     const broken = library.problems.find((problem) => problem.folder === slug);
     return broken ? `${slug} is not available: ${broken.reason}` : `There is no skill called ${slug}. /skill list shows what is installed.`;
   }
-  return formatPreview(skill, await runSkill(skill, text));
+  return formatPreview(skill, await runSkill(skill, text, library.transform));
 }

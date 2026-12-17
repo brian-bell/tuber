@@ -23,9 +23,10 @@ the tests; `npm run build` only builds.
   full text is staged or saved, and never trashes or deletes one.
 - A model asked about an email sees its sender and subject, nothing else.
 - A skill is run only by the owner's explicit `/skill run`, shows a preview and
-  has no other effect. Its transform runs in a child process with an empty
-  environment, no files and no child processes, never in the process that holds
-  the tokens; skills come only from the installed release.
+  has no other effect, and a forwarded message never runs one. Its transform runs
+  only in `tuber-skill@.service`, which has no network and none of the agent's
+  files or sockets, never in the process that holds the tokens; skills come only
+  from the installed release, read as regular files without following links.
 - Paywalled text comes only from the owner's own mail: no cookies, archive sites
   or mirrors.
 

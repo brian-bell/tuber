@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
@@ -7,9 +7,10 @@ import { Importer } from "../src/importer.js";
 import { suiteVersion } from "../src/model/checks.js";
 import type { ModelSpec } from "../src/model/providers.js";
 import { config, FakeChat, Gmail, ledger, Library, OWNER } from "./fakes.js";
-import { loadSkills, SKILLS_DIR } from "../src/skills/registry.js";
+import { loadSkills, SKILLS_DIR, type Library as Skills } from "../src/skills/registry.js";
 import { newsletter } from "./mail.js";
 import { calls, callsThenSays, overloaded, says } from "./models.js";
+import { install, MANIFEST, startService, withTransform, type Service } from "./skill-service.js";
 import { addFailed, ARTICLE, DISCOURSE, MEDIUM, page } from "./recorded.js";
 
 // Intent: the agent's spec, "a chat bridge that answers only your
@@ -18,14 +19,20 @@ import { addFailed, ARTICLE, DISCOURSE, MEDIUM, page } from "./recorded.js";
 // ruling of 2026-12: a change of provider starts a fresh conversation, and an
 // update waits for the bot to be reading before it keeps a new version.
 
-function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number; ready?: () => void; mailbox?: Gmail } = {}) {
+let service: Service;
+before(async () => {
+  service = await startService();
+});
+after(() => service.close());
+
+function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number; ready?: () => void; mailbox?: Gmail; skills?: Skills } = {}) {
   const opened: string[] = [];
   const library = new Library();
   const chat = new FakeChat();
   const store = ledger();
   if (options.checked !== false) store.recordCheck("anthropic:claude-opus-5-5", suiteVersion(), true, "2026-12-15T00:00:00Z");
   const settings = config(options.env);
-  const skills = loadSkills(SKILLS_DIR);
+  const skills = options.skills ?? loadSkills(service.transform, SKILLS_DIR);
   const model = options.model ?? new MockLanguageModelV4();
   const gate = new DeleteGate(library, store, settings.readingLiteUrl);
   const asked: string[] = [];
@@ -214,7 +221,7 @@ test("a token warning that cannot be sent does not stop the bot reading messages
   const status = chat.says("status");
   chat.sendMessage = async (_chatId, text) => {
     if (/reading-lite token ends/.test(text)) throw new Error("Forbidden: bot was blocked");
-    chat.sent.push({ chatId: OWNER, text, messageId: 1 });
+    chat.sent.push({ chatId: OWNER, text, messageId: 1, plain: false });
     stop.abort();
     return 1;
   };
@@ -508,19 +515,46 @@ test("a repair closes an open delete question like any other message", async () 
 
 // Intent: the TUBE-40 plan, "invoke them with /skill run <slug>", with "a plain
 // link uses no model" and "only the owner's next chat message can confirm" kept.
-test("/skill list and /skill run answer the owner with a preview, using no model and saving nothing", async () => {
+test("/skill run answers the owner with a plain-text preview, using no model and saving nothing", async () => {
   const { bot, chat, library, model } = setup();
 
-  await bot.handle(chat.says("/skill list"));
   await bot.handle(chat.says("/skill run numbered-links https://paulgraham.com/greatwork.html https://paulgraham.com/greatwork.html https://example.com/a"));
+  await bot.handle(chat.says("/skill run host-summary https://www.a.com/1 http://[2001:db8::1]/2 https://a.com/3"));
   await bot.handle(chat.says("/skill run missing-skill hello"));
 
-  assert.match(chat.texts[0]!, /^Skills \(run one with \/skill run <name> <text>\):\nhost-summary 1\.0\.0: .*\nnumbered-links 1\.0\.0: /);
-  assert.equal(chat.texts[1], "Numbered links (preview, nothing saved)\n1. https://paulgraham.com/greatwork.html\n2. https://example.com/a");
-  assert.match(chat.texts[2]!, /There is no skill called missing-skill/);
+  assert.deepEqual(chat.texts, [
+    "Numbered links (preview, nothing saved)\n1. https://paulgraham.com/greatwork.html\n2. https://example.com/a",
+    "Links by site (preview, nothing saved)\na.com: 2\n[2001:db8::1]: 1",
+    "There is no skill called missing-skill. /skill list shows what is installed.",
+  ]);
+  assert.deepEqual(chat.sent.map((message) => message.plain), [true, true, true]);
   assert.deepEqual(library.submitted, []);
   assert.deepEqual(library.deleted, []);
   assert.equal(model.doGenerateCalls.length, 0);
+});
+
+test("a skill whose transform gives output that is not plain lines is refused through the bot, and nothing from it is shown", async () => {
+  const bad = withTransform('export function transform(links: string[]): string[] { return ["fine", { delete: "rd_essay" }] as unknown as string[]; }');
+  const { bot, chat, library, model } = setup({ skills: loadSkills(service.transform, bad) });
+
+  await bot.handle(chat.says("/skill run demo https://a.com/x"));
+
+  assert.deepEqual(chat.texts, ["demo did not run: step 2 (transform) did not give a list of text, so nothing is shown."]);
+  assert.deepEqual(library.deleted, []);
+  assert.equal(model.doGenerateCalls.length, 0);
+});
+
+test("/skill list shows each installed skill and why an unavailable one is not, in plain text", async () => {
+  const root = install({ ...MANIFEST, title: "[x](https://evil.example)", description: "[click](https://evil.example)" }, {}, "demo");
+  const broken = install({ ...MANIFEST, effect: "delete-reading" }, {}, "broken");
+  const skills = loadSkills(service.transform, root);
+  skills.problems.push(...loadSkills(service.transform, broken).problems);
+  const { bot, chat } = setup({ skills });
+
+  await bot.handle(chat.says("/skill list"));
+
+  assert.match(chat.texts[0]!, /^Skills \(run one with \/skill run <name> <text>\):\ndemo 1\.0\.0: \[click\]\(https:\/\/evil\.example\)\nbroken: not available \(effect: /);
+  assert.equal(chat.sent[0]!.plain, true);
 });
 
 test("a stranger's /skill run gets no answer", async () => {
@@ -531,9 +565,27 @@ test("a stranger's /skill run gets no answer", async () => {
   assert.deepEqual(chat.texts, []);
 });
 
-test("a skill run is not a yes: it closes a pending delete question and deletes nothing", async () => {
+test("a forwarded /skill run runs nothing, while a forwarded link still imports", async () => {
   const { bot, chat, library } = setup();
+  const forwarded = (text: string) => {
+    const update = chat.says(text);
+    update.message!.forward_origin = { type: "user" };
+    return update;
+  };
+
+  await bot.handle(forwarded("/skill run numbered-links https://a.com/x"));
+  await bot.handle(forwarded("https://paulgraham.com/greatwork.html"));
+
+  assert.equal(chat.texts[0], "A skill runs only from a /skill command you type yourself, not from a forwarded message.");
+  assert.match(chat.texts[1]!, /^\[How to do great work\]/);
+  assert.deepEqual(library.submitted, ["https://paulgraham.com/greatwork.html"]);
+});
+
+test("a skill run is not a yes: the delete question was asked, and neither the skill nor a later yes deletes", async () => {
+  const { bot, chat, library } = setup();
+  library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
   await bot.handle(chat.says("delete https://readinglite.ai/readings/rd_essay"));
+  assert.match(chat.texts[0]!, /rd_essay|How to do great work/);
 
   await bot.handle(chat.says("/skill run numbered-links https://a.com/x"));
   await bot.handle(chat.says("yes"));

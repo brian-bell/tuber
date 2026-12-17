@@ -1,5 +1,5 @@
 import { extractUrls } from "../links.js";
-import { runTransform, SandboxError, toScript } from "./sandbox.js";
+import { SandboxError, type Transform } from "./sandbox.js";
 import { LINES, LIST, type Manifest } from "./schema.js";
 
 // Runs an installed skill. Every step is one of a fixed set of pure operations
@@ -9,8 +9,8 @@ import { LINES, LIST, type Manifest } from "./schema.js";
 
 export interface Skill {
   manifest: Manifest;
-  // The transform's JavaScript, its types stripped, when the skill has one.
-  script?: string;
+  // The transform file with its types stripped, when the skill has one.
+  code?: string;
 }
 
 export type SkillErrorCode = "input-too-long" | "invalid-output" | "timeout" | "failed";
@@ -26,7 +26,7 @@ export class SkillError extends Error {
 
 type Value = string | string[];
 
-export async function runSkill(skill: Skill, text: string): Promise<string[]> {
+export async function runSkill(skill: Skill, text: string, run: Transform): Promise<string[]> {
   const { manifest } = skill;
   if (text.length > manifest.input.maxChars) {
     throw new SkillError("input-too-long", `${manifest.slug} reads at most ${manifest.input.maxChars} characters; this is ${text.length}.`);
@@ -41,6 +41,9 @@ export async function runSkill(skill: Skill, text: string): Promise<string[]> {
       case "split-lines":
         value = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
         break;
+      case "hostnames":
+        value = hostnames(list(value));
+        break;
       case "unique":
         value = [...new Set(list(value))];
         break;
@@ -51,7 +54,7 @@ export async function runSkill(skill: Skill, text: string): Promise<string[]> {
         value = list(value).map((item, at) => `${at + 1}. ${item}`);
         break;
       case "transform":
-        value = await transform(skill, value, label);
+        value = await transform(skill, value, label, run);
         break;
     }
     const checked = LIST.safeParse(value);
@@ -64,15 +67,27 @@ export async function runSkill(skill: Skill, text: string): Promise<string[]> {
   return lines.data;
 }
 
+// The host of each link as the URL standard reads it, so user names, ports and
+// bracketed addresses are not part of it; a link that is not a URL is left out.
+function hostnames(links: string[]): string[] {
+  return links.flatMap((link) => {
+    try {
+      return [new URL(link).hostname];
+    } catch {
+      return [];
+    }
+  });
+}
+
 function list(value: Value): string[] {
   return Array.isArray(value) ? value : [value];
 }
 
-async function transform(skill: Skill, value: Value, label: string): Promise<Value> {
-  if (skill.script === undefined) throw new SkillError("failed", `${label} has no transform to run.`);
+async function transform(skill: Skill, value: Value, label: string, run: Transform): Promise<Value> {
+  if (skill.code === undefined) throw new SkillError("failed", `${label} has no transform to run.`);
   let output: unknown;
   try {
-    output = await runTransform(skill.script, value);
+    output = await run(skill.code, value);
   } catch (err) {
     if (err instanceof SandboxError) throw new SkillError(err.code === "output-too-large" ? "invalid-output" : err.code, `${label}: ${err.message}.`);
     throw err;
@@ -82,10 +97,8 @@ async function transform(skill: Skill, value: Value, label: string): Promise<Val
   return checked.data;
 }
 
-// What the owner is sent. A skill's words are shown as typed: the one thing the
-// chat turns into formatting is [text](link), which is broken so that a skill
-// cannot dress up a link.
+// What the owner is sent, as plain text: a skill's words reach the chat exactly as
+// they are, so a title or line cannot dress up a link.
 export function formatPreview(skill: Skill, lines: string[]): string {
-  const body = lines.map((line) => line.replace(/\]\(/g, "] (")).join("\n");
-  return `${skill.manifest.title} (preview, nothing saved)\n${body || "Nothing to show."}`;
+  return `${skill.manifest.title} (preview, nothing saved)\n${lines.join("\n") || "Nothing to show."}`;
 }

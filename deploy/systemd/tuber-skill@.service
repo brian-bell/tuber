@@ -1,0 +1,43 @@
+[Unit]
+Description=Tuber's skill runner, for one transform
+CollectMode=inactive-or-failed
+
+[Service]
+# A throwaway account: it owns no file and shares nothing with the agent or the browser.
+DynamicUser=yes
+ExecStart=/opt/tuber/node/bin/node --permission --allow-fs-read=/opt/tuber --experimental-vm-modules --disable-warning=ExperimentalWarning --max-old-space-size=96 --disallow-code-generation-from-strings /opt/tuber/live/current/dist/src/skills/host.js
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+RuntimeMaxSec=10
+MemoryMax=160M
+MemorySwapMax=0
+TasksMax=16
+LimitNOFILE=64
+LimitCORE=0
+
+# A transform is generated code: no network at all, not even loopback, and none of
+# the agent's files, sockets or the other services' sockets.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=-/etc/tuber -/var/lib/tuber -/run/tuber -/run/tuber-browser.sock -/run/tuber-skill.sock -/home -/root -/srv -/mnt -/media
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

@@ -28,6 +28,7 @@ const list = z.enum(["links", "lines"]);
 const STEP = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("extract-links") }),
   z.strictObject({ op: z.literal("split-lines") }),
+  z.strictObject({ op: z.literal("hostnames") }),
   z.strictObject({ op: z.literal("unique") }),
   z.strictObject({ op: z.literal("take"), count: z.number().int().min(1).max(LIMITS.previewLines) }),
   z.strictObject({ op: z.literal("number") }),
@@ -81,6 +82,8 @@ export function nextType(type: ValueType, step: Step): ValueType | null {
       return type === "text" ? "links" : null;
     case "split-lines":
       return type === "text" ? "lines" : null;
+    case "hostnames":
+      return type === "links" ? "links" : null;
     case "unique":
     case "take":
       return type === "text" ? null : (type satisfies ListType);

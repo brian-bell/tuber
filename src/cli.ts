@@ -19,6 +19,7 @@ import { browserFetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
 import { loadSkills } from "./skills/registry.js";
+import { socketTransform } from "./skills/sandbox.js";
 import { Fetchers } from "./sources/index.js";
 import { captionModel } from "./sources/model.js";
 import { activeModel, statusReport, usableModel } from "./status.js";
@@ -210,7 +211,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       client,
       importer,
       mailbox,
-      skills: loadSkills(),
+      skills: loadSkills(socketTransform(config.skillSocket)),
       gate: new DeleteGate(client, ledger, config.readingLiteUrl),
       ledger,
       ownerId: config.telegramOwnerId,
