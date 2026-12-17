@@ -50,9 +50,10 @@ export function unitProperties(): string[] {
 }
 
 export function systemdRunUsable(): boolean {
-  // The unit's own directives, not one of them: a hosted runner can run a user
-  // manager yet refuse the mount namespace the empty root needs (status 226).
-  const probe = spawnSync("systemd-run", ["--user", "--pipe", "--wait", "--quiet", ...unitProperties(), process.execPath, "-e", ""], { stdio: "ignore" });
+  // Fixed, known-good directives that need a mount namespace, none taken from the
+  // unit: a hosted runner can run a user manager yet refuse the namespace (status 226),
+  // while a mistake in unitProperties() must fail its tests, not skip them.
+  const probe = spawnSync("systemd-run", ["--user", "--pipe", "--wait", "--quiet", "-p", "TemporaryFileSystem=/:ro", "-p", "BindReadOnlyPaths=/usr -/lib -/lib64 -/bin", "-p", "PrivateTmp=no", "/usr/bin/true"], { stdio: "ignore" });
   return probe.status === 0;
 }
 
