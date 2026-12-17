@@ -62,6 +62,13 @@ Docker. It installs the real unit into the container with systemd to show that t
 runner reaches no file, socket or network and that taking a restriction out changes
 the answer.
 
+Change `deploy/systemd/tuber-claude@.service` and also run `npm run check:unit-probe`. It
+is not part of `npm test`: it applies the unit's own sandbox directives that a user
+manager can enforce to a harmless probe in a transient `systemd-run --user` unit,
+with a synthetic secret file and socket, and a control run without them. It holds no
+credential and needs no root; `User=`, `LoadCredential=`, groups, devices and
+`IPAddressDeny` still need the installed system unit.
+
 Reach the VM with an ssh identity made only for it and its host key pinned in a known-hosts file made for it, never
 your own keys or agent: put a wrapper named `ssh` first on `PATH` that passes
 `-i <that key> -o IdentitiesOnly=yes`, and delete the VM and key afterwards.
