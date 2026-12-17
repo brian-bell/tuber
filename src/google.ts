@@ -91,6 +91,8 @@ export class GoogleAuth {
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
       signal: AbortSignal.timeout(60_000),
     });
+    // YouTube answers a removal with 204 and no body.
+    if (res.status === 204) return {} as T;
     const body = (await res.json().catch(() => null)) as (T & { error?: { message?: string } }) | null;
     if (!res.ok || body === null) {
       throw new GoogleError(res.status, `Google answered HTTP ${res.status}: ${body?.error?.message ?? "no message"}`);

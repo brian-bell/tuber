@@ -8,6 +8,7 @@ import { suiteVersion } from "../src/model/checks.js";
 import type { ModelSpec } from "../src/model/providers.js";
 import { config, FakeChat, Gmail, ledger, Library, OWNER } from "./fakes.js";
 import { loadSkills, SKILLS_DIR, type Library as Skills } from "../src/skills/registry.js";
+import { readJob } from "../src/record.js";
 import { newsletter } from "./mail.js";
 import { calls, callsThenSays, overloaded, says } from "./models.js";
 import { install, MANIFEST, startService, withTransform, type Service } from "./skill-service.js";
@@ -57,7 +58,7 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
     ...(options.ready ? { ready: options.ready } : {}),
     ...(options.mailbox ? { mailbox: options.mailbox } : {}),
   });
-  return { bot, chat, library, model, store, asked, opened };
+  return { bot, chat, library, model, store, asked, opened, settings };
 }
 
 test("a stranger, or a group the owner is in, gets no answer and causes no import", async () => {
@@ -84,6 +85,33 @@ test("a bare link, with or without Import or its typo, imports without a model",
 
 // Intent: the agent's spec, "Tuber's skip list, editable by chat or command",
 // and a fixed command uses no model.
+// Intent: the approved plan for tuber's status panel: a sweep run from the chat
+// leaves its record like a timed one.
+test("a sweep asked for in the chat leaves its record", async () => {
+  const { bot, chat, settings } = setup({ mailbox: new Gmail().deliver(newsletter()) });
+
+  await bot.handle(chat.says("sweep"));
+
+  const read = readJob(settings.statusDir, "newsletters");
+  assert.equal(read.state, "ok");
+  const record = read.state === "ok" ? read.file.last : undefined;
+  assert.equal(record?.outcome, "changed");
+  assert.deepEqual(record?.counts, { staged: 1 });
+  assert.deepEqual(record?.lines, ["Staged: [On keeping a notebook](https://readinglite.ai/inbox/in_new1)"]);
+});
+
+// Intent: the review settled that a setup fault is a failed run, not a missing one.
+test("a sweep asked for before Gmail is set up answers in the chat and records a failed run", async () => {
+  const { bot, chat, settings } = setup();
+
+  await bot.handle(chat.says("sweep"));
+
+  assert.deepEqual(chat.texts, ["Gmail is not set up. Run the setup script again to sign in to Google."]);
+  const read = readJob(settings.statusDir, "newsletters");
+  assert.equal(read.state === "ok" ? read.file.last.outcome : read.state, "failed");
+  assert.equal(read.state === "ok" ? read.file.last.error : read.state, "not set up");
+});
+
 test("sweep, skip and keep are commands that use no model", async () => {
   const gmail = new Gmail().deliver(newsletter());
   const { bot, chat, model } = setup({ mailbox: gmail });

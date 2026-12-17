@@ -6,6 +6,7 @@ import type { Mailbox, Message } from "../src/gmail.js";
 import { Ledger } from "../src/ledger.js";
 import { ReadingLiteError, type InboxItem, type Reading, type ReadingLite } from "../src/readinglite.js";
 import type { Chat, TelegramUpdate } from "../src/telegram.js";
+import type { GoogleCalls } from "../src/videos.js";
 
 export const OWNER = 512004417;
 
@@ -193,10 +194,55 @@ export class FakeChat implements Chat {
   }
 }
 
+// The owner's playlists as YouTube's Data API answers for them: listed a page at
+// a time, and an entry removed by its own id rather than the video's.
+export class FakeYouTube implements GoogleCalls {
+  readonly playlists: { id: string; title: string; privacy: string; items: { id: string; videoId: string; title: string }[] }[] = [];
+  pageSize = 50;
+  // Removals fail with this while it is set.
+  refuseRemoval: string | undefined;
+
+  save(playlist: string, videoId: string, title: string): void {
+    let held = this.playlists.find((p) => p.title === playlist);
+    if (!held) this.playlists.push((held = { id: `PL${this.playlists.length + 1}`, title: playlist, privacy: "private", items: [] }));
+    held.items.push({ id: `item-${held.id}-${videoId}`, videoId, title });
+  }
+
+  videos(playlist: string): string[] {
+    return this.playlists.find((p) => p.title === playlist)!.items.map((item) => item.videoId);
+  }
+
+  async call<T>(address: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+    const url = new URL(address);
+    const resource = url.pathname.split("/").at(-1);
+    if (init.method === "POST") {
+      const body = init.body as { snippet: { title: string }; status: { privacyStatus: string } };
+      this.playlists.push({ id: `PL${this.playlists.length + 1}`, title: body.snippet.title, privacy: body.status.privacyStatus, items: [] });
+      return {} as T;
+    }
+    if (init.method === "DELETE") {
+      if (this.refuseRemoval) throw new Error(this.refuseRemoval);
+      for (const playlist of this.playlists) {
+        playlist.items = playlist.items.filter((item) => item.id !== url.searchParams.get("id"));
+      }
+      return {} as T;
+    }
+    const items =
+      resource === "playlists"
+        ? this.playlists.map(({ id, title }) => ({ id, snippet: { title } }))
+        : this.playlists
+            .find((p) => p.id === url.searchParams.get("playlistId"))!
+            .items.map(({ id, videoId, title }) => ({ id, snippet: { title }, contentDetails: { videoId } }));
+    const from = Number(url.searchParams.get("pageToken") ?? 0);
+    const next = from + this.pageSize;
+    return { items: items.slice(from, next), ...(next < items.length ? { nextPageToken: String(next) } : {}) } as T;
+  }
+}
+
 export function ledger(): Ledger {
   return Ledger.open(mkdtempSync(join(tmpdir(), "tuber-test-")));
 }
 
 export function config(env: NodeJS.ProcessEnv = {}): Config {
-  return loadConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000", ...env });
+  return loadConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000", TUBER_STATUS_DIR: mkdtempSync(join(tmpdir(), "tuber-status-")), ...env });
 }

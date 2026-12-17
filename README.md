@@ -159,6 +159,25 @@ address ends in `#from-email`.
 
 `sweep newsletters --list` shows what a sweep would do and changes nothing.
 
+## Saved videos
+
+With a Google sign-in, Tuber looks at a YouTube playlist of yours at noon New
+York time. YouTube's API no longer shows Watch Later, so you save videos to the
+playlist named `Tuber` instead, which Tuber makes, private, the first time it
+looks and finds none. `TUBER_YOUTUBE_PLAYLIST` names another one.
+
+- A video with a transcript is staged in your reading-lite **inbox**, in the same
+  way as a link you send, and removed from the playlist. A video already in your
+  library or inbox is only removed.
+- A video with no captions, or one that could not be read for now, stays in the
+  playlist, and you are told once. The next noon tries it again.
+- A removal that fails leaves the video in place and is retried without staging
+  it twice.
+- A sweep that changes nothing sends nothing, and one that fails tells the chat
+  once a day.
+
+`sweep videos` runs it now, from the machine.
+
 ### The Google sign-in
 
 Make an OAuth client of your own in the Google Cloud console:
@@ -179,6 +198,68 @@ videos). Tuber sends no mail. Delete the downloaded file afterwards.
 
 If Google stops accepting the sign-in, run setup again and answer `y` when it
 offers to sign in again. Entering a different client drops the kept sign-in.
+
+## Watching the sweeps
+
+Each sweep run, from a timer or from `sweep`, leaves a record for its job in
+`/var/lib/tuber-status`: when it started and finished, its outcome (`changed`,
+`quiet`, `partial` or `failed`), its counts by kind, up to 20 status lines and
+any error. A run is `partial` when it left an item where it was: a paywall, a
+video with no transcript, a failed import or removal. The status lines are made
+for the record from titles, links and outcomes, not copied from the chat, and a
+failure is named by a fixed reason (`status 429`, `sign-in`, `not set up`,
+`timeout`, `network` or `other`), never by the service's own words. A video that reading-lite already
+had is counted as `already-saved`, not `imported`; an import whose removal from
+the playlist then failed is counted as imported and as `not-removed`. A title too
+long for a line is cut inside its link text, so the address stays whole. A job keeps its last run whole
+and the outcomes of its last 10 runs in one file, `<job>.json`. The folder
+belongs to `tuber` and only the group `tuber-status` can read it.
+
+A read-only reader answers over stdio with one tool, `sweeps`. For the newsletter
+sweep, the saved-video sweep and the updater it gives the schedule, last trigger,
+next run, unit result and exit status from `systemctl show`, whether the timer is
+late (over 30 minutes past its time), the last record and the last 10 outcomes;
+for the updater, the release `/opt/tuber/live/current` points to and when it
+switched, and the last install that was rolled back (a marker `activate.sh`
+leaves in `/var/lib/tuber-status-home`, which only root can change). A timer is
+late when the first slot nothing has served since was due more than 30 minutes
+ago, and for the updater from the later of the timer's last trigger and the service's own
+start (a start by hand moves its next run; a sweep's slot is served only by its timer), so a newer slot does not hide an older one, also when
+systemd has moved on or the timer is stopped; it is unknown for a timer that
+never started or cannot be read. A job whose record file is damaged, or whose history does not begin with its
+last run, says so instead of reading as one that never ran. It runs as the account `tuber-status`, which cannot read
+`/etc/tuber/tuber.env` or `/var/lib/tuber`, and opens no port.
+
+Setup gives one SSH key the right to start the reader and nothing else, from
+tailnet addresses only (`restrict`, `from=` and a fixed command):
+
+```sh
+sudo deploy/setup.sh --status-key 'ssh-ed25519 AAAA...'
+sudo deploy/setup.sh --status-key-file ~/tuber-sweeps.pub   # the key as data, not on a command line
+sudo deploy/setup.sh --keep-settings ...   # asks nothing: keeps every value, no model change, no sign-in
+ssh tuber-status@<machine> -i <private key>    # speaks MCP on its input and output
+```
+
+Only one `ssh-ed25519` public key is taken, given once, by either option. A value
+with options, a newline or a second key is refused, and so is a file with more
+than one line, a blank second line included. A file may end with one line break. Its comment, which may hold spaces, is dropped: only the
+key itself is written into the line. Without the option the key already installed is kept.
+Before anything is installed or changed, setup checks a reused `tuber-status`
+account and home, and stops with exit 1 and a line naming what to remove when it
+finds anything it did not make: another home, shell or usable password for the
+account; a home or `.ssh` that is a link or not a folder only root can change; any
+file there besides `.ssh/authorized_keys` and the marker `updater-failed.json`; a
+marker that is not a plain file of root's; or a key file that is not exactly the
+one line setup writes. A new key is checked against the same destination. Setup
+moves and deletes nothing there; `activate.sh` writes the marker only into a home
+that passes the same folder test. The key file is read once, at most 1000 bytes, and a failed read stops setup. A file holding a null byte is refused.
+An account named `tuber-status` that setup did not make is refused unless its home
+is `/var/lib/tuber-status-home`, its shell `/bin/sh` and its password locked.
+Setup checks that `tuber-status` is in no other group and cannot read `/etc/tuber`
+or `/var/lib/tuber` before it installs a key, and ends by running the reader once
+as `tuber-status`: it says it answered only when the answer holds the newsletter, video and updater jobs once each and shows the status
+folder read, every timer found and the release known; otherwise setup ends with
+an error, after everything else is done.
 
 ## A paid trial run
 
@@ -270,19 +351,28 @@ what code runs with your tokens.
 
 - Accounts `tuber` (runs the agent, state in `/var/lib/tuber`),
   `tuber-build` (builds new versions, cannot read the secrets),
-  `tuber-browser` (opens web pages for `repair`, cannot read them either) and
-  `tuber-skill` (runs a skill's transform, with nothing else to read).
+  `tuber-browser` (opens web pages for `repair`, cannot read them either),
+  `tuber-skill` (runs a skill's transform, with nothing else to read) and
+  `tuber-status` (runs the [status reader](#watching-the-sweeps), cannot read
+  the secrets either), with the folder `/var/lib/tuber-status` that `tuber` writes and
+  the group `tuber-status` reads.
 - The system's `chromium` package, and `tuber-browser.socket` with the service it
   starts.
 - The `ffmpeg` package, and yt-dlp and Deno in `/opt/tuber/tools`.
-- Secrets in `/etc/tuber/tuber.env`, readable by root and `tuber`.
+- Secrets in `/etc/tuber/tuber.env`, readable by root and `tuber`. `/etc/tuber`
+  can be entered but not listed, and the update source in it is readable by root
+  and `tuber-build` alone.
 - Node 22 in `/opt/tuber/node`, releases in `/opt/tuber/releases`.
 - `tuber-skill.socket` with `tuber-skill@.service`, which runs a skill's
   transform as the account `tuber-skill`, with an empty root, no network and no
   new connections.
 - `tuber.service`, `tuber-update.service`, `tuber-update.timer`,
-  `tuber-sweep.service` and `tuber-sweep.timer`. The sweep timer is on once
-  Google is signed in and your Telegram account is set.
+  `tuber-sweep.service`, `tuber-sweep.timer`, `tuber-videos.service` and
+  `tuber-videos.timer`. The sweep timers are on once Google is signed in and
+  your Telegram account is set.
+- `/usr/local/bin/tuber-sweeps`, which the status key starts, and its
+  `authorized_keys` line in `/var/lib/tuber-status-home`, written only with
+  `--status-key`.
 - `/etc/sudoers.d/tuber`, which lets your account run `tuber-run` as `tuber`
   without a password, and nothing else.
 - Sleep, suspend and hibernation are turned off.
@@ -298,8 +388,11 @@ sudo -u tuber tuber-run repair https://readinglite.ai/readings/rd_...
 sudo -u tuber tuber-run repair https://readinglite.ai/inbox/in_...
 sudo -u tuber tuber-run check [provider:model]
 sudo -u tuber tuber-run sweep newsletters [--list]
+sudo -u tuber tuber-run sweep videos
 sudo -u tuber tuber-run skip [add|remove <sender>]
 sudo -u tuber tuber-run keep [add|remove <sender>]
+ssh tuber-status@<machine> -i <key>   # the status reader: MCP over stdio, tool "sweeps"
 journalctl -u tuber          # the service's log
-journalctl -u tuber-sweep    # the sweeps
+journalctl -u tuber-sweep    # the newsletter sweeps
+journalctl -u tuber-videos   # the saved-video sweeps
 ```

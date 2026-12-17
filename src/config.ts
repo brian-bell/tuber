@@ -1,4 +1,5 @@
 import { registerSecret } from "./log.js";
+import { PLAYLIST_TITLE } from "./videos.js";
 
 export const DEFAULT_MODEL = "anthropic:claude-opus-5-5";
 export const DEFAULT_READINGLITE_URL = "https://readinglite.ai";
@@ -21,9 +22,13 @@ export interface Config {
   // The owner's Google sign-in: see google.ts.
   google: { clientId: string | undefined; clientSecret: string | undefined; refreshToken: string | undefined };
   stateDir: string;
+  // Where each sweep run leaves its record, for the status reader.
+  statusDir: string;
   // Where setup puts yt-dlp and Deno.
   toolsDir: string;
   invidiousUrls: string[];
+  // The playlist of the owner's own that the noon sweep reads.
+  youtubePlaylist: string;
   // Where the service that opens web pages listens.
   browserSocket: string;
   skillSocket: string;
@@ -77,11 +82,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       refreshToken: read("TUBER_GOOGLE_REFRESH_TOKEN"),
     },
     stateDir: read("TUBER_STATE_DIR") ?? "/var/lib/tuber",
+    statusDir: read("TUBER_STATUS_DIR") ?? "/var/lib/tuber-status",
     trial: trial === "on",
     toolsDir: read("TUBER_TOOLS_DIR") ?? "/opt/tuber/tools",
     invidiousUrls: (read("TUBER_INVIDIOUS_URLS") ?? DEFAULT_INVIDIOUS_URLS)
       .split(/[\s,]+/)
       .map((url) => secureUrl("TUBER_INVIDIOUS_URLS", url)),
+    youtubePlaylist: read("TUBER_YOUTUBE_PLAYLIST") ?? PLAYLIST_TITLE,
     browserSocket: read("TUBER_BROWSER_SOCKET") ?? "/run/tuber-browser.sock",
     skillSocket: read("TUBER_SKILL_SOCKET") ?? "/run/tuber-skill.sock",
   };
