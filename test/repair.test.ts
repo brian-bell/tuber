@@ -196,7 +196,7 @@ test("a fix the model picks for an address it does not fit says so", async () =>
 
   const result = await repairer.repair(DISCOURSE);
 
-  assert.match(result.reply, /\(x\): the address is not an X post$/);
+  assert.match(result.reply, /\(x\): the address is not an X post or a YouTube video$/);
   assert.deepEqual(library.inbox, []);
 });
 

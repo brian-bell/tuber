@@ -1,5 +1,4 @@
 import { formatImport, markdownLink, publicReadingUrl, type Importer } from "../importer.js";
-import { parseLink } from "../links.js";
 import { errorText } from "../log.js";
 import type { ReadingLite } from "../readinglite.js";
 import { fitToInbox } from "../sources/document.js";
@@ -57,9 +56,9 @@ export class Repairer {
   }
 
   // X and YouTube are read the way an import of their link reads them.
-  private async own(source: "x" | "youtube", url: string): Promise<Fetched> {
-    const gathered = parseLink(url)?.key.startsWith(`${source}:`) ? this.deps.importer.gather(url) : null;
-    if (!gathered) throw new Error(`the address is not ${source === "x" ? "an X post" : "a YouTube video"}`);
+  private async own(url: string): Promise<Fetched> {
+    const gathered = this.deps.importer.gather(url);
+    if (!gathered) throw new Error("the address is not an X post or a YouTube video");
     return gathered;
   }
 
@@ -69,8 +68,8 @@ export class Repairer {
       // A topic-shaped address need not be a forum's.
       discourse: async (url) => (await fetchDiscourse(url, this.deps.fetchPage)) ?? this.browser(url),
       hn: (url) => fetchHn(url, this.deps.fetchImpl),
-      x: (url) => this.own("x", url),
-      youtube: (url) => this.own("youtube", url),
+      x: (url) => this.own(url),
+      youtube: (url) => this.own(url),
     };
     return fetchers[fix];
   }
