@@ -13,6 +13,8 @@ export interface ImportResult extends Omit<Reading, "status"> {
   existing: boolean;
   gist?: string;
   notices?: string[];
+  // What was done about a page that could not be read in full.
+  note?: string;
 }
 
 // What a sweep may do with a saved video afterwards: only "saved" lets it go.
@@ -28,6 +30,8 @@ export interface ImporterOptions {
   timeoutMs?: number;
   sleep?: (ms: number) => Promise<unknown>;
   now?: () => number;
+  // Looks for the full text of a page reading-lite could not read: see recover.ts.
+  recover?: ((raw: string, result: ImportResult) => Promise<string | undefined>) | undefined;
 }
 
 export function publicReadingUrl(baseUrl: string, id: string): string {
@@ -56,7 +60,9 @@ export class Importer {
     // Two copies of one link sent together must not both submit it.
     let running = this.inFlight.get(link.key);
     if (!running) {
-      running = this.run(raw, link).finally(() => this.inFlight.delete(link.key));
+      running = this.run(raw, link)
+        .then((result) => this.complete(raw, result))
+        .finally(() => this.inFlight.delete(link.key));
       this.inFlight.set(link.key, running);
     }
     return running;
@@ -82,6 +88,18 @@ export class Importer {
     } catch (err) {
       return { outcome: err instanceof NoTranscript ? "no-transcript" : "temporary-failure", reason: errorText(err) };
     }
+  }
+
+  private async complete(raw: string, result: ImportResult): Promise<ImportResult> {
+    if (!this.options.recover) return result;
+    let note: string | undefined;
+    try {
+      note = await this.options.recover(raw, result);
+    } catch (err) {
+      // The import itself stands whatever Gmail does.
+      note = `I could not get the full text from Gmail: ${errorText(err)}`;
+    }
+    return note ? { ...result, note } : result;
   }
 
   private async run(raw: string, link: Link): Promise<ImportResult> {
@@ -182,6 +200,11 @@ export function markdownLink(title: string | undefined, url: string): string {
 }
 
 export function formatImport(result: ImportResult): string {
+  const reply = formatReading(result);
+  return result.note ? `${reply}\n${result.note}` : reply;
+}
+
+function formatReading(result: ImportResult): string {
   const link = markdownLink(result.title, result.publicUrl);
   if (result.status === "failed") return `Failed: ${link}${result.error ? ` (${result.error})` : ""}`;
   if (result.status === "pending") return `Still processing: ${link}`;

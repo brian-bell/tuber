@@ -2,8 +2,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../src/config.js";
+import type { Mailbox, Message } from "../src/gmail.js";
 import { Ledger } from "../src/ledger.js";
-import type { InboxItem, Reading, ReadingLite } from "../src/readinglite.js";
+import { ReadingLiteError, type InboxItem, type Reading, type ReadingLite } from "../src/readinglite.js";
 import type { Chat, TelegramUpdate } from "../src/telegram.js";
 
 export const OWNER = 512004417;
@@ -17,8 +18,12 @@ export class Library implements ReadingLite {
   inbox: InboxItem[] = [];
   // What get_diagnostics answers for a reading; others get a plain fetch refusal.
   readonly diagnostics = new Map<string, Record<string, unknown>>();
+  // Text staged for an inbox item, by its id.
+  readonly staged = new Map<string, string>();
   // Statuses a newly submitted reading passes through, one per read.
   processing: Reading["status"][] = ["pending", "ready"];
+  // Why a reading that ends up failed says it did.
+  failure: string | undefined;
   private readonly steps = new Map<string, Reading["status"][]>();
   private next = 1;
 
@@ -53,15 +58,17 @@ export class Library implements ReadingLite {
     if (!reading) return null;
     const status = this.steps.get(id)?.shift();
     if (status) reading.status = status;
+    if (status === "failed" && this.failure) reading.error = this.failure;
     return { ...reading };
   }
-
-  readonly staged = new Map<string, string>();
 
   // As reading-lite does: a ready or pending reading owns its address, nothing
   // is staged and an item staged there earlier is discarded; otherwise the item
   // for that address is made, or replaced under its own id.
   async importMarkdown(sourceUrl: string, markdown: string, title?: string): Promise<Record<string, unknown>> {
+    if (Buffer.byteLength(JSON.stringify({ source_url: sourceUrl, title, markdown })) > 128_000 - 1_024) {
+      throw new ReadingLiteError(413, "content_too_large");
+    }
     const owner = [...this.readings.values()].find((reading) => reading.url === sourceUrl);
     if (owner && owner.status !== "failed") {
       this.inbox = this.inbox.filter((item) => item.url !== sourceUrl);
@@ -73,6 +80,12 @@ export class Library implements ReadingLite {
     this.inbox.unshift({ id, url: sourceUrl, title: title ?? null, markdown_bytes: Buffer.byteLength(markdown) });
     this.staged.set(id, markdown);
     return { inbox_item_id: id, replaced: Boolean(before), ...(owner ? { corpus_reading: { id: owner.id, status: "failed" } } : {}) };
+  }
+
+  // The text staged for an address, whichever item holds it.
+  stagedFor(sourceUrl: string): string | undefined {
+    const item = this.inbox.find((entry) => entry.url === sourceUrl);
+    return item && this.staged.get(item.id);
   }
 
   async listInbox(): Promise<InboxItem[]> {
@@ -94,6 +107,62 @@ export class Library implements ReadingLite {
 
   async whoami(): Promise<{ email: string }> {
     return { email: "reader@example.com" };
+  }
+}
+
+// Gmail where the agent depends on it: a search finds messages by inbox state,
+// sender and words, newest first, and archiving takes both labels off.
+export class Gmail implements Mailbox {
+  private readonly held: Message[] = [];
+  readonly archived: string[] = [];
+  readonly fetched: string[] = [];
+  readonly searched: string[] = [];
+
+  deliver(...messages: Message[]): this {
+    this.held.push(...messages.map((message) => ({ ...message, labelIds: ["INBOX", "UNREAD"] })));
+    return this;
+  }
+
+  private find(id: string): Message {
+    const found = this.held.find((message) => message.id === id);
+    if (!found) throw new Error(`Google answered HTTP 404: no message ${id}`);
+    return found;
+  }
+
+  async search(query: string, limit: number): Promise<string[]> {
+    this.searched.push(query);
+    const header = (message: Message, name: string) =>
+      message.payload?.headers?.find((entry) => entry.name === name)?.value.toLowerCase() ?? "";
+    const has = (text: string, words: string) => words.toLowerCase().split(/\s+/).every((word) => text.includes(word));
+    const matches = (message: Message): boolean => {
+      if (query.startsWith("in:inbox")) return message.labelIds!.includes("INBOX");
+      const subject = /^subject:\((.*)\)$/.exec(query)?.[1];
+      if (subject) return has(header(message, "Subject"), subject);
+      const from = /^from:(\S+)$/.exec(query)?.[1];
+      if (from) return header(message, "From").includes(from);
+      return has(`${header(message, "Subject")} ${header(message, "List-Post")}`.replace(/-/g, " "), query);
+    };
+    return this.held.filter(matches).map((message) => message.id).reverse().slice(0, limit);
+  }
+
+  async headers(id: string): Promise<Message> {
+    const { payload, labelIds } = this.find(id);
+    return { id, labelIds: labelIds!, payload: { headers: payload!.headers! } };
+  }
+
+  async message(id: string): Promise<Message> {
+    this.fetched.push(id);
+    return this.find(id);
+  }
+
+  async archive(id: string): Promise<void> {
+    const message = this.find(id);
+    message.labelIds = message.labelIds!.filter((label) => label !== "INBOX" && label !== "UNREAD");
+    this.archived.push(id);
+  }
+
+  async address(): Promise<string> {
+    return "reader@example.com";
   }
 }
 

@@ -1,6 +1,7 @@
 # Tuber
 
-A small agent that imports links into [reading-lite](https://readinglite.ai).
+A small agent that imports links and email newsletters into
+[reading-lite](https://readinglite.ai).
 It runs on your own Linux machine and you talk to it through a Telegram bot.
 
 ## What it does
@@ -32,6 +33,8 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
   it. Anything that is not one of the commands above goes to that model. Changing
   the provider starts a new conversation, so what you told one company is not sent
   to another.
+- `sweep` takes the newsletters out of your Gmail inbox now. `skip` shows and
+  edits whose mail is left there, `keep` whose mail is always imported. See [Newsletters](#newsletters).
 
 The bot answers only your Telegram account, in your private chat with it.
 
@@ -99,6 +102,58 @@ yt-dlp and Deno are kept in `/opt/tuber/tools` and refreshed daily by the update
 timer, each checked against the checksum its release publishes. That runs their
 newest release as `tuber`, without your tokens in its environment.
 
+## Newsletters
+
+With a Google sign-in, Tuber sweeps your Gmail inbox at 1 AM, 7 AM, 1 PM and
+7 PM New York time, and when you send `sweep`. It looks at the last 14 days of
+mail in the inbox.
+
+- Each newsletter is turned into Markdown by code and staged in your reading-lite
+  **inbox**, under the post's web address. Its email is then archived and marked
+  read. Nothing is promoted to your library.
+- An email stays in your inbox, and you are told once, when it stops at a
+  paywall, is too long for the inbox (what fits is staged) or has no text.
+- A sweep that changes nothing sends nothing.
+- Simple rules decide what is a newsletter. For a sender they cannot settle, the
+  model is asked and sees only the sender and subject. With no model, that email
+  stays.
+- `skip` lists the senders whose mail is left alone and `keep` those whose mail
+  is always imported, whatever the rules make of it. `skip add <sender>`,
+  `keep add <sender>` and their `remove` forms edit them. Both lists start empty,
+  so add your own before the first sweep. Only these commands change them, never
+  the model.
+- A message you move back to the inbox is left there.
+
+When a link you send is refused or turns out to be paywalled, and the post is in
+your mail, the full text comes from that email instead. Tuber never gets round a
+paywall with cookies, archive sites or mirrors: if the email stops short too,
+you are told and keep the preview. reading-lite cannot replace a reading it has
+already made from the preview, so the full text is staged as a second item whose
+address ends in `#from-email`.
+
+`sweep newsletters --list` shows what a sweep would do and changes nothing.
+
+### The Google sign-in
+
+Make an OAuth client of your own in the Google Cloud console:
+
+1. Create a project and enable the Gmail API and the YouTube Data API v3.
+2. Set up the consent screen for external users and publish it **In production**.
+   A client left in testing signs you out after seven days. The app stays
+   unverified, which Google warns about when you sign in.
+3. Create an OAuth client of type **Desktop app** and download its file.
+
+Run setup with `--google-client-file <that file>`, or paste the client ID and
+secret when it asks. It then prints an address to sign in at. Google sends the
+browser to an address on the machine itself; if you signed in on another one,
+that page fails to load, and you paste its address into setup instead (`s`
+skips the sign-in). The sign-in lets Tuber read your mail and change its labels
+(`gmail.modify`) and manage your YouTube account (`youtube.force-ssl`, for saved
+videos). Tuber sends no mail. Delete the downloaded file afterwards.
+
+If Google stops accepting the sign-in, run setup again and answer `y` when it
+offers to sign in again. Entering a different client drops the kept sign-in.
+
 ## A paid trial run
 
 Setup with `--trial` limits what trying the agent out can spend on model
@@ -137,7 +192,8 @@ You need Linux Mint 22 (or Ubuntu 24.04), and:
 
 - a reading-lite API token with read, write, import and delete access;
 - a bot token from Telegram's `@BotFather`;
-- an API key for at least one model provider, for anything but plain links.
+- an API key for at least one model provider, for anything but plain links;
+- for newsletters, a [Google OAuth client](#the-google-sign-in).
 
 From a checkout of this repository:
 
@@ -189,7 +245,9 @@ what code runs with your tokens.
 - The `ffmpeg` package, and yt-dlp and Deno in `/opt/tuber/tools`.
 - Secrets in `/etc/tuber/tuber.env`, readable by root and `tuber`.
 - Node 22 in `/opt/tuber/node`, releases in `/opt/tuber/releases`.
-- `tuber.service`, `tuber-update.service` and `tuber-update.timer`.
+- `tuber.service`, `tuber-update.service`, `tuber-update.timer`,
+  `tuber-sweep.service` and `tuber-sweep.timer`. The sweep timer is on once
+  Google is signed in and your Telegram account is set.
 - `/etc/sudoers.d/tuber`, which lets your account run `tuber-run` as `tuber`
   without a password, and nothing else.
 - Sleep, suspend and hibernation are turned off.
@@ -204,5 +262,9 @@ sudo -u tuber tuber-run import https://example.com/essay
 sudo -u tuber tuber-run repair https://readinglite.ai/readings/rd_...
 sudo -u tuber tuber-run repair https://readinglite.ai/inbox/in_...
 sudo -u tuber tuber-run check [provider:model]
+sudo -u tuber tuber-run sweep newsletters [--list]
+sudo -u tuber tuber-run skip [add|remove <sender>]
+sudo -u tuber tuber-run keep [add|remove <sender>]
 journalctl -u tuber          # the service's log
+journalctl -u tuber-sweep    # the sweeps
 ```

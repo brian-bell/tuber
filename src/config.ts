@@ -18,6 +18,8 @@ export interface Config {
   defaultModel: string;
   keys: Partial<Record<"anthropic" | "openai" | "google" | "xai" | "compatible", string>>;
   compatibleBaseUrl: string | undefined;
+  // The owner's Google sign-in: see google.ts.
+  google: { clientId: string | undefined; clientSecret: string | undefined; refreshToken: string | undefined };
   stateDir: string;
   // Where setup puts yt-dlp and Deno.
   toolsDir: string;
@@ -68,6 +70,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       compatible: read("TUBER_COMPATIBLE_API_KEY"),
     },
     compatibleBaseUrl: read("TUBER_COMPATIBLE_BASE_URL"),
+    google: {
+      clientId: read("TUBER_GOOGLE_CLIENT_ID"),
+      clientSecret: read("TUBER_GOOGLE_CLIENT_SECRET"),
+      refreshToken: read("TUBER_GOOGLE_REFRESH_TOKEN"),
+    },
     stateDir: read("TUBER_STATE_DIR") ?? "/var/lib/tuber",
     trial: trial === "on",
     toolsDir: read("TUBER_TOOLS_DIR") ?? "/opt/tuber/tools",
@@ -76,7 +83,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       .map((url) => secureUrl("TUBER_INVIDIOUS_URLS", url)),
     browserSocket: read("TUBER_BROWSER_SOCKET") ?? "/run/tuber-browser.sock",
   };
-  for (const value of [config.readingLiteToken, config.telegramToken, ...Object.values(config.keys)]) {
+  const { clientSecret, refreshToken } = config.google;
+  for (const value of [config.readingLiteToken, config.telegramToken, ...Object.values(config.keys), clientSecret, refreshToken]) {
     registerSecret(value);
   }
   return config;

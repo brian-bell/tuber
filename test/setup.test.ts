@@ -111,3 +111,14 @@ test("a branch name git refuses is refused before anything is kept", () => {
     assert.match(run(branch), /run with sudo/, branch);
   }
 });
+
+// Intent: the agent's spec, "Google client ... your sign-in". A client file that
+// cannot be read must stop setup before anything is stored.
+test("a Google client file that cannot be read is refused", () => {
+  const run = spawnSync("bash", [script, "--google-client-file", "/nonexistent/client.json"], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH },
+  });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /--google-client-file cannot be read/);
+});

@@ -4,19 +4,24 @@ import { join } from "node:path";
 import { Bot } from "./bot.js";
 import { loadConfig, type Config } from "./config.js";
 import { DeleteGate } from "./gate.js";
+import { GmailClient } from "./gmail.js";
+import { googleAuth, signIn } from "./google.js";
 import { formatImport, Importer } from "./importer.js";
 import { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { runChecks } from "./model/checks.js";
 import { createModel, parseSpec } from "./model/providers.js";
 import { parseCommand } from "./command.js";
+import { editSenders, judgeWith } from "./newsletters.js";
 import { ReadingLiteClient, type ReadingLite } from "./readinglite.js";
+import { recover } from "./recover.js";
 import { browserFetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
 import { Fetchers } from "./sources/index.js";
 import { captionModel } from "./sources/model.js";
 import { activeModel, statusReport, usableModel } from "./status.js";
+import { listSweep, sweep } from "./sweep.js";
 import { TelegramClient } from "./telegram.js";
 import { trialFetch } from "./trial.js";
 import { COMMIT } from "./version.js";
@@ -27,6 +32,14 @@ const USAGE = `usage: tuber <command>
   repair <inbox link>     read a staged X post or YouTube video again
   status                  show how the agent is set up
   check [provider:model]  run the check set a model must pass
+  sweep newsletters       import the newsletters in your Gmail inbox
+      [--list]            only say what it would do, changing nothing
+      [--notify]          also send what changed to the Telegram chat
+  skip [add|remove <sender>]
+                          whose mail sweeps leave in your inbox
+  keep [add|remove <sender>]
+                          whose mail sweeps always import
+  google sign-in          sign in to Google and print the token (run by setup)
   bot                     answer the Telegram chat (run by the service)`;
 
 function readingLite(config: Config): ReadingLiteClient {
@@ -48,15 +61,73 @@ function repairer(config: Config, client: ReadingLite, importer: Importer, ledge
   });
 }
 
+function known(command: string | undefined, args: string[]): boolean {
+  switch (command) {
+    case "status":
+    case "bot":
+      return args.length === 0;
+    case "import":
+    case "repair":
+      return args.length === 1;
+    case "check":
+      return args.length <= 1;
+    case "sweep":
+      return args[0] === "newsletters" && (args.length === 1 || (args.length === 2 && ["--list", "--notify"].includes(args[1]!)));
+    case "skip":
+    case "keep":
+      return args.length === 0 || (args.length > 1 && (args[0] === "add" || args[0] === "remove"));
+    case "google":
+      return args.length === 1 && args[0] === "sign-in";
+    default:
+      return false;
+  }
+}
+
+function judgeFor(config: Config, ledger: Ledger) {
+  const id = activeModel(config, ledger);
+  return judgeWith(config, ledger, id, (spec) => createModel(config, spec, trialFetch(ledger, config.trial, spec.id)));
+}
+
+// A sweep run by the timer: nobody is watching its log, so what changed, and what
+// stops it, go to the chat. The same trouble is told once a day.
+async function sweepAndTell(config: Config, ledger: Ledger, run: () => Promise<string[]>): Promise<number> {
+  const { telegramToken, telegramOwnerId } = config;
+  if (!telegramToken || !telegramOwnerId) throw new Error("--notify needs the Telegram token and account");
+  const chat = new TelegramClient(config.telegramUrl, telegramToken);
+  try {
+    const lines = await run();
+    ledger.setSetting("sweep_trouble", "");
+    if (lines.length === 0) return 0;
+    console.log(lines.join("\n"));
+    await chat.sendMessage(telegramOwnerId, lines.join("\n"));
+    return 0;
+  } catch (err) {
+    // First, so the log keeps the cause when the message cannot be sent either.
+    log(`the sweep failed: ${errorText(err)}`);
+    const trouble = `${new Date().toISOString().slice(0, 10)} ${errorText(err)}`;
+    if (ledger.setting("sweep_trouble") !== trouble) {
+      await chat.sendMessage(telegramOwnerId, `The newsletter sweep failed: ${errorText(err)}`);
+      ledger.setSetting("sweep_trouble", trouble);
+    }
+    throw err;
+  }
+}
+
 async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
-  const [command, argument, ...rest] = args;
-  const takesArgument = command === "import" || command === "repair" || command === "check";
-  const known = takesArgument || command === "status" || command === "bot";
-  if (!known || rest.length > 0 || ((command === "import" || command === "repair") && !argument) || (argument && !takesArgument)) {
+  const [command, ...rest] = args;
+  const [argument] = rest;
+  if (!known(command, rest)) {
     console.error(USAGE);
     return 2;
   }
   const config = loadConfig(env);
+  if (command === "google") {
+    const { clientId, clientSecret } = config.google;
+    if (!clientId || !clientSecret) throw new Error("TUBER_GOOGLE_CLIENT_ID and TUBER_GOOGLE_CLIENT_SECRET must be set");
+    // Only the token goes to stdout: setup reads it from there.
+    process.stdout.write(`${await signIn({ clientId, clientSecret }, { input: process.stdin, prompt: process.stderr })}\n`);
+    return 0;
+  }
   const ledger = Ledger.open(config.stateDir);
   try {
     // A trial's count lasts until root switches the trial off.
@@ -71,9 +142,32 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       return passed ? 0 : 1;
     }
 
+    const auth = googleAuth(config);
+    const mailbox = auth ? new GmailClient(auth) : undefined;
     if (command === "status") {
       const client = new ReadingLiteClient(config.readingLiteUrl, config.readingLiteToken ?? "");
-      console.log(await statusReport(config, ledger, client));
+      console.log(await statusReport(config, ledger, client, Date.now(), mailbox));
+      return 0;
+    }
+    if (command === "skip" || command === "keep") {
+      const [action, ...name] = rest as ["add" | "remove" | undefined, ...string[]];
+      console.log(editSenders(ledger, command, action, name.join(" ")));
+      return 0;
+    }
+    if (command === "sweep") {
+      if (!mailbox) throw new Error("Gmail is not set up: run the setup script to sign in to Google");
+      const judge = judgeFor(config, ledger);
+      const baseUrl = config.readingLiteUrl;
+      // Listing needs no reading-lite token.
+      if (rest[1] === "--list") {
+        for (const line of await listSweep({ mailbox, ledger, baseUrl, judge })) console.log(line);
+        return 0;
+      }
+      const client = readingLite(config);
+      const run = () => sweep({ mailbox, client, ledger, baseUrl, judge });
+      if (rest[1] === "--notify") return await sweepAndTell(config, ledger, run);
+      const lines = await run();
+      console.log(lines.join("\n") || "Nothing changed.");
       return 0;
     }
     const client = readingLite(config);
@@ -82,7 +176,12 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       invidiousUrls: config.invidiousUrls,
       captionModel: () => captionModel(config, ledger),
     });
-    const importer = new Importer(client, ledger, { baseUrl: config.readingLiteUrl, sources });
+    const baseUrl = config.readingLiteUrl;
+    const importer = new Importer(client, ledger, {
+      baseUrl,
+      sources,
+      recover: mailbox && ((raw, result) => recover({ mailbox, client, ledger, baseUrl }, raw, result)),
+    });
     if (command === "import") {
       const result = await importer.import(argument!);
       console.log(formatImport(result));
@@ -109,6 +208,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       chat: new TelegramClient(config.telegramUrl, config.telegramToken),
       client,
       importer,
+      mailbox,
       gate: new DeleteGate(client, ledger, config.readingLiteUrl),
       ledger,
       ownerId: config.telegramOwnerId,
