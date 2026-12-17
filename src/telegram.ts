@@ -8,6 +8,9 @@ export interface TelegramMessage {
   caption?: string;
   entities?: { type: string; url?: string }[];
   caption_entities?: { type: string; url?: string }[];
+  // Set on a forwarded message, by the current and the older Bot API.
+  forward_origin?: unknown;
+  forward_date?: number;
 }
 
 export interface TelegramUpdate {
@@ -19,7 +22,8 @@ export interface Chat {
   // Waits up to that many seconds for a message when there is none.
   getUpdates(offset: number, signal: AbortSignal, waitSeconds?: number): Promise<TelegramUpdate[]>;
   // The sent message's number, which orders it against the owner's messages.
-  sendMessage(chatId: number, markdown: string): Promise<number>;
+  // plain sends the text exactly as given: no link is made from its markdown.
+  sendMessage(chatId: number, markdown: string, options?: { plain?: boolean }): Promise<number>;
   sendTyping(chatId: number): Promise<void>;
 }
 
@@ -82,12 +86,16 @@ export class TelegramClient implements Chat {
     );
   }
 
-  async sendMessage(chatId: number, markdown: string): Promise<number> {
+  async sendMessage(chatId: number, markdown: string, options: { plain?: boolean } = {}): Promise<number> {
     let messageId = 0;
     for (const part of splitMessage(markdown)) {
       const sent = await this.call<{ message_id: number }>(
         "sendMessage",
-        { chat_id: chatId, text: toTelegramHtml(part), parse_mode: "HTML", link_preview_options: { is_disabled: true } },
+        {
+          chat_id: chatId,
+          link_preview_options: { is_disabled: true },
+          ...(options.plain ? { text: part } : { text: toTelegramHtml(part), parse_mode: "HTML" }),
+        },
         AbortSignal.timeout(30_000),
       );
       messageId = sent.message_id;

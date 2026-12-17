@@ -31,6 +31,7 @@ export interface Config {
   youtubePlaylist: string;
   // Where the service that opens web pages listens.
   browserSocket: string;
+  skillSocket: string;
   // A paid trial run's spending limit is on: see trial.ts.
   trial: boolean;
 }
@@ -89,6 +90,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       .map((url) => secureUrl("TUBER_INVIDIOUS_URLS", url)),
     youtubePlaylist: read("TUBER_YOUTUBE_PLAYLIST") ?? PLAYLIST_TITLE,
     browserSocket: read("TUBER_BROWSER_SOCKET") ?? "/run/tuber-browser.sock",
+    skillSocket: read("TUBER_SKILL_SOCKET") ?? "/run/tuber-skill.sock",
   };
   const { clientSecret, refreshToken } = config.google;
   for (const value of [config.readingLiteToken, config.telegramToken, ...Object.values(config.keys), clientSecret, refreshToken]) {

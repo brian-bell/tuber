@@ -10,6 +10,8 @@ import { errorText, log } from "./log.js";
 import { runTurn, type AgentDeps, type Exchange } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
+import { SkillError } from "./skills/runtime.js";
+import { listSkills, runNamed, type Library } from "./skills/registry.js";
 import { editSenders, judgeWith } from "./newsletters.js";
 import { browserFetch, type Fetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
@@ -30,6 +32,7 @@ sweep: take the newsletters out of your Gmail inbox now
 skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
 keep: whose mail is always imported; keep add <sender>, keep remove <sender>
 model: which model reads your messages; model <provider:name> changes it
+/skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
 Anything else goes to the model.`;
 
 const HISTORY = 6;
@@ -47,6 +50,8 @@ export interface BotDeps {
   modelFor?: (spec: ModelSpec) => Model;
   // The owner's Gmail, when they have signed in to Google.
   mailbox?: Mailbox | undefined;
+  // The skills installed with this version; none when absent.
+  skills?: Library;
   // Called once, when the bot first reads from the chat.
   ready?: () => void;
   now?: () => number;
@@ -98,7 +103,12 @@ export class Bot {
       log(`ignored a message from ${message.from?.id ?? "nobody"} in a ${message.chat.type} chat`);
       return Promise.resolve();
     }
-    const command = parseCommand(textOf(message));
+    let command = parseCommand(textOf(message));
+    // A skill runs only from a command the owner types: a forwarded message
+    // carries someone else's words.
+    if (command.kind === "skill" && (message.forward_origin !== undefined || message.forward_date !== undefined)) {
+      command = { kind: "skill", action: "forwarded" };
+    }
     let done: Promise<void>;
     if (command.kind === "import" || command.kind === "repair") {
       // These close an open delete question like any other message, in their
@@ -150,6 +160,9 @@ export class Bot {
       case "model":
         await send(await this.chooseModel(command.spec));
         return;
+      case "skill":
+        await this.deps.chat.sendMessage(chatId, await this.skill(command), { plain: true });
+        return;
       case "delete": {
         const question = await this.deps.gate.ask(command.id);
         this.deps.gate.asked(await send(question));
@@ -179,6 +192,20 @@ export class Bot {
         this.deps.gate.asked(sent);
         return;
       }
+    }
+  }
+
+  private async skill(command: Extract<Command, { kind: "skill" }>): Promise<string> {
+    const library = this.deps.skills;
+    if (!library) return "No skills are installed.";
+    if (command.action === "forwarded") return "A skill runs only from a /skill command you type yourself, not from a forwarded message.";
+    if (command.action === "list") return listSkills(library);
+    if (command.action !== "run") return "/skill list shows the installed skills; /skill run <name> <text> runs one.";
+    try {
+      return await runNamed(library, command.slug, command.text);
+    } catch (err) {
+      if (err instanceof SkillError) return `${command.slug} did not run: ${err.message}`;
+      throw err;
     }
   }
 

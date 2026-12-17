@@ -30,13 +30,39 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
 - `status` shows the version, the model, the connection and when the token ends.
   The bot also warns you a week before it ends.
 - `model` shows which model reads other messages; `model provider:name` changes
-  it. Anything that is not one of the commands above goes to that model. Changing
+  it. Anything that is not one of these commands goes to that model. Changing
   the provider starts a new conversation, so what you told one company is not sent
   to another.
 - `sweep` takes the newsletters out of your Gmail inbox now. `skip` shows and
   edits whose mail is left there, `keep` whose mail is always imported. See [Newsletters](#newsletters).
+- `/skill list` and `/skill run <name> <text>` list and run installed skills,
+  with no model. See [Skills](#skills).
 
 The bot answers only your Telegram account, in your private chat with it.
+
+## Skills
+
+A skill is a small, reviewed folder under `src/skills/generated/<slug>/`: a
+`manifest.json`, an `examples.json` and, optionally, a `transform.ts`. Send
+`/skill list` to see what the installed version has and `/skill run <name> <text>`
+to run one. These two commands use no model, and only a command you type
+yourself runs a skill: a forwarded message never does. The reply is a preview in
+plain text, so it shows a skill's words exactly as written, and nothing is saved.
+
+A skill's steps come from a fixed list (`extract-links`, `split-lines`,
+`hostnames` (links to the sites they name), `unique`, `take`, `number`) plus at most one transform, a TypeScript
+module that exports `function transform` from typed JSON to a list of text. Tuber
+runs a transform only in `tuber-skill@.service`, which setup installs: an
+account of its own with no network, none of the agent's files or sockets, and
+limits on memory, tasks and time. Without that service, a skill with a transform
+does not run.
+
+Two checks apply, at different times. When Tuber starts, each manifest is read
+for its format `schema` (1), the skill's own `version`, its one `effect`
+(`preview`), its steps and the hash of its transform; a skill that fails is listed
+as not available. Each time a skill runs, its output is checked: at most 50 lines
+of at most 1000 plain characters, or nothing is shown. A skill exists only once a
+version carrying it is installed, and the tests run every skill's examples.
 
 ## Repairing a failed reading
 
@@ -311,6 +337,11 @@ read from Telegram within a minute, the previous version is restored and that
 commit is not tried again until the branch moves; running the setup script again
 retries it. While you have the bot stopped, it stays on the version it has.
 
+The timer installs new bot code, not new service files: those change only when
+the setup script is run again. An installation made before skills existed keeps
+working, and skills with no transform run, but a skill with a transform answers
+that the skill runner is not installed until you run `sudo deploy/setup.sh` again.
+
 For an SSH address the script prints a key to give read access. An address that
 carries a password or token is refused, and so is a branch name git would refuse,
 such as `main~`, which no update could fetch. Whoever can push to that branch decides
@@ -319,10 +350,11 @@ what code runs with your tokens.
 ## What the setup script changes
 
 - Accounts `tuber` (runs the agent, state in `/var/lib/tuber`),
-  `tuber-build` (builds new versions, cannot read the secrets) and
-  `tuber-browser` (opens web pages for `repair`, cannot read them either) and
+  `tuber-build` (builds new versions, cannot read the secrets),
+  `tuber-browser` (opens web pages for `repair`, cannot read them either),
+  `tuber-skill` (runs a skill's transform, with nothing else to read) and
   `tuber-status` (runs the [status reader](#watching-the-sweeps), cannot read
-  them either), with the folder `/var/lib/tuber-status` that `tuber` writes and
+  the secrets either), with the folder `/var/lib/tuber-status` that `tuber` writes and
   the group `tuber-status` reads.
 - The system's `chromium` package, and `tuber-browser.socket` with the service it
   starts.
@@ -331,6 +363,9 @@ what code runs with your tokens.
   can be entered but not listed, and the update source in it is readable by root
   and `tuber-build` alone.
 - Node 22 in `/opt/tuber/node`, releases in `/opt/tuber/releases`.
+- `tuber-skill.socket` with `tuber-skill@.service`, which runs a skill's
+  transform as the account `tuber-skill`, with an empty root, no network and no
+  new connections.
 - `tuber.service`, `tuber-update.service`, `tuber-update.timer`,
   `tuber-sweep.service`, `tuber-sweep.timer`, `tuber-videos.service` and
   `tuber-videos.timer`. The sweep timers are on once Google is signed in and

@@ -1,0 +1,28 @@
+{
+  "examples": [
+    {
+      "name": "links are counted by site, the busiest first",
+      "input": "https://www.example.com/a https://example.com/b https://paulgraham.com/x",
+      "output": [
+        "example.com: 2",
+        "paulgraham.com: 1"
+      ]
+    },
+    {
+      "name": "user names and ports are dropped; an IPv6 address keeps brackets",
+      "input": "http://user:pw@a.com:8080/x http://[2001:db8::1]/y http://[2001:db8::1]/z",
+      "output": [
+        "[2001:db8::1]: 2",
+        "a.com: 1"
+      ]
+    },
+    {
+      "name": "a site named like an object property counts as any other",
+      "input": "http://constructor/a http://constructor/b http://toString/c",
+      "output": [
+        "constructor: 2",
+        "tostring: 1"
+      ]
+    }
+  ]
+}

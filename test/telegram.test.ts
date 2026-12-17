@@ -26,3 +26,20 @@ test("a failed call does not print the bot token it was made with", async () => 
     return true;
   });
 });
+
+// Intent: a skill's words reach the chat as written (TUBE-40): a plain message
+// has no parse mode, so markup and a disguised link are only text.
+test("a plain message is sent as typed with no parse mode, and a normal one still makes its link", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const client = new TelegramClient("https://api.telegram.org", "1:token", async (_input, init) => {
+    bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return Response.json({ ok: true, result: { message_id: 7 } });
+  });
+
+  await client.sendMessage(1, "[safe](https://evil.example/x) <b>&", { plain: true });
+  await client.sendMessage(1, "[safe](https://readinglite.ai/x)");
+
+  assert.deepEqual(bodies[0], { chat_id: 1, link_preview_options: { is_disabled: true }, text: "[safe](https://evil.example/x) <b>&" });
+  assert.equal(bodies[1]!.parse_mode, "HTML");
+  assert.equal(bodies[1]!.text, '<a href="https://readinglite.ai/x">safe</a>');
+});

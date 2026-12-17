@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "slug": "numbered-links",
+  "version": "1.0.0",
+  "title": "Numbered links",
+  "description": "Lists the distinct links in your text as a numbered list. Saves nothing.",
+  "effect": "preview",
+  "input": { "maxChars": 20000 },
+  "steps": [{ "op": "extract-links" }, { "op": "unique" }, { "op": "take", "count": 20 }, { "op": "number" }],
+  "examples": "examples.json"
+}

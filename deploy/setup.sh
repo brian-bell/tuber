@@ -229,6 +229,7 @@ fi
 say "Accounts"
 id tuber >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --shell /usr/sbin/nologin tuber
 id tuber-build >/dev/null 2>&1 || useradd --system --user-group --home-dir "$BUILD_HOME" --shell /usr/sbin/nologin tuber-build
+id tuber-skill >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin tuber-skill
 id tuber-browser >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin tuber-browser
 # The reader runs a command of its own, which sshd starts through the account's
 # shell, so the shell must exist; the forced command is all that key can run.
@@ -557,6 +558,8 @@ else
 fi
 systemctl enable --quiet --now tuber-update.timer
 systemctl enable --quiet --now tuber-browser.socket
+# Skills with a transform run only here, kept from the network and the agent's files.
+systemctl enable --quiet --now tuber-skill.socket
 # Said by setup itself, so no command after it has to name the unit. A public
 # page, because the service is kept from local addresses.
 sudo -u tuber "$OPT/node/bin/node" "$OPT/releases/$HEAD_SHA/dist/src/repair/browser-check.js" \

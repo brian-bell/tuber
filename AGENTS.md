@@ -24,16 +24,43 @@ the tests; `npm run build` only builds.
 - A saved video leaves the playlist only when `Importer.importYouTube` answers
   `saved`; no captions or a failure that may pass keep it there.
 - A model asked about an email sees its sender and subject, nothing else.
+- A skill is run only by the owner's explicit `/skill run`, shows a preview and
+  has no other effect, and a forwarded message never runs one. Its transform runs
+  only in `tuber-skill@.service`, which has no network and none of the agent's
+  files or sockets, never in the process that holds the tokens; skills come only
+  from the installed release, read as regular files without following links.
 - Paywalled text comes only from the owner's own mail: no cookies, archive sites
   or mirrors.
 
 ## Tests
+
+Every skill under `src/skills/generated/` has examples, and `test/skills.test.ts`
+runs them all. Change a skill's `transform.ts` and its hash in `manifest.json`
+together.
 
 Each test file names the rule it tests. `test/fakes.ts` stands in for
 reading-lite, Telegram and Gmail; keep its behaviour matching theirs.
 
 A change to the check cases, the instructions or a tool definition changes the
 check set's version, so every model must pass it again.
+
+Change the skill runner (`src/skills/host.ts`, `src/skills/sandbox.ts`) or
+`deploy/systemd/tuber-skill*` and also run `npm run check:skill-unit`. It is not
+part of `npm test`: it starts a privileged container with a writable cgroup mount,
+so it refuses to run unless `TUBER_UNIT_CHECK_DOCKER_HOST` names the Docker of a
+disposable, credential-free Linux VM (ssh:// only, with its daemon labelled
+`tuber-unit-check=disposable-vm`, matched exactly) and
+`TUBER_UNIT_CHECK_DISPOSABLE=yes` says so; never point it at a shared or local
+Docker. It installs the real unit into the container with systemd to show that the
+runner reaches no file, socket or network and that taking a restriction out changes
+the answer.
+
+Reach the VM with an ssh identity made only for it and its host key pinned in a known-hosts file made for it, never
+your own keys or agent: put a wrapper named `ssh` first on `PATH` that passes
+`-i <that key> -o IdentitiesOnly=yes`, and delete the VM and key afterwards.
+The check copies the Node 22 executable it runs under into the VM, so run it from a
+Linux computer with a glibc Node 22 of the same architecture as the VM; it does not
+support launching from macOS or another platform.
 
 ## On the installed machine
 
