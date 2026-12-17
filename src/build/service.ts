@@ -25,12 +25,17 @@ export interface BuildDeps {
   // The commit of main the offline check's image is pinned to by the rollout; a
   // check that reports another is not a check of this release's tree.
   base: string;
+  // How long the first wait is before a terminal write that failed is tried again.
+  retryMs?: number;
   // Set by the clients when a service was lost with its end unseen; nothing starts meanwhile.
   hold?: TeardownHold;
   now?: () => number;
 }
 
 const plain = { plain: true } as const;
+
+// The longest a launcher or an offline check lives, one more minute to be sure.
+const RESTART_HOLD_MS = 17 * 60_000;
 
 // What the owner asks of the build route, and the loop that runs one job at a
 // time. Nothing here publishes: the end of a job is a checked patch kept
@@ -115,7 +120,10 @@ export class BuildService {
         // Until a restart's leftovers are dealt with, nothing is claimed: a stuck
         // running row would answer every claim with busy. A failure is tried again.
         if (!recovered) {
-          for (const job of this.deps.queue.interrupted(this.now)) {
+          const interrupted = this.deps.queue.interrupted(this.now);
+          // The guest or the call of a job cut off by a restart may still be running.
+          if (interrupted.length > 0) this.deps.hold?.hold(RESTART_HOLD_MS, this.now);
+          for (const job of interrupted) {
             await this.tell(job, `${job.id} was interrupted by a restart. Its result is unknown, so it was not run again.`);
           }
           recovered = true;
@@ -134,6 +142,21 @@ export class BuildService {
     }
   }
 
+  // The job's end is written until it holds, without the call being made again:
+  // a running row left behind would turn every later claim away. Only a stopping
+  // service gives up, and its restart finds the row.
+  private async record(id: string, state: "checked" | "failed" | "stopped", reason: string, kept: { digest: string; base: string } | undefined, outer?: AbortSignal): Promise<boolean> {
+    for (let wait = this.deps.retryMs ?? 1_000; ; wait = Math.min(wait * 2, 30_000)) {
+      try {
+        return this.deps.queue.finish(id, state, reason, this.now, kept);
+      } catch (err) {
+        log(`build ${id} could not be recorded: ${errorText(err)}`);
+        if (outer?.aborted) throw err;
+        await delay(wait, undefined, outer ? { signal: outer } : undefined).catch(() => {});
+      }
+    }
+  }
+
   async run(job: Job, outer?: AbortSignal): Promise<void> {
     const cancel = new AbortController();
     this.running.set(job.id, cancel);
@@ -144,7 +167,7 @@ export class BuildService {
     // A job cancelled by the owner stays cancelled, and they were told so; any
     // other end is written here, so the job never stays running.
     const end = async (state: "checked" | "failed" | "stopped", reason: string, kept?: { digest: string; base: string }): Promise<boolean> => {
-      if (!this.deps.queue.finish(job.id, state, reason, this.now, kept)) return false;
+      if (!(await this.record(job.id, state, reason, kept, outer))) return false;
       await this.tell(job, this.describe(this.deps.queue.get(job.id, job.ownerId)!));
       return true;
     };

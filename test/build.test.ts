@@ -15,6 +15,7 @@ import { firstPrompt } from "../src/build/prompt.js";
 import { BuildQueue, type Claimed, type Job } from "../src/build/queue.js";
 import { TeardownHold } from "../src/build/wire.js";
 import { BuildService, expireBuilds } from "../src/build/service.js";
+import { setupBuild } from "../src/build/setup.js";
 import { parseCommand } from "../src/command.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
@@ -107,7 +108,7 @@ function parseGood(): Edits {
   return (parsed as { edits: Edits }).edits;
 }
 
-function setup(options: { hold?: TeardownHold; launcher?: Launcher; checker?: Checker; build?: boolean; ledger?: Ledger; now?: () => number; wallMs?: number } = {}) {
+function setup(options: { retryMs?: number; hold?: TeardownHold; launcher?: Launcher; checker?: Checker; build?: boolean; ledger?: Ledger; now?: () => number; wallMs?: number } = {}) {
   const store = options.ledger ?? freshLedger();
   const chat = new FakeChat();
   const library = new Library();
@@ -125,6 +126,7 @@ function setup(options: { hold?: TeardownHold; launcher?: Launcher; checker?: Ch
     skillsDir: SKILLS_DIR,
     base: BASE,
     ...(options.hold ? { hold: options.hold } : {}),
+    ...(options.retryMs ? { retryMs: options.retryMs } : {}),
     ...(options.wallMs ? { wallMs: options.wallMs } : {}),
     ...(options.now ? { now: options.now } : {}),
   });
@@ -736,4 +738,66 @@ test("a failure writing the saved cursor leaves the live offset where it was, an
   assert.deepEqual(offsets, [0, 0, typed.update_id + 1]);
   assert.equal(jobs(store), 1);
   assert.match(chat.texts.join("\n"), /already queued as bj_/, "the owner is told, on the second read");
+});
+
+test("a service possibly still running when the bot restarted holds every new job, across reopened ledgers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
+  const first = setup({ ledger: Ledger.open(dir) });
+  await first.bot.handle(first.chat.says("/build list the first links"));
+  take(first.queue);
+  await first.bot.handle(first.chat.says("/build list other links"));
+  first.store.close();
+
+  const reopened = Ledger.open(dir);
+  const kept = { read: () => Number(reopened.setting("build_hold_until") ?? 0), write: (until: number) => reopened.setSetting("build_hold_until", String(until)) };
+  const second = setup({ ledger: reopened, hold: new TeardownHold(kept) });
+  const stop = new AbortController();
+  const draining = second.build.drain(stop.signal);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  stop.abort();
+  await draining;
+
+  assert.equal(new TeardownHold(kept).active(), true, "the hold was saved");
+  assert.equal(second.queue.claim(Date.now()).kind, "job", "the waiting job was not started by the restarted loop");
+  assert.deepEqual(second.launched, []);
+});
+
+test("a job's end that cannot be written at first is written when the ledger recovers, with no second call and no new job started meanwhile", async () => {
+  let calls = 0;
+  const { bot, chat, queue, build } = setup({ retryMs: 20, launcher: async (request, signal) => (calls++, answers(GOOD).launcher(request, signal)) });
+  await bot.handle(chat.says("/build list the first links"));
+  const id = /bj_[0-9a-f]{12}/.exec(chat.texts[0]!)![0];
+  const real = queue.finish.bind(queue);
+  let failures = 0;
+  queue.finish = (...args) => {
+    if (failures++ < 3) throw new Error("database is locked");
+    return real(...args);
+  };
+
+  await build.run(take(queue));
+
+  assert.equal(failures, 4);
+  assert.equal(calls, 1);
+  assert.equal(queue.get(id, OWNER)!.state, "checked");
+});
+
+test("a wrong or missing build setting leaves chat running and the build route off; a right one turns it on", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
+  const store = Ledger.open(dir);
+  const goodBase = "0123456789abcdef0123456789abcdef01234567";
+  const cases: [string, NodeJS.ProcessEnv, boolean][] = [
+    ["mistyped TUBER_BUILD", { TUBER_BUILD: "yes", TUBER_BUILD_BASE: goodBase }, false],
+    ["no base", { TUBER_BUILD: "on" }, false],
+    ["malformed base", { TUBER_BUILD: "on", TUBER_BUILD_BASE: "main" }, false],
+    ["off", {}, false],
+    ["on with a base", { TUBER_BUILD: "on", TUBER_BUILD_BASE: goodBase }, true],
+  ];
+  for (const [name, env, on] of cases) {
+    const settings = config({ TUBER_TELEGRAM_TOKEN: "424242:test-token-000000", TUBER_STATE_DIR: mkdtempSync(join(tmpdir(), "tuber-state-")), ...env });
+
+    const setUp = setupBuild(settings, store, new FakeChat());
+    setUp.stop();
+
+    assert.equal(setUp.build !== undefined, on, name);
+  }
 });

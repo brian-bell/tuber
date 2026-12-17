@@ -16,11 +16,14 @@ export type Wire =
 // next job is held back until the service's own time limit has passed.
 export class TeardownHold {
   private until = 0;
+  // Where the end of the hold is kept past a restart, when it is.
+  constructor(private readonly store?: { read(): number; write(until: number): void }) {}
   hold(ms: number, now = Date.now()): void {
-    this.until = Math.max(this.until, now + ms);
+    this.until = Math.max(this.until, this.store?.read() ?? 0, now + ms);
+    this.store?.write(this.until);
   }
   active(now = Date.now()): boolean {
-    return now < this.until;
+    return now < Math.max(this.until, this.store?.read() ?? 0);
   }
 }
 

@@ -2,10 +2,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Bot } from "./bot.js";
-import { socketChecker, socketLauncher } from "./build/clients.js";
-import { BuildQueue } from "./build/queue.js";
-import { TeardownHold } from "./build/wire.js";
-import { BuildService, expireBuilds } from "./build/service.js";
+import { setupBuild } from "./build/setup.js";
 import { loadConfig, type Config } from "./config.js";
 import { DeleteGate } from "./gate.js";
 import { GmailClient } from "./gmail.js";
@@ -258,44 +255,8 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     const runtime = env.RUNTIME_DIRECTORY;
     const chat = new TelegramClient(config.telegramUrl, config.telegramToken);
     // Only when the owner has turned the route on, with the launcher and the
-    // offline check installed beside it. A fault in setting it up leaves chat
-    // running with the route off.
-    let build: BuildService | undefined;
-    let expiry: NodeJS.Timeout | undefined;
-    try {
-      const queue = new BuildQueue(ledger.database);
-      // Private patches expire whether or not builds are on.
-      const expire = () => {
-        try {
-          expireBuilds(queue, config.stateDir, Date.now());
-        } catch (err) {
-          log(`build cleanup failed: ${errorText(err)}`);
-        }
-      };
-      expire();
-      expiry = setInterval(expire, 60 * 60_000);
-      expiry.unref();
-      const base = config.buildBase ?? "";
-      if (config.buildSetting && config.buildSetting !== "on") {
-        log("TUBER_BUILD must be on, or not set; the build route stays off");
-      } else if (config.build && !/^[0-9a-f]{40}$/.test(base)) {
-        log("TUBER_BUILD_BASE must be the 40-character commit of main the offline check's image was made from; the build route stays off");
-      } else if (config.build) {
-        const hold = new TeardownHold();
-        build = new BuildService({
-          queue,
-          hold,
-          launcher: socketLauncher(config.claudeSocket, hold),
-          checker: socketChecker(config.buildCheckSocket, 12 * 60_000, hold),
-          chat,
-          stateDir: config.stateDir,
-          skillsDir: SKILLS_DIR,
-          base,
-        });
-      }
-    } catch (err) {
-      log(`build setup failed: ${errorText(err)}`);
-    }
+    // offline check installed beside it; see setupBuild.
+    const { build, stop: stopExpiry } = setupBuild(config, ledger, chat);
     const bot = new Bot({
       ...(build ? { build } : {}),
       ...(runtime ? { ready: () => writeFileSync(join(runtime, "ready"), COMMIT) } : {}),
@@ -315,7 +276,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     const building = build?.drain(stop.signal).catch((err) => log(`build route stopped: ${errorText(err)}`));
     await bot.listen(stop.signal);
     await building;
-    clearInterval(expiry);
+    stopExpiry();
     return 0;
   } finally {
     ledger.close();
