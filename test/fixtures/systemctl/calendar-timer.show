@@ -1,0 +1,12 @@
+TimersCalendar={ OnCalendar=*-*-* 01,07,13,19:00:00 America/New_York ; next_elapse=Thu 2026-12-17 12:00:00 UTC }
+NextElapseUSecRealtime=Thu 2026-12-17 12:00:00 UTC
+NextElapseUSecMonotonic=0
+LastTriggerUSec=Thu 2026-12-17 08:38:56 UTC
+LastTriggerUSecMonotonic=0
+Result=success
+Persistent=yes
+Id=fixture-sweep.timer
+LoadState=loaded
+ActiveState=active
+SubState=waiting
+UnitFileState=transient

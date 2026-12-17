@@ -33,7 +33,7 @@ test("a video with a transcript is staged, then removed from the playlist", asyn
   youtube.save(PLAYLIST_TITLE, NASA, NASA_TITLE);
   youtube.save("Music", ZOO, "Me at the zoo");
 
-  const lines = await sweep();
+  const { lines } = await sweep();
 
   assert.equal(lines.length, 1);
   assert.ok(lines[0]!.startsWith(`[${NASA_TITLE}](https://readinglite.ai/inbox/in_new1) (staged in your inbox`), lines[0]);
@@ -42,14 +42,34 @@ test("a video with a transcript is staged, then removed from the playlist", asyn
   assert.deepEqual(youtube.videos("Music"), [ZOO]);
 });
 
+// Intent: the status records count each run by what happened to each video.
+test("a run counts its videos by what happened to each", async () => {
+  const made = setup(captioned());
+  assert.deepEqual((await made.sweep()).counts, { "playlist-made": 1 });
+  made.youtube.save(PLAYLIST_TITLE, NASA, NASA_TITLE);
+  assert.deepEqual((await made.sweep()).counts, { imported: 1 });
+
+  const bare = setup(uncaptioned);
+  bare.youtube.save(PLAYLIST_TITLE, ZOO, "Me at the zoo");
+  assert.deepEqual((await bare.sweep()).counts, { "no-transcript": 1 });
+  // The same trouble again adds no line, and is still counted.
+  const again = await bare.sweep();
+  assert.deepEqual([again.lines, again.counts], [[], { "no-transcript": 1 }]);
+
+  const stuck = setup(captioned());
+  stuck.youtube.save(PLAYLIST_TITLE, NASA, NASA_TITLE);
+  stuck.youtube.refuseRemoval = "Google answered HTTP 503: backend error";
+  assert.deepEqual((await stuck.sweep()).counts, { "not-removed": 1 });
+});
+
 test("a video with no transcript stays, and is reported once", async () => {
   const { youtube, library, sweep } = setup(uncaptioned);
   youtube.save(PLAYLIST_TITLE, ZOO, "Me at the zoo");
 
-  assert.deepEqual(await sweep(), [
+  assert.deepEqual((await sweep()).lines, [
     `No transcript, so it stays in your playlist: [Me at the zoo](https://www.youtube.com/watch?v=${ZOO})`,
   ]);
-  assert.deepEqual(await sweep(), []);
+  assert.deepEqual((await sweep()).lines, []);
   assert.deepEqual(youtube.videos(PLAYLIST_TITLE), [ZOO]);
   assert.equal(library.staged.size, 0);
 });
@@ -58,10 +78,10 @@ test("a video that could not be read for now stays for the next sweep", async ()
   const { youtube, sweep } = setup(failing("yt-dlp failed: HTTP Error 429"));
   youtube.save(PLAYLIST_TITLE, NASA, NASA_TITLE);
 
-  assert.deepEqual(await sweep(), [
+  assert.deepEqual((await sweep()).lines, [
     `Could not import yet, so it stays in your playlist: ${NASA_LINK} (yt-dlp failed: HTTP Error 429)`,
   ]);
-  assert.deepEqual(await sweep(), []);
+  assert.deepEqual((await sweep()).lines, []);
   assert.deepEqual(youtube.videos(PLAYLIST_TITLE), [NASA]);
 });
 
@@ -70,12 +90,12 @@ test("a removal that failed is retried without staging the video again", async (
   youtube.save(PLAYLIST_TITLE, NASA, NASA_TITLE);
   youtube.refuseRemoval = "Google answered HTTP 503: backend error";
 
-  const [first] = await sweep();
+  const [first] = (await sweep()).lines;
   assert.match(first!, /still in your playlist, because removing it failed: Google answered HTTP 503/);
-  assert.deepEqual(await sweep(), []);
+  assert.deepEqual((await sweep()).lines, []);
 
   youtube.refuseRemoval = undefined;
-  const [last] = await sweep();
+  const [last] = (await sweep()).lines;
   assert.match(last!, /\(already in your inbox\)/);
   assert.deepEqual(youtube.videos(PLAYLIST_TITLE), []);
   assert.equal(library.inbox.length, 1);
@@ -88,16 +108,16 @@ test("every page of the playlist is swept", async () => {
   youtube.save(PLAYLIST_TITLE, NASA, NASA_TITLE);
   youtube.save(PLAYLIST_TITLE, ZOO, "Me at the zoo");
 
-  assert.equal((await sweep()).length, 2);
+  assert.equal((await sweep()).lines.length, 2);
   assert.deepEqual(youtube.videos(PLAYLIST_TITLE), []);
 });
 
 test("the playlist is made, private, when the owner has none", async () => {
   const { youtube, sweep } = setup(captioned());
 
-  assert.deepEqual(await sweep(), [`I made a private YouTube playlist named "Tuber". Save videos to it and I import them at noon.`]);
+  assert.deepEqual((await sweep()).lines, [`I made a private YouTube playlist named "Tuber". Save videos to it and I import them at noon.`]);
   assert.deepEqual(youtube.playlists.map(({ title, privacy }) => ({ title, privacy })), [{ title: "Tuber", privacy: "private" }]);
-  assert.deepEqual(await sweep(), []);
+  assert.deepEqual((await sweep()).lines, []);
 });
 
 // Intent: YouTube answers a removal with 204 and no body, and the owner's one
@@ -118,7 +138,7 @@ test("a removal answered with no body counts as removed, through the Google sign
   const notes = ledger();
   const importer = new Importer(library, notes, { baseUrl: "https://readinglite.ai", sources });
 
-  const lines = await sweepVideos({ google, importer, ledger: notes });
+  const { lines } = await sweepVideos({ google, importer, ledger: notes });
 
   assert.equal(lines.length, 1);
   assert.doesNotMatch(lines[0]!, /removing it failed/);

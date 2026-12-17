@@ -16,6 +16,7 @@ import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
 import type { ReadingLite } from "./readinglite.js";
 import { activeModel, modelLine, providerLine, statusReport, usableModel } from "./status.js";
+import { recordRun } from "./record.js";
 import { sweep } from "./sweep.js";
 import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
 import { trialFetch } from "./trial.js";
@@ -179,7 +180,9 @@ export class Bot {
     const { config, ledger, client, mailbox } = this.deps;
     if (!mailbox) return "Gmail is not set up. Run the setup script again to sign in to Google.";
     const judge = judgeWith(config, ledger, activeModel(config, ledger), (spec) => this.model(spec));
-    const lines = await sweep({ mailbox, client, ledger, baseUrl: config.readingLiteUrl, judge });
+    const { lines } = await recordRun(config.statusDir, "newsletters", () =>
+      sweep({ mailbox, client, ledger, baseUrl: config.readingLiteUrl, judge }),
+    );
     return lines.join("\n") || "Nothing new in your inbox.";
   }
 

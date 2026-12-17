@@ -1,0 +1,13 @@
+TimersMonotonic={ OnUnitActiveUSec=5min ; next_elapse=2w 5d 8h 11min 25.161009s }
+TimersMonotonic={ OnBootUSec=2min ; next_elapse=2min }
+NextElapseUSecRealtime=
+NextElapseUSecMonotonic=2w 5d 8h 11min 25.161009s
+LastTriggerUSec=Thu 2026-12-17 08:35:27 UTC
+LastTriggerUSecMonotonic=2w 5d 8h 6min 25.138754s
+Result=success
+Persistent=no
+Id=tuber-update.timer
+LoadState=loaded
+ActiveState=active
+SubState=waiting
+UnitFileState=enabled

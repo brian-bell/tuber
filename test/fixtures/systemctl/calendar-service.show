@@ -1,0 +1,9 @@
+Result=success
+ExecMainStartTimestamp=
+ExecMainExitTimestamp=
+ExecMainStatus=0
+Id=fixture-sweep.service
+LoadState=loaded
+ActiveState=inactive
+SubState=dead
+UnitFileState=transient

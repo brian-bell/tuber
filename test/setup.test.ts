@@ -122,3 +122,49 @@ test("a Google client file that cannot be read is refused", () => {
   assert.equal(run.status, 1);
   assert.match(run.stderr, /--google-client-file cannot be read/);
 });
+
+// Intent: the approved plan for tuber's status panel: setup.sh --status-key
+// "refuses a value with options, newlines or more than one key, and writes the
+// authorized key line itself with restrict, from= the tailnet ranges and a fixed
+// command that starts the reader". The key is a real one made for this test.
+const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILCWE+GN+wk6PhOD2JqO4+YPVQ2pgEjcqIPpAzYwGifU";
+const line = fileURLToPath(new URL("../../deploy/status-line.sh", import.meta.url));
+const keyLine = (value: string) => spawnSync("bash", [line, value], { encoding: "utf8", env: { PATH: process.env.PATH } });
+
+test("a status key is written as one restricted line that starts only the reader, from the tailnet", () => {
+  for (const given of [KEY, `${KEY} me@laptop`]) {
+    const { status, stdout } = keyLine(given);
+    assert.equal(status, 0, given);
+    assert.equal(
+      stdout,
+      `restrict,from="100.64.0.0/10,fd7a:115c:a1e0::/48",command="/usr/local/bin/tuber-sweeps" ${KEY} tuber-sweeps\n`,
+    );
+  }
+});
+
+test("a status key with options, a newline, a second key or another type is refused without printing it", () => {
+  for (const value of [
+    `command="/bin/sh" ${KEY}`,
+    `from="0.0.0.0/0" ${KEY}`,
+    `${KEY}\n${KEY}`,
+    `${KEY}\nrestrict ${KEY}`,
+    `${KEY} ${KEY}`,
+    `${KEY} me@laptop extra`,
+    `${KEY}\n`,
+    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7s3cretvalue",
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIs3cretvalue",
+    "",
+  ]) {
+    const { status, stdout, stderr } = keyLine(value);
+    assert.equal(status, 1, JSON.stringify(value));
+    assert.match(stderr, /--status-key takes one ssh-ed25519 public key/);
+    assert.equal(stdout, "");
+    assert.doesNotMatch(stderr, /s3cret|AAAA|restrict/);
+  }
+});
+
+test("setup refuses a bad status key before it needs root", () => {
+  const run = (value: string) => spawnSync("bash", [script, "--status-key", value], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  assert.match(run(`command="/bin/sh" ${KEY}`).stderr, /--status-key takes one/);
+  assert.match(run(KEY).stderr, /run with sudo/);
+});

@@ -22,6 +22,8 @@ export interface Config {
   // The owner's Google sign-in: see google.ts.
   google: { clientId: string | undefined; clientSecret: string | undefined; refreshToken: string | undefined };
   stateDir: string;
+  // Where each sweep run leaves its record, for the status reader.
+  statusDir: string;
   // Where setup puts yt-dlp and Deno.
   toolsDir: string;
   invidiousUrls: string[];
@@ -79,6 +81,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       refreshToken: read("TUBER_GOOGLE_REFRESH_TOKEN"),
     },
     stateDir: read("TUBER_STATE_DIR") ?? "/var/lib/tuber",
+    statusDir: read("TUBER_STATUS_DIR") ?? "/var/lib/tuber-status",
     trial: trial === "on",
     toolsDir: read("TUBER_TOOLS_DIR") ?? "/opt/tuber/tools",
     invidiousUrls: (read("TUBER_INVIDIOUS_URLS") ?? DEFAULT_INVIDIOUS_URLS)

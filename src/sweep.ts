@@ -8,6 +8,7 @@ import type { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { classify, senders, type Verdict } from "./newsletters.js";
 import { ReadingLiteError } from "./readinglite.js";
+import { Tally, type SweepResult } from "./record.js";
 import { stageEmail, type StageDeps } from "./stage.js";
 
 export interface SweepDeps extends StageDeps {
@@ -43,8 +44,9 @@ function signedOut(err: unknown): boolean {
 }
 
 // Returns a line for each thing that changed or newly failed; none means silence.
-export async function sweep(deps: SweepDeps): Promise<string[]> {
+export async function sweep(deps: SweepDeps): Promise<SweepResult> {
   const lines: string[] = [];
+  const tally = new Tally();
   const reading = (title: string, id: string) => markdownLink(title, publicReadingUrl(deps.baseUrl, id));
   const item = (title: string, id: string) => markdownLink(title, `${deps.baseUrl}/inbox/${id}`);
   // Oldest first, so the report reads in the order the mail came.
@@ -64,14 +66,17 @@ export async function sweep(deps: SweepDeps): Promise<string[]> {
       switch (staged.kind) {
         case "cut-off":
           deps.ledger.recordMail(id, "cut-off");
+          tally.add("cut-off");
           lines.push(`Stops at a paywall, so it stays in your Gmail inbox: ${describe(headers)}`);
           continue;
         case "empty":
           deps.ledger.recordMail(id, "empty");
+          tally.add("empty");
           lines.push(`Has no text I can read, so it stays in your Gmail inbox: ${describe(headers)}`);
           continue;
         case "truncated":
           deps.ledger.recordMail(id, "truncated");
+          tally.add("truncated");
           lines.push(`Too long for the inbox, so I staged what fits and left the email: ${item(staged.title, staged.itemId)}`);
           continue;
         case "exists":
@@ -88,8 +93,10 @@ export async function sweep(deps: SweepDeps): Promise<string[]> {
           break;
       }
       deps.ledger.recordMail(id, "done");
+      tally.add(staged.kind);
     } catch (err) {
       if (signedOut(err)) throw err;
+      tally.add("problem");
       const problem = `problem:${errorText(err)}`;
       // The same trouble at the next sweep is not news.
       if (problem === before) continue;
@@ -97,7 +104,7 @@ export async function sweep(deps: SweepDeps): Promise<string[]> {
       lines.push(`Could not import ${headers ? describe(headers) : "a message"}: ${errorText(err)}`);
     }
   }
-  return lines;
+  return { lines, counts: tally.counts };
 }
 
 // What a sweep would do with each message. It changes nothing, here or there.

@@ -1,0 +1,9 @@
+Result=success
+ExecMainStartTimestamp=Thu 2026-12-17 08:35:28 UTC
+ExecMainExitTimestamp=Thu 2026-12-17 08:35:28 UTC
+ExecMainStatus=0
+Id=tuber-update.service
+LoadState=loaded
+ActiveState=inactive
+SubState=dead
+UnitFileState=static

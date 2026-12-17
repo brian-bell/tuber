@@ -7,6 +7,7 @@ import { Importer } from "../src/importer.js";
 import { suiteVersion } from "../src/model/checks.js";
 import type { ModelSpec } from "../src/model/providers.js";
 import { config, FakeChat, Gmail, ledger, Library, OWNER } from "./fakes.js";
+import { readLast } from "../src/record.js";
 import { newsletter } from "./mail.js";
 import { calls, callsThenSays, overloaded, says } from "./models.js";
 import { addFailed, ARTICLE, DISCOURSE, MEDIUM, page } from "./recorded.js";
@@ -47,7 +48,7 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
     ...(options.ready ? { ready: options.ready } : {}),
     ...(options.mailbox ? { mailbox: options.mailbox } : {}),
   });
-  return { bot, chat, library, model, store, asked, opened };
+  return { bot, chat, library, model, store, asked, opened, settings };
 }
 
 test("a stranger, or a group the owner is in, gets no answer and causes no import", async () => {
@@ -74,6 +75,19 @@ test("a bare link, with or without Import or its typo, imports without a model",
 
 // Intent: the agent's spec, "Tuber's skip list, editable by chat or command",
 // and a fixed command uses no model.
+// Intent: the approved plan for tuber's status panel: a sweep run from the chat
+// leaves its record like a timed one.
+test("a sweep asked for in the chat leaves its record", async () => {
+  const { bot, chat, settings } = setup({ mailbox: new Gmail().deliver(newsletter()) });
+
+  await bot.handle(chat.says("sweep"));
+
+  const record = readLast(settings.statusDir, "newsletters")!;
+  assert.equal(record.outcome, "changed");
+  assert.deepEqual(record.counts, { staged: 1 });
+  assert.deepEqual(record.lines, chat.texts);
+});
+
 test("sweep, skip and keep are commands that use no model", async () => {
   const gmail = new Gmail().deliver(newsletter());
   const { bot, chat, model } = setup({ mailbox: gmail });

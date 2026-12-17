@@ -15,6 +15,7 @@ import { parseCommand } from "./command.js";
 import { editSenders, judgeWith } from "./newsletters.js";
 import { ReadingLiteClient, type ReadingLite } from "./readinglite.js";
 import { recover } from "./recover.js";
+import { recordRun, type SweepResult } from "./record.js";
 import { browserFetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
@@ -94,14 +95,14 @@ function judgeFor(config: Config, ledger: Ledger) {
 
 // A sweep run by the timer: nobody is watching its log, so what changed, and what
 // stops it, go to the chat. The same trouble is told once a day.
-async function sweepAndTell(config: Config, ledger: Ledger, kind: "newsletter" | "video", run: () => Promise<string[]>): Promise<number> {
+async function sweepAndTell(config: Config, ledger: Ledger, kind: "newsletter" | "video", run: () => Promise<SweepResult>): Promise<number> {
   // Each kind keeps its own, so one sweep's success does not hide the other's trouble.
   const key = kind === "video" ? "video_sweep_trouble" : "sweep_trouble";
   const { telegramToken, telegramOwnerId } = config;
   if (!telegramToken || !telegramOwnerId) throw new Error("--notify needs the Telegram token and account");
   const chat = new TelegramClient(config.telegramUrl, telegramToken);
   try {
-    const lines = await run();
+    const { lines } = await run();
     ledger.setSetting(key, "");
     if (lines.length === 0) return 0;
     console.log(lines.join("\n"));
@@ -170,10 +171,9 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
         return 0;
       }
       const client = readingLite(config);
-      const run = () => sweep({ mailbox, client, ledger, baseUrl, judge });
+      const run = () => recordRun(config.statusDir, "newsletters", () => sweep({ mailbox, client, ledger, baseUrl, judge }));
       if (rest[1] === "--notify") return await sweepAndTell(config, ledger, "newsletter", run);
-      const lines = await run();
-      console.log(lines.join("\n") || "Nothing changed.");
+      console.log((await run()).lines.join("\n") || "Nothing changed.");
       return 0;
     }
     const client = readingLite(config);
@@ -190,9 +190,10 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     });
     if (command === "sweep") {
       if (!auth) throw new Error("Google is not set up: run the setup script to sign in to Google");
-      const run = () => sweepVideos({ google: auth, importer, ledger, playlistTitle: config.youtubePlaylist });
+      const run = () =>
+        recordRun(config.statusDir, "videos", () => sweepVideos({ google: auth, importer, ledger, playlistTitle: config.youtubePlaylist }));
       if (rest[1] === "--notify") return await sweepAndTell(config, ledger, "video", run);
-      console.log((await run()).join("\n") || "Nothing changed.");
+      console.log((await run()).lines.join("\n") || "Nothing changed.");
       return 0;
     }
     if (command === "import") {

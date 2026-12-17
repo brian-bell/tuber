@@ -7,6 +7,7 @@
 #   sudo deploy/setup.sh [--source <git url or folder>] [--branch main] [--trial | --end-trial]
 #     [--reading-token-file <file>] [--check-settings <shell script>]
 #     [--google-client-file <file>]
+#     [--status-key '<one ssh-ed25519 public key>']
 #     [--forget <name>:<sha256 of its value>]...
 #
 # The committed HEAD of this checkout is installed now. --source is where later
@@ -25,6 +26,10 @@
 # console offers for a desktop app, and asks for neither of its values. The
 # sign-in itself is asked for here when there is a client; a kept one is replaced
 # only on a yes.
+# --status-key lets that one key start the read-only status reader, as the account
+# tuber-status, from the tailnet only: see deploy/status-line.sh. Without it the
+# key already installed is kept. The account and the folder it reads are made
+# either way, and the reader is run once at the end to say whether it answers.
 set -euo pipefail
 
 ETC=/etc/tuber
@@ -32,6 +37,9 @@ LIB=/usr/local/lib/tuber
 OPT=/opt/tuber
 BUILD_HOME=/var/lib/tuber-build
 STATE=/var/lib/tuber
+# Where sweeps leave their records, and the home of the account that reads them.
+STATUS=/var/lib/tuber-status
+STATUS_HOME=/var/lib/tuber-status-home
 NODE_MAJOR=22
 
 say() { printf '\n== %s\n' "$*"; }
@@ -42,6 +50,8 @@ BRANCH=""
 TRIAL=""
 TOKEN_FILE=""
 GOOGLE_FILE=""
+STATUS_KEY=""
+STATUS_LINE=""
 CHECK_SETTINGS=""
 FORGET=()
 while [ $# -gt 0 ]; do
@@ -53,11 +63,17 @@ while [ $# -gt 0 ]; do
     --reading-token-file) TOKEN_FILE="${2:?--reading-token-file needs a value}"; shift 2 ;;
     --check-settings) CHECK_SETTINGS="${2:?--check-settings needs a value}"; shift 2 ;;
     --google-client-file) GOOGLE_FILE="${2:?--google-client-file needs a value}"; shift 2 ;;
+    --status-key) STATUS_KEY="${2:?--status-key needs a value}"; shift 2 ;;
     --forget) FORGET+=("${2:?--forget needs a value}"); shift 2 ;;
     # Not echoed: a mistyped option may be followed by an address with a secret.
     *) die "unknown option; see the top of this script" ;;
   esac
 done
+
+# Refused before anything is written, and the value never printed.
+if [ -n "$STATUS_KEY" ]; then
+  STATUS_LINE="$("$(dirname "${BASH_SOURCE[0]}")/status-line.sh" "$STATUS_KEY")" || exit 1
+fi
 
 # Refused before anything is written or printed: the address is kept readable.
 authority="${SOURCE#*://}"
@@ -183,7 +199,12 @@ say "Accounts"
 id tuber >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --shell /usr/sbin/nologin tuber
 id tuber-build >/dev/null 2>&1 || useradd --system --user-group --home-dir "$BUILD_HOME" --shell /usr/sbin/nologin tuber-build
 id tuber-browser >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin tuber-browser
+# The reader runs a command of its own, which sshd starts through the account's
+# shell, so the shell must exist; the forced command is all that key can run.
+id tuber-status >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATUS_HOME" --shell /bin/sh tuber-status
 install -d -o tuber -g tuber -m 0700 "$STATE"
+# Written by tuber and read by the group alone; setgid gives each new file that group.
+install -d -o tuber -g tuber-status -m 2750 "$STATUS"
 install -d -o tuber-build -g tuber-build -m 0700 "$BUILD_HOME"
 install -d -o root -g root -m 0755 "$ETC" "$LIB" "$OPT"
 install -d -o tuber-build -g tuber-build -m 0755 "$OPT/releases" "$OPT/live" "$OPT/tools"
@@ -213,6 +234,7 @@ fi
 say "Scripts and services"
 install -o root -g root -m 0755 "$HERE/deploy/release.sh" "$HERE/deploy/update.sh" "$HERE/deploy/activate.sh" "$HERE/deploy/tools.sh" "$LIB/"
 install -o root -g root -m 0755 "$HERE/deploy/tuber-run" /usr/local/bin/tuber-run
+install -o root -g root -m 0755 "$HERE/deploy/tuber-sweeps" /usr/local/bin/tuber-sweeps
 install -o root -g root -m 0644 "$HERE"/deploy/systemd/* /etc/systemd/system/
 
 rule="$(mktemp)"
@@ -220,6 +242,22 @@ printf '%s ALL=(tuber) NOPASSWD: /usr/local/bin/tuber-run\n' "$OWNER" >"$rule"
 visudo -cqf "$rule" || die "the sudo rule did not pass visudo"
 install -o root -g root -m 0440 "$rule" /etc/sudoers.d/tuber
 rm -f "$rule"
+
+say "Status reader"
+# Owned by root, so the account cannot change the command its key starts.
+install -d -o root -g root -m 0755 "$STATUS_HOME" "$STATUS_HOME/.ssh"
+if [ -n "$STATUS_LINE" ]; then
+  keys="$(mktemp "$STATUS_HOME/.ssh/.keys.XXXXXX")"
+  printf '%s\n' "$STATUS_LINE" >"$keys"
+  ssh-keygen -lf "$keys" >/dev/null 2>&1 || { rm -f "$keys"; die "--status-key is not a usable public key"; }
+  chmod 0644 "$keys"
+  mv "$keys" "$STATUS_HOME/.ssh/authorized_keys"
+  echo "One key may now start the status reader, from tailnet addresses only."
+elif [ -e "$STATUS_HOME/.ssh/authorized_keys" ]; then
+  echo "The status key already installed is kept."
+else
+  echo "No status key yet. Run again with --status-key to let one read the sweeps."
+fi
 
 say "yt-dlp and Deno"
 # Only YouTube needs them, so a download that fails does not stop the install.
@@ -476,5 +514,26 @@ else
   systemctl disable --quiet --now tuber-sweep.timer tuber-videos.timer 2>/dev/null || true
   echo "Newsletter and saved-video sweeps start once Google is signed in and the chat account is set."
 fi
+
+say "Status reader check"
+# The reader must be shut out of the tokens and the state, and must answer.
+for path in "$ENV_FILE" "$STATE"; do
+  ! sudo -u tuber-status test -r "$path" || die "tuber-status can read $path"
+done
+# One question and the answer, as a client would put them.
+reply="$(
+  {
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"setup","version":"1"}}}'
+    printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+    printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sweeps","arguments":{}}}'
+    sleep 5
+  } | timeout 20 sudo -u tuber-status /usr/local/bin/tuber-sweeps 2>/dev/null || true
+)"
+if grep -q '"id":2' <<<"$reply" && grep -q 'updater' <<<"$reply"; then
+  echo "The status reader answered."
+else
+  echo "The status reader did not answer."
+fi
+
 sudo -u tuber /usr/local/bin/tuber-run status || true
 [ -z "$failed" ] || die "the bot did not start; see journalctl -u tuber"
