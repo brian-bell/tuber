@@ -56,6 +56,9 @@ the answer.
 Reach the VM with an ssh identity made only for it and its host key pinned in a known-hosts file made for it, never
 your own keys or agent: put a wrapper named `ssh` first on `PATH` that passes
 `-i <that key> -o IdentitiesOnly=yes`, and delete the VM and key afterwards.
+The check copies the Node 22 executable it runs under into the VM, so run it from a
+Linux computer with a glibc Node 22 of the same architecture as the VM; it does not
+support launching from macOS or another platform.
 
 ## On the installed machine
 
