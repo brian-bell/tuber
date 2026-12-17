@@ -388,8 +388,17 @@ function unit(path: string): Map<string, string[]> {
 
 test("the units verify, each service runs as an account of its own, and each socket is the bot's alone", () => {
   const dir = join(ROOT, "deploy", "systemd");
-  const verify = spawnSync("systemd-analyze", ["verify", join(dir, "tuber-claude.socket"), join(dir, "tuber-claude@.service"), join(dir, "tuber-build-check.socket"), join(dir, "tuber-build-check@.service")], { encoding: "utf8" });
-  if (!verify.error) assert.equal(verify.status, 0, verify.stderr);
+  // verify refuses a unit whose ExecStart program is missing, and the installed node is not on every
+  // machine that runs this test, so it reads copies that name the node running the test.
+  const copies = mkdtempSync(join(tmpdir(), "tuber-units-"));
+  try {
+    const names = ["tuber-claude.socket", "tuber-claude@.service", "tuber-build-check.socket", "tuber-build-check@.service"];
+    for (const name of names) writeFileSync(join(copies, name), readFileSync(join(dir, name), "utf8").replaceAll("/opt/tuber/node/bin/node", process.execPath));
+    const verify = spawnSync("systemd-analyze", ["verify", ...names.map((name) => join(copies, name))], { encoding: "utf8" });
+    if (!verify.error) assert.equal(verify.status, 0, verify.stderr);
+  } finally {
+    rmSync(copies, { recursive: true, force: true });
+  }
 
   for (const name of ["tuber-claude.socket", "tuber-build-check.socket"]) {
     const socket = unit(join(dir, name)).get("Socket")!;
