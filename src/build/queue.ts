@@ -17,12 +17,14 @@ export interface Job {
   finishedAt: number | null;
   // sha256 of the checked patch, once there is one.
   digest: string | null;
+  // The commit of main the offline check ran against.
+  base: string | null;
 }
 
 export const JOB_ID = /^bj_[0-9a-f]{12}$/;
 
 const COLUMNS =
-  "id, owner_id, chat_id, ask, state, reason, calls, created_at, started_at, finished_at, digest";
+  "id, owner_id, chat_id, ask, state, reason, calls, created_at, started_at, finished_at, digest, base";
 
 function toJob(row: Record<string, unknown>): Job {
   return {
@@ -37,6 +39,7 @@ function toJob(row: Record<string, unknown>): Job {
     startedAt: row.started_at === null ? null : Number(row.started_at),
     finishedAt: row.finished_at === null ? null : Number(row.finished_at),
     digest: row.digest === null ? null : String(row.digest),
+    base: row.base === null ? null : String(row.base),
   };
 }
 
@@ -61,7 +64,6 @@ export class BuildQueue {
     db.exec(`
       CREATE TABLE IF NOT EXISTS build_jobs (
         id TEXT PRIMARY KEY,
-        source TEXT NOT NULL UNIQUE,
         owner_id INTEGER NOT NULL,
         chat_id INTEGER NOT NULL,
         ask TEXT NOT NULL,
@@ -72,8 +74,12 @@ export class BuildQueue {
         created_at INTEGER NOT NULL,
         started_at INTEGER,
         finished_at INTEGER,
-        digest TEXT
+        digest TEXT,
+        base TEXT
       );
+      -- Every Telegram update that was accepted, and the job it came to. A
+      -- redelivery finds its job here, whether it made one or joined a live one.
+      CREATE TABLE IF NOT EXISTS build_updates (source TEXT PRIMARY KEY, job_id TEXT NOT NULL);
     `);
   }
 
@@ -95,20 +101,25 @@ export class BuildQueue {
   enqueue(input: { source: string; ownerId: number; chatId: number; ask: string }, now: number): Enqueued {
     const hash = createHash("sha256").update(input.ask.toLowerCase()).digest("hex");
     return this.atomic<Enqueued>(() => {
-      const same = this.db.prepare(`SELECT ${COLUMNS} FROM build_jobs WHERE source = ?`).get(input.source);
-      if (same) return { kind: "existing", job: toJob(same) };
+      const mapped = this.db.prepare("SELECT job_id FROM build_updates WHERE source = ?").get(input.source);
+      const same = mapped ? this.read(String(mapped.job_id)) : undefined;
+      if (same) return { kind: "existing", job: same };
       const live = this.db
         .prepare(`SELECT ${COLUMNS} FROM build_jobs WHERE owner_id = ? AND ask_hash = ? AND state IN ('queued','running')`)
         .get(input.ownerId, hash);
-      if (live) return { kind: "existing", job: toJob(live) };
+      if (live) {
+        this.db.prepare("INSERT INTO build_updates (source, job_id) VALUES (?, ?)").run(input.source, String(live.id));
+        return { kind: "existing", job: toJob(live) };
+      }
       const waiting = Number(this.db.prepare("SELECT COUNT(*) AS n FROM build_jobs WHERE state = 'queued'").get()!.n);
       if (waiting >= BUILD_LIMITS.waiting) return { kind: "full" };
       const id = `bj_${randomBytes(6).toString("hex")}`;
       this.db
         .prepare(
-          "INSERT INTO build_jobs (id, source, owner_id, chat_id, ask, ask_hash, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
+          "INSERT INTO build_jobs (id, owner_id, chat_id, ask, ask_hash, state, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?)",
         )
-        .run(id, input.source, input.ownerId, input.chatId, input.ask, hash, now);
+        .run(id, input.ownerId, input.chatId, input.ask, hash, now);
+      this.db.prepare("INSERT INTO build_updates (source, job_id) VALUES (?, ?)").run(input.source, id);
       return { kind: "queued", job: this.read(id)! };
     });
   }
@@ -165,11 +176,13 @@ export class BuildQueue {
   }
 
   // Only a running job ends this way: a cancelled one stays cancelled.
-  finish(id: string, state: Exclude<JobState, "queued" | "running">, reason: string, now: number, digest?: string): boolean {
+  // The owner's words are not kept past the end of the job: only what a
+  // redelivery and the start limit need stays.
+  finish(id: string, state: Exclude<JobState, "queued" | "running">, reason: string, now: number, kept?: { digest: string; base: string }): boolean {
     return (
       this.db
-        .prepare("UPDATE build_jobs SET state = ?, reason = ?, finished_at = ?, digest = ? WHERE id = ? AND state = 'running'")
-        .run(state, reason.slice(0, 300), now, digest ?? null, id).changes === 1
+        .prepare("UPDATE build_jobs SET state = ?, reason = ?, finished_at = ?, digest = ?, base = ?, ask = '', ask_hash = '' WHERE id = ? AND state = 'running'")
+        .run(state, reason.slice(0, 300), now, kept?.digest ?? null, kept?.base ?? null, id).changes === 1
     );
   }
 
@@ -178,7 +191,7 @@ export class BuildQueue {
       const job = this.get(id, ownerId);
       if (!job) return { kind: "unknown" } as const;
       if (job.state !== "queued" && job.state !== "running") return { kind: "finished", job } as const;
-      this.db.prepare("UPDATE build_jobs SET state = 'cancelled', reason = 'cancelled by the owner', finished_at = ? WHERE id = ?").run(now, id);
+      this.db.prepare("UPDATE build_jobs SET state = 'cancelled', reason = 'cancelled by the owner', finished_at = ?, ask = '', ask_hash = '' WHERE id = ?").run(now, id);
       return { kind: "cancelled", wasRunning: job.state === "running" } as const;
     });
   }
@@ -189,17 +202,30 @@ export class BuildQueue {
     return this.atomic(() => {
       const rows = this.db.prepare(`SELECT ${COLUMNS} FROM build_jobs WHERE state = 'running'`).all().map(toJob);
       this.db
-        .prepare("UPDATE build_jobs SET state = 'stopped', reason = 'interrupted by a restart; not run again', finished_at = ? WHERE state = 'running'")
+        .prepare("UPDATE build_jobs SET state = 'stopped', reason = 'interrupted by a restart; not run again', finished_at = ?, ask = '', ask_hash = '' WHERE state = 'running'")
         .run(now);
       return rows;
     });
   }
 
-  // Ids of jobs whose private patch is past its keeping time.
-  expired(now: number): string[] {
-    return this.db
-      .prepare("SELECT id FROM build_jobs WHERE digest IS NOT NULL AND finished_at < ?")
-      .all(now - BUILD_LIMITS.patchKeepMs)
-      .map((row) => String(row.id));
+  // Forgets jobs that ended before the keeping time, and says which, so their
+  // private patches are removed too. The start limit looks back one day only.
+  purge(now: number): string[] {
+    return this.atomic(() => {
+      const ids = this.db
+        .prepare("SELECT id FROM build_jobs WHERE state NOT IN ('queued','running') AND finished_at < ?")
+        .all(now - BUILD_LIMITS.patchKeepMs)
+        .map((row) => String(row.id));
+      for (const id of ids) {
+        this.db.prepare("DELETE FROM build_updates WHERE job_id = ?").run(id);
+        this.db.prepare("DELETE FROM build_jobs WHERE id = ?").run(id);
+      }
+      return ids;
+    });
+  }
+
+  // The jobs whose checked patch should be on disk.
+  patches(): Set<string> {
+    return new Set(this.db.prepare("SELECT id FROM build_jobs WHERE digest IS NOT NULL").all().map((row) => String(row.id)));
   }
 }

@@ -1,10 +1,7 @@
-import { spawn } from "node:child_process";
 import { connect } from "node:net";
-import { z } from "zod";
-import { redact } from "../log.js";
 import { REPLY, type LauncherReply, type LauncherRequest } from "./claude.js";
 import { BUILD_LIMITS } from "./limits.js";
-import type { Edits } from "./edits.js";
+import { CHECK_REPLY, editsBytes, type CheckReply, type Checker } from "./check.js";
 
 // Tuber's side of the two services a build uses. Neither is trusted: the
 // launcher spoke to a model and the check ran generated code.
@@ -56,71 +53,47 @@ export function socketLauncher(socketPath: string): Launcher {
     });
 }
 
-export interface CheckResult {
-  passed: boolean;
-  // Bounded and cleaned: all that may go back to the model.
-  diagnostics: string;
-}
-
-export type Checker = (edits: Edits, signal: AbortSignal) => Promise<CheckResult>;
-
-// Text from a check that ran generated code. It may hold anything, so it is
-// reduced to printable text, stripped of the owner's registered secrets and of
-// anything shaped like a credential, and cut short.
-export function cleanDiagnostics(text: string): string {
-  return redact(text)
-    .replace(/[^\n\t\x20-\x7e]/g, "?")
-    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "[long token removed]")
-    .replace(/(sk-ant-|ghp_|github_pat_|xox[abprs]-)\S*/g, "[credential removed]")
-    .slice(0, BUILD_LIMITS.diagnosticChars);
-}
-
-const CHECK_ANSWER = z.strictObject({ passed: z.boolean(), diagnostics: z.string().max(100_000) });
-
-// The check is a program of its own (deploy/build-vm-check): it takes the edits
-// on standard input and answers with one JSON line. It starts with an empty
-// environment, so no token or key of Tuber's is passed to it.
-export function commandChecker(command: string, timeoutMs: number): Checker {
+// One check over the check service's socket. As with the launcher, the connection
+// stays open while the check runs and destroying it ends the guest.
+export function socketChecker(socketPath: string, timeoutMs: number): Checker {
+  const unavailable = (message: string): CheckReply => ({ ok: false, message });
   return (edits, signal) =>
-    new Promise<CheckResult>((resolve) => {
-      const unavailable: CheckResult = { passed: false, diagnostics: "the offline check did not run" };
-      if (signal.aborted) return resolve(unavailable);
-      const child = spawn(command, [], { env: {}, stdio: ["pipe", "pipe", "ignore"], detached: true });
-      let out = "";
+    new Promise<CheckReply>((resolve) => {
+      if (signal.aborted) return resolve(unavailable("cancelled"));
+      const chunks: Buffer[] = [];
+      let size = 0;
       let settled = false;
-      const finish = (result: CheckResult) => {
+      const finish = (reply: CheckReply) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        signal.removeEventListener("abort", end);
-        resolve(result);
+        signal.removeEventListener("abort", abort);
+        socket.destroy();
+        resolve(reply);
       };
-      const end = () => {
-        try {
-          process.kill(-child.pid!, "SIGKILL");
-        } catch {
-          child.kill("SIGKILL");
-        }
-        finish(unavailable);
-      };
-      const timer = setTimeout(end, timeoutMs);
-      signal.addEventListener("abort", end, { once: true });
-      child.on("error", () => finish(unavailable));
-      child.stdin.on("error", () => {});
-      child.stdin.end(JSON.stringify(edits));
-      child.stdout.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => {
-        out += chunk;
-        if (out.length > 200_000) end();
+      const abort = () => finish(unavailable("cancelled"));
+      const socket = connect(socketPath, () => socket.write(`${editsBytes(edits)}\n`));
+      // The service's own limit comes first; this is for one that never answers.
+      const timer = setTimeout(() => finish(unavailable("the offline check did not answer")), timeoutMs);
+      signal.addEventListener("abort", abort, { once: true });
+      socket.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > 200_000) return finish(unavailable("the offline check's answer is too large"));
+        chunks.push(chunk);
       });
-      child.on("close", () => {
-        const line = out.trim().split("\n").pop() ?? "";
+      socket.on("error", () => finish(unavailable("the offline check is not installed or failed")));
+      socket.on("close", () => {
+        // Only a whole line is an answer: a connection cut short is not one.
+        const text = Buffer.concat(chunks).toString("utf8");
+        if (!text.endsWith("\n")) return finish(unavailable("the offline check ended without an answer"));
+        let json: unknown;
         try {
-          const answer = CHECK_ANSWER.parse(JSON.parse(line));
-          finish({ passed: answer.passed, diagnostics: cleanDiagnostics(answer.diagnostics) });
+          json = JSON.parse(text);
         } catch {
-          finish({ passed: false, diagnostics: "the offline check gave no answer" });
+          return finish(unavailable("the offline check ended without an answer"));
         }
+        const reply = CHECK_REPLY.safeParse(json);
+        finish(reply.success ? reply.data : unavailable("the offline check gave an answer that is not a reply"));
       });
     });
 }

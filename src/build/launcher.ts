@@ -6,29 +6,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BUILD_LIMITS } from "./limits.js";
+import { onHangup, readRequestLine } from "./stdio.js";
 import { REQUEST, runClaude, type LauncherReply } from "./claude.js";
-
-// Reads up to the first line break and leaves standard input open: an iterator
-// that returned early would close it, which is how a caller leaving is told.
-function readLine(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let text = "";
-    let done = false;
-    process.stdin.on("data", (chunk: Buffer) => {
-      if (done) return;
-      text += chunk.toString("utf8");
-      const end = text.indexOf("\n");
-      if (end >= 0) {
-        done = true;
-        resolve(text.slice(0, end));
-      } else if (text.length > BUILD_LIMITS.promptBytes * 2) {
-        done = true;
-        reject(new Error("the request is too large"));
-      }
-    });
-    process.stdin.on("end", () => !done && reject(new Error("the request has no end")));
-  });
-}
 
 function answer(reply: LauncherReply): Promise<void> {
   return new Promise((resolve) => process.stdout.write(`${JSON.stringify(reply)}\n`, () => resolve()));
@@ -60,13 +39,11 @@ async function main(): Promise<void> {
   let reply: LauncherReply;
   try {
     if (!bin || !home) throw new Error("not set up");
-    const request = REQUEST.parse(JSON.parse(await readLine()));
+    const request = REQUEST.parse(JSON.parse(await readRequestLine(process.stdin, BUILD_LIMITS.promptBytes * 2)));
     const gone = new AbortController();
     // Anything arriving or ending on the connection after the request is the
     // caller leaving.
-    process.stdin.on("end", () => gone.abort());
-    process.stdin.on("close", () => gone.abort());
-    process.stdin.on("error", () => gone.abort());
+    onHangup(process.stdin, () => gone.abort());
     reply = await runClaude(request, { bin, home, token: credentials, environment, signal: gone.signal });
   } catch {
     reply = { ok: false, stop: "failed", message: "the launcher could not read a request" };

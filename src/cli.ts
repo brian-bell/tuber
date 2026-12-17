@@ -2,7 +2,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Bot } from "./bot.js";
-import { commandChecker, socketLauncher } from "./build/clients.js";
+import { socketChecker, socketLauncher } from "./build/clients.js";
 import { BuildQueue } from "./build/queue.js";
 import { BuildService } from "./build/service.js";
 import { loadConfig, type Config } from "./config.js";
@@ -262,7 +262,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       ? new BuildService({
           queue: new BuildQueue(ledger.database),
           launcher: socketLauncher(config.claudeSocket),
-          checker: commandChecker(config.buildCheck, 12 * 60_000),
+          checker: socketChecker(config.buildCheckSocket, 12 * 60_000),
           chat,
           stateDir: config.stateDir,
           skillsDir: SKILLS_DIR,

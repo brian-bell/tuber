@@ -36,7 +36,7 @@ export interface Config {
   // sign-in and the check runs the generated files; neither is Tuber.
   build: boolean;
   claudeSocket: string;
-  buildCheck: string;
+  buildCheckSocket: string;
   // A paid trial run's spending limit is on: see trial.ts.
   trial: boolean;
 }
@@ -103,7 +103,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     skillSocket: read("TUBER_SKILL_SOCKET") ?? "/run/tuber-skill.sock",
     build: build === "on",
     claudeSocket: read("TUBER_CLAUDE_SOCKET") ?? "/run/tuber-claude.sock",
-    buildCheck: read("TUBER_BUILD_CHECK") ?? "/usr/local/lib/tuber/build-vm-check",
+    buildCheckSocket: read("TUBER_BUILD_CHECK_SOCKET") ?? "/run/tuber-build-check.sock",
   };
   const { clientSecret, refreshToken } = config.google;
   for (const value of [config.readingLiteToken, config.telegramToken, ...Object.values(config.keys), clientSecret, refreshToken]) {

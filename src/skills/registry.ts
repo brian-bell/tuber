@@ -29,7 +29,7 @@ export interface Library {
 // Only a regular file inside the folder, opened without following a link, and
 // never more than the cap read: the loader runs where the tokens are, so a link or
 // a device named by a skill must not be followed.
-function readBounded(path: string): Buffer {
+export function readBounded(path: string): Buffer {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     if (!fstatSync(fd).isFile()) throw new Error(`${path.split("/").pop()} is not a regular file`);
@@ -46,7 +46,7 @@ function readBounded(path: string): Buffer {
   }
 }
 
-const text = (bytes: Buffer): string => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+export const text = (bytes: Buffer): string => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 
 export function loadSkill(folder: string, slug: string): InstalledSkill {
   // A link in the path would let the files read below come from outside the release.

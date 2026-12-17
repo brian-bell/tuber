@@ -1,10 +1,11 @@
-import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log.js";
 import type { Chat } from "../telegram.js";
 import { EDITS_JSON_SCHEMA, parseEdits, patchDigest, renderPatch, skillPath, type Edits } from "./edits.js";
-import type { Checker, Launcher } from "./clients.js";
+import { cleanDiagnostics, editsDigest, type Checker } from "./check.js";
+import type { Launcher } from "./clients.js";
 import { BUILD_LIMITS } from "./limits.js";
 import { firstPrompt, repairPrompt } from "./prompt.js";
 import type { BuildQueue, Job } from "./queue.js";
@@ -16,6 +17,8 @@ export interface BuildDeps {
   chat: Chat;
   // Private patches are written here, one folder for each job.
   stateDir: string;
+  // The job's whole time; the limit unless a test shortens it.
+  wallMs?: number;
   // The release's own skills: examples to show Claude and slugs a build must not reuse.
   skillsDir: string;
   now?: () => number;
@@ -72,7 +75,7 @@ export class BuildService {
       case "running":
         return `${job.id} is running; ${calls}.`;
       case "checked":
-        return `${job.id} is done: a checked patch is kept on this machine (sha256 ${job.digest?.slice(0, 16)}). Nothing is published. ${calls}.`;
+        return `${job.id} is done: a checked patch is kept on this machine (sha256 ${job.digest?.slice(0, 16)}, checked against main at ${job.base?.slice(0, 12)}). Nothing is published. ${calls}.`;
       case "cancelled":
         return `${job.id} was cancelled; ${calls}.`;
       case "failed":
@@ -103,6 +106,7 @@ export class BuildService {
     for (const job of this.deps.queue.interrupted(this.now)) {
       await this.tell(job, `${job.id} was interrupted by a restart. Its result is unknown, so it was not run again.`);
     }
+    this.expire();
     while (!signal.aborted) {
       try {
         this.expire();
@@ -116,38 +120,53 @@ export class BuildService {
     }
   }
 
+  // Removes what is past its keeping time, and any patch folder that no job
+  // owns or that was left half written by a stop.
   private expire(): void {
-    for (const id of this.deps.queue.expired(this.now)) rmSync(join(this.deps.stateDir, "builds", id), { recursive: true, force: true });
+    const builds = join(this.deps.stateDir, "builds");
+    for (const id of this.deps.queue.purge(this.now)) rmSync(join(builds, id), { recursive: true, force: true });
+    const owned = this.deps.queue.patches();
+    let names: string[] = [];
+    try {
+      names = readdirSync(builds);
+    } catch {
+      return;
+    }
+    for (const name of names) if (!owned.has(name)) rmSync(join(builds, name), { recursive: true, force: true });
   }
 
   async run(job: Job, outer?: AbortSignal): Promise<void> {
     const cancel = new AbortController();
     this.running.set(job.id, cancel);
+    const wallMs = this.deps.wallMs ?? BUILD_LIMITS.wallMs;
     // One clock for the whole job: Claude calls and the offline check share it.
-    const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(BUILD_LIMITS.wallMs), ...(outer ? [outer] : [])]);
+    const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(wallMs), ...(outer ? [outer] : [])]);
     const started = this.now;
-    const end = async (state: "checked" | "failed" | "stopped", reason: string, digest?: string) => {
-      // A job cancelled meanwhile stays cancelled, and the owner was told so.
-      if (this.deps.queue.finish(job.id, state, reason, this.now, digest)) await this.tell(job, this.describe(this.deps.queue.get(job.id, job.ownerId)!));
+    // A job cancelled by the owner stays cancelled, and they were told so; any
+    // other end is written here, so the job never stays running.
+    const end = async (state: "checked" | "failed" | "stopped", reason: string, kept?: { digest: string; base: string }): Promise<boolean> => {
+      if (!this.deps.queue.finish(job.id, state, reason, this.now, kept)) return false;
+      await this.tell(job, this.describe(this.deps.queue.get(job.id, job.ownerId)!));
+      return true;
     };
+    const interrupted = () => (outer?.aborted ? "the service was stopping" : "it ran out of time");
     try {
       const taken = this.slugs();
       const first = firstPrompt(job.ask, this.deps.skillsDir, taken);
       let prompt = first;
       for (;;) {
-        if (signal.aborted) return await end("stopped", outer?.aborted ? "the service was stopping" : "it ran out of time or was cancelled");
+        if (signal.aborted) return void (await end("stopped", `${interrupted()}.`));
         if (!this.deps.queue.takeCall(job.id)) {
-          const now = this.deps.queue.get(job.id, job.ownerId);
-          if (now?.state !== "running") return;
-          return await end("failed", `it did not pass its check in ${BUILD_LIMITS.calls} Claude calls.`);
+          if (this.deps.queue.get(job.id, job.ownerId)?.state !== "running") return;
+          return void (await end("failed", `it did not pass its check in ${BUILD_LIMITS.calls} Claude calls.`));
         }
-        const remaining = Math.max(1_000, BUILD_LIMITS.wallMs - (this.now - started));
+        const remaining = Math.max(1_000, wallMs - (this.now - started));
         const reply = await this.deps.launcher({ prompt, schema: EDITS_JSON_SCHEMA, timeoutMs: remaining }, signal);
         if (!reply.ok) {
           // Quota, paid use, sign-in and time are final: no second try and no other provider.
-          if (reply.stop === "failed") return await end("failed", `Claude Code did not give a usable answer: ${reply.message}.`);
-          if (reply.stop === "cancelled") return;
-          return await end("stopped", `${reply.message}. No other provider is tried.`);
+          if (reply.stop === "failed") return void (await end("failed", `Claude Code did not give a usable answer: ${reply.message}.`));
+          if (reply.stop === "cancelled") return void (await end("stopped", `${interrupted()}.`));
+          return void (await end("stopped", `${reply.message}. No other provider is tried.`));
         }
         const parsed = parseEdits(reply.output, new Set(taken));
         if (!parsed.ok) {
@@ -156,12 +175,16 @@ export class BuildService {
         }
         const check = await this.deps.checker(parsed.edits, signal);
         if (signal.aborted) continue;
+        // A check that could not be made is nothing new files can fix: no call is spent on it.
+        if (!check.ok) return void (await end("stopped", `the offline check could not be made: ${check.message}.`));
+        if (check.editsDigest !== editsDigest(parsed.edits)) return void (await end("stopped", "the offline check did not report the files it was given."));
         if (!check.passed) {
-          prompt = repairPrompt(first, `the offline check failed:\n${check.diagnostics}`);
+          prompt = repairPrompt(first, `the offline check failed:\n${cleanDiagnostics(check.diagnostics)}`);
           continue;
         }
-        const digest = this.keep(job.id, parsed.edits);
-        return await end("checked", "checked offline.", digest);
+        const digest = this.keep(job.id, parsed.edits, check.base, check.editsDigest);
+        if (!(await end("checked", "checked offline.", { digest, base: check.base }))) rmSync(join(this.deps.stateDir, "builds", job.id), { recursive: true, force: true });
+        return;
       }
     } catch (err) {
       log(`build ${job.id} failed: ${errorText(err)}`);
@@ -171,14 +194,25 @@ export class BuildService {
     }
   }
 
-  // The checked patch and the files it was made from, private to this account.
-  private keep(id: string, edits: Edits): string {
-    const folder = join(this.deps.stateDir, "builds", id);
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
+  // The checked patch, with the commit of main and the digest of the bytes it was
+  // checked as, private to this account. Written aside and moved into place, so a
+  // stop never leaves a folder that looks whole.
+  private keep(id: string, edits: Edits, base: string, checkedDigest: string): string {
+    const builds = join(this.deps.stateDir, "builds");
+    const folder = join(builds, id);
+    const partial = `${folder}.tmp`;
+    rmSync(partial, { recursive: true, force: true });
+    mkdirSync(partial, { recursive: true, mode: 0o700 });
     const patch = renderPatch(edits);
-    writeFileSync(join(folder, "patch.diff"), patch, { mode: 0o600 });
-    writeFileSync(join(folder, "files.json"), JSON.stringify({ slug: edits.slug, paths: edits.files.map((f) => skillPath(edits.slug, f.path)) }), { mode: 0o600 });
-    chmodSync(folder, 0o700);
-    return patchDigest(patch);
+    const digest = patchDigest(patch);
+    writeFileSync(join(partial, "patch.diff"), patch, { mode: 0o600 });
+    writeFileSync(
+      join(partial, "files.json"),
+      JSON.stringify({ slug: edits.slug, paths: edits.files.map((f) => skillPath(edits.slug, f.path)), base, checkedDigest, patchDigest: digest }),
+      { mode: 0o600 },
+    );
+    chmodSync(partial, 0o700);
+    renameSync(partial, folder);
+    return digest;
   }
 }

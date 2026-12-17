@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -73,6 +73,8 @@ export function claudeEnv(home: string, token: string | undefined): NodeJS.Proce
 // first sign that the call is leaving the subscription or the allowance.
 export class StreamJudge {
   verdict: LauncherReply | undefined;
+  // An answer counts only after Claude Code said how it signed in.
+  private signedIn = false;
 
   push(line: string): void {
     if (this.verdict || !line.trim()) return;
@@ -90,6 +92,8 @@ export class StreamJudge {
         // other kind, or none said, is refused.
         if (event.subtype === "init" && event.apiKeySource !== "oauth" && event.apiKeySource !== "none") {
           this.verdict = stop("apikey", "Claude Code is not using the subscription sign-in");
+        } else if (event.subtype === "init") {
+          this.signedIn = true;
         }
         return;
       case "rate_limit_event": {
@@ -106,7 +110,7 @@ export class StreamJudge {
         return;
       }
       case "result":
-        this.verdict = judgeResult(event);
+        this.verdict = !this.signedIn && event.is_error !== true ? stop("apikey", "Claude Code did not say how it signed in") : judgeResult(event);
         return;
     }
   }
@@ -134,30 +138,27 @@ export interface RunOptions {
   signal: AbortSignal;
 }
 
-function collect(child: ChildProcess, limit: number, onLine?: (line: string) => void): Promise<{ text: string; over: boolean }> {
-  return new Promise((resolve) => {
-    let text = "";
-    let rest = "";
-    let over = false;
-    child.stdout!.setEncoding("utf8");
-    child.stdout!.on("data", (chunk: string) => {
-      if (over) return;
-      text += chunk;
-      if (text.length > limit) {
-        over = true;
-        resolve({ text: "", over });
-        return;
-      }
-      rest += chunk;
-      const lines = rest.split("\n");
-      rest = lines.pop()!;
-      for (const line of lines) onLine?.(line);
-    });
-    child.on("close", () => {
-      if (rest) onLine?.(rest);
-      resolve({ text, over });
-    });
-  });
+// Whether the owner has verified, for this account and this Claude Code version,
+// that paid overage is off. Claude Code tells of overage only once a call is
+// under way, which is too late to be the only guard, so an unattended call is not
+// started without this mark, which only the rollout writes.
+export const OVERAGE_MARK = "no-overage-verified";
+
+export function overageVerified(home: string): boolean {
+  try {
+    return readFileSync(join(home, OVERAGE_MARK), "utf8").trim() === CLAUDE_VERSION;
+  } catch {
+    return false;
+  }
+}
+
+interface Waited {
+  text: string;
+  code: number | null;
+  failed: boolean;
+  overflow: boolean;
+  timedOut: boolean;
+  aborted: boolean;
 }
 
 function killGroup(child: ChildProcess): void {
@@ -169,53 +170,97 @@ function killGroup(child: ChildProcess): void {
   }
 }
 
-// Claude Code's version, which must be the pinned one before anything is sent.
-async function version(options: RunOptions, env: NodeJS.ProcessEnv): Promise<string> {
-  const child = spawn(options.bin, ["--version"], { env, stdio: ["ignore", "pipe", "ignore"] });
-  const { text } = await collect(child, 200);
-  return text.trim();
+// The one way a Claude Code process is waited on: a spawn that fails, an output
+// past its cap, a deadline and a cancellation each end it, and it resolves only
+// when the process has gone.
+function waitFor(
+  child: ChildProcess,
+  options: { limit: number; timeoutMs: number; signal: AbortSignal; onLine?: (line: string) => void; stop?: () => boolean },
+): Promise<Waited> {
+  return new Promise((resolve) => {
+    const out: Waited = { text: "", code: null, failed: false, overflow: false, timedOut: false, aborted: false };
+    let rest = "";
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal.removeEventListener("abort", abort);
+      resolve(out);
+    };
+    const timer = setTimeout(() => {
+      out.timedOut = true;
+      killGroup(child);
+    }, options.timeoutMs);
+    const abort = () => {
+      out.aborted = true;
+      killGroup(child);
+    };
+    if (options.signal.aborted) abort();
+    else options.signal.addEventListener("abort", abort, { once: true });
+    child.on("error", () => {
+      out.failed = true;
+      if (child.pid === undefined) finish();
+    });
+    child.stdout!.setEncoding("utf8");
+    child.stdout!.on("data", (chunk: string) => {
+      if (out.overflow) return;
+      out.text += chunk;
+      if (out.text.length > options.limit) {
+        out.overflow = true;
+        out.text = "";
+        killGroup(child);
+        return;
+      }
+      rest += chunk;
+      const lines = rest.split("\n");
+      rest = lines.pop()!;
+      for (const line of lines) options.onLine?.(line);
+      if (options.stop?.()) killGroup(child);
+    });
+    child.on("close", (code) => {
+      out.code = code;
+      if (rest && !out.overflow) options.onLine?.(rest);
+      finish();
+    });
+  });
 }
 
 export async function runClaude(request: LauncherRequest, options: RunOptions): Promise<LauncherReply> {
   const environment = options.environment ?? process.env;
   const foreign = foreignVariables(environment);
   if (foreign.length > 0) return stop("apikey", `the launcher's environment holds ${foreign[0]}, which could change how Claude Code signs in`);
-  const env = claudeEnv(options.home, options.token);
-  try {
-    if (!(await version(options, env)).startsWith(`${CLAUDE_VERSION} `)) return stop("version", `Claude Code ${CLAUDE_VERSION} is the only version run`);
-  } catch {
-    return stop("failed", "Claude Code could not be started");
+  if (!overageVerified(options.home)) {
+    return stop("overage", "paid overage has not been verified off for this account, so no unattended call is made");
   }
+  const env = claudeEnv(options.home, options.token);
+  // Claude Code's version, which must be the pinned one before anything is sent.
+  const probe = spawn(options.bin, ["--version"], { env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  const probed = await waitFor(probe, { limit: 200, timeoutMs: 10_000, signal: options.signal });
   if (options.signal.aborted) return stop("cancelled", "cancelled");
+  if (probed.failed || probed.timedOut || probed.code !== 0) return stop("failed", "Claude Code could not be started");
+  if (!probed.text.trim().startsWith(`${CLAUDE_VERSION} `)) return stop("version", `Claude Code ${CLAUDE_VERSION} is the only version run`);
 
   // An empty folder of its own: nothing of the launcher's is the working directory.
   const cwd = mkdtempSync(join(tmpdir(), "tuber-claude-"));
-  let timedOut = false;
   try {
     const child = spawn(options.bin, claudeArgs(request.schema), { env, cwd, detached: true, stdio: ["pipe", "pipe", "pipe"] });
     const judge = new StreamJudge();
-    const give = () => {
-      if (judge.verdict) killGroup(child);
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killGroup(child);
-    }, request.timeoutMs);
-    const abort = () => killGroup(child);
-    options.signal.addEventListener("abort", abort, { once: true });
     child.stderr!.resume();
     child.stdin!.on("error", () => {});
     child.stdin!.end(request.prompt);
-    const output = await collect(child, BUILD_LIMITS.answerBytes * 4, (line) => {
-      judge.push(line);
-      give();
+    const waited = await waitFor(child, {
+      limit: BUILD_LIMITS.answerBytes * 4,
+      timeoutMs: request.timeoutMs,
+      signal: options.signal,
+      onLine: (line) => judge.push(line),
+      stop: () => judge.verdict !== undefined,
     });
-    clearTimeout(timer);
-    options.signal.removeEventListener("abort", abort);
-    if (options.signal.aborted) return stop("cancelled", "cancelled");
-    if (timedOut) return stop("timeout", "the call ran out of time");
+    if (waited.aborted) return stop("cancelled", "cancelled");
+    if (waited.timedOut) return stop("timeout", "the call ran out of time");
     if (judge.verdict) return judge.verdict;
-    if (output.over) return stop("failed", "Claude Code gave too much output");
+    if (waited.failed) return stop("failed", "Claude Code could not be started");
+    if (waited.overflow) return stop("failed", "Claude Code gave too much output");
     return stop("failed", "Claude Code ended without an answer");
   } finally {
     rmSync(cwd, { recursive: true, force: true });

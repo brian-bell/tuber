@@ -4,13 +4,16 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { claudeArgs, claudeEnv, REQUEST, runClaude, StreamJudge, type LauncherReply } from "../src/build/claude.js";
-import { commandChecker, socketLauncher } from "../src/build/clients.js";
+import { claudeArgs, claudeEnv, OVERAGE_MARK, REQUEST, runClaude, StreamJudge, type LauncherReply } from "../src/build/claude.js";
+import { editsDigest } from "../src/build/check.js";
+import { socketChecker, socketLauncher } from "../src/build/clients.js";
 import { EDITS_JSON_SCHEMA } from "../src/build/edits.js";
+import { readRequestLine } from "../src/build/stdio.js";
 import { CLAUDE_VERSION } from "../src/build/limits.js";
-import { parseSerial, qemuArgs } from "../src/build/vm.js";
+import { checkInVm, parseSerial, qemuArgs } from "../src/build/vm.js";
 
 // Intent: the task's launcher rules: pinned Claude Code in restricted print
 // mode with tools and inherited settings off, no API key and no fallback to
@@ -20,6 +23,7 @@ import { parseSerial, qemuArgs } from "../src/build/vm.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const DIST = fileURLToPath(new URL("../src/build/launcher.js", import.meta.url));
+const CHECK_DIST = fileURLToPath(new URL("../src/build/vm-check.js", import.meta.url));
 
 // A stand-in for the claude executable: it records what it was started with
 // and plays the stream-json events a prompt names on its first line. The shapes
@@ -60,7 +64,12 @@ process.stdin.on("end", () => {
 }
 
 const request = (scenario: string, timeoutMs = 10_000) => ({ prompt: `SCENARIO: ${scenario}\nwrite a skill`, schema: EDITS_JSON_SCHEMA as Record<string, unknown>, timeoutMs });
-const home = () => mkdtempSync(join(tmpdir(), "launcher-home-"));
+// A home where the owner has verified paid overage off for the pinned version.
+const home = () => {
+  const dir = mkdtempSync(join(tmpdir(), "launcher-home-"));
+  writeFileSync(join(dir, OVERAGE_MARK), `${CLAUDE_VERSION}\n`);
+  return dir;
+};
 const clean = { PATH: process.env.PATH ?? "" };
 const run = (fake: ReturnType<typeof fakeClaude>, scenario: string, options: { environment?: NodeJS.ProcessEnv; timeoutMs?: number; signal?: AbortSignal; token?: string } = {}) =>
   runClaude(request(scenario, options.timeoutMs), { bin: fake.bin, home: home(), environment: options.environment ?? clean, signal: options.signal ?? new AbortController().signal, ...(options.token ? { token: options.token } : {}) });
@@ -151,10 +160,10 @@ test("an abort ends a running call", async () => {
 });
 
 // The launcher as systemd runs it: a connection becomes its standard input and output.
-function listen(env: NodeJS.ProcessEnv): Promise<{ path: string; server: Server }> {
+function listen(env: NodeJS.ProcessEnv, program = DIST): Promise<{ path: string; server: Server }> {
   const path = join(mkdtempSync(join(tmpdir(), "launcher-sock-")), "claude.sock");
   const server = createServer((socket) => {
-    const child = spawn(process.execPath, [DIST], { env, stdio: [socket, socket, "ignore"] });
+    const child = spawn(process.execPath, [program], { env, stdio: [socket, socket, "ignore"] });
     child.on("close", () => socket.destroy());
   });
   return new Promise((resolve) => server.listen(path, () => resolve({ path, server })));
@@ -234,48 +243,155 @@ test("the launcher request is bounded and the call is given a minimal environmen
   assert.equal(claudeEnv("/h", undefined).CLAUDE_CODE_OAUTH_TOKEN, undefined);
 });
 
-test("the offline check starts with an empty environment, and a check that does not answer fails", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "checker-"));
-  const edits = { slug: "demo", files: [] } as never;
-  const script = (body: string) => {
-    const path = join(dir, `c${Math.random().toString(16).slice(2)}`);
-    writeFileSync(path, `#!/bin/sh\n${body}\n`);
-    chmodSync(path, 0o755);
-    return path;
-  };
-  const signal = new AbortController().signal;
-  process.env.TUBER_TELEGRAM_TOKEN = "123456:abcdef";
-  try {
-    const printsEnv = script(`printf '{"passed":true,"diagnostics":"%s"}\\n' "token=\${TUBER_TELEGRAM_TOKEN:-none} home=\${HOME:-none}"`);
-    assert.deepEqual(await commandChecker(printsEnv, 5_000)(edits, signal), { passed: true, diagnostics: "token=none home=none" });
-    assert.equal((await commandChecker(script("echo nonsense"), 5_000)(edits, signal)).passed, false);
-    assert.equal((await commandChecker(script("sleep 30"), 300)(edits, signal)).passed, false);
-    assert.equal((await commandChecker(join(dir, "missing"), 300)(edits, signal)).passed, false);
-  } finally {
-    delete process.env.TUBER_TELEGRAM_TOKEN;
+test("no call is made until paid overage is verified off for this version, and a result needs a stated sign-in", async () => {
+  for (const mark of [undefined, "2.1.350\n", ""]) {
+    const fake = fakeClaude();
+    const dir = mkdtempSync(join(tmpdir(), "launcher-home-"));
+    if (mark !== undefined) writeFileSync(join(dir, OVERAGE_MARK), mark);
+
+    const outcome = await runClaude(request("ok"), { bin: fake.bin, home: dir, environment: clean, signal: new AbortController().signal });
+
+    assert.equal((outcome as { stop: string }).stop, "overage", String(mark));
+    assert.equal(fake.record(), undefined, "Claude Code was not started");
   }
+  const judge = new StreamJudge();
+  judge.push('{"type":"result","subtype":"success","is_error":false,"structured_output":{"slug":"x"}}');
+  assert.equal((judge.verdict as { stop: string }).stop, "apikey");
 });
 
-test("the guest gets no network, no shared folder and no lasting disk, and its answer is read from its serial line", () => {
-  const args = qemuArgs("/var/lib/image.qcow2", "/tmp/e.json").join(" ");
+// A stand-in for qemu: it records how it was started, reads the edits through
+// the firmware entry as a guest would, and answers as its mode says.
+function fakeQemu(mode: string): { bin: string; dir: string; read: (name: string) => string } {
+  const dir = mkdtempSync(join(tmpdir(), "fake-qemu-"));
+  writeFileSync(join(dir, "mode"), mode);
+  const bin = join(dir, "qemu");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+dir="$(dirname "$0")"
+printf '%s\n' "$@" > "$dir/argv.txt"
+env > "$dir/env.txt"
+for a in "$@"; do case "$a" in name=opt/tuber/edits,file=*) f="\${a#*file=}";; esac; done
+echo "$f" > "$dir/file.txt"
+echo $$ > "$dir/pid.txt"
+d="$(sha256sum "$f" | cut -d' ' -f1)"
+base=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+say() { printf 'TUBER-RESULT {"passed":%s,"diagnostics":"%s","base":"%s","editsDigest":"%s"}\\n' "$1" "$2" "$base" "$3"; }
+case "$(cat "$dir/mode")" in
+  pass) say true ok "$d";;
+  fail) say false "one example failed" "$d";;
+  badexit) say true ok "$d"; exit 3;;
+  other) say true ok 0000000000000000000000000000000000000000000000000000000000000000;;
+  noisy) head -c 2000000 /dev/zero | tr '\\0' 'x'; echo; sleep 30;;
+  hang) exec sleep 60;;
+esac
+`,
+  );
+  chmodSync(bin, 0o755);
+  return { bin, dir, read: (name) => readFileSync(join(dir, name), "utf8") };
+}
 
-  assert.match(args, /-nic none/);
-  assert.match(args, /-nodefaults/);
-  assert.match(args, /-snapshot/);
-  assert.doesNotMatch(args, /netdev|virtfs|fsdev|-net |hostfwd|-device virtio-net|9p/);
-  assert.deepEqual(parseSerial('boot...\nTUBER-RESULT {"passed":true,"diagnostics":"ok"}\npoweroff'), { passed: true, diagnostics: "ok" });
-  assert.equal(parseSerial("boot...\nTUBER-RESULT {oops").passed, false);
-  assert.equal(parseSerial('TUBER-RESULT {"passed":true,"diagnostics":"","extra":1}').passed, false);
+const EDITS = { slug: "demo", files: [{ path: "manifest.json" as const, content: "{}\n" }, { path: "examples.json" as const, content: "{}\n" }] };
+const options = (qemu: string, signal = new AbortController().signal, timeoutMs = 10_000) => ({ qemu, image: "/nonexistent.qcow2", timeoutMs, signal });
+
+test("the guest is started with no network and an empty environment, and only a whole, clean, matching result is a check", async () => {
+  const pass = fakeQemu("pass");
+  const reply = await checkInVm(EDITS, options(pass.bin));
+
+  assert.deepEqual(reply, { ok: true, passed: true, diagnostics: "ok", base: "a".repeat(40), editsDigest: editsDigest(EDITS) });
+  const argv = pass.read("argv.txt").split("\n");
+  assert.deepEqual(argv.slice(argv.indexOf("-nic"), argv.indexOf("-nic") + 2), ["-nic", "none"]);
+  assert.ok(argv.includes("-snapshot") && argv.includes("-nodefaults"));
+  assert.equal(argv.some((arg) => /netdev|virtfs|fsdev|hostfwd|virtio-net/.test(arg)), false);
+  assert.doesNotMatch(pass.read("env.txt"), /TUBER|ANTHROPIC|HOME=|TOKEN/);
+  assert.equal(existsSync(pass.read("file.txt").trim()), false, "the guest's input is removed");
+
+  const failed = await checkInVm(EDITS, options(fakeQemu("fail").bin));
+  assert.equal(failed.ok && !failed.passed && failed.diagnostics, "one example failed");
+  for (const mode of ["badexit", "other"]) {
+    const refused = await checkInVm(EDITS, options(fakeQemu(mode).bin));
+    assert.equal(refused.ok, false, mode);
+  }
+  assert.equal((await checkInVm(EDITS, options(fakeQemu("noisy").bin))).ok, false, "output past the cap");
+  assert.equal((await checkInVm(EDITS, options(fakeQemu("hang").bin, undefined, 400))).ok, false, "past its time");
+  assert.equal((await checkInVm(EDITS, options(join(tmpdir(), "no-such-qemu")))).ok, false);
+  assert.equal(parseSerial('TUBER-RESULT {"passed":true}', "0".repeat(64)).ok, false);
 });
 
-test("the launcher's unit and socket verify, and run as an account of their own", () => {
-  const unit = join(ROOT, "deploy", "systemd", "tuber-claude@.service");
-  const socket = join(ROOT, "deploy", "systemd", "tuber-claude.socket");
-  const verify = spawnSync("systemd-analyze", ["verify", socket, unit], { encoding: "utf8" });
-  if (verify.error) return;
-  assert.equal(verify.status, 0, verify.stderr);
-  const text = readFileSync(unit, "utf8");
-  assert.match(text, /^User=tuber-claude$/m);
-  assert.doesNotMatch(text, /^User=tuber$/m);
-  assert.doesNotMatch(readFileSync(socket, "utf8"), /^SocketGroup=(?!tuber$)/m);
+test("over the check service's socket, cancelling ends the guest and removes its input before the service exits", async () => {
+  const qemu = fakeQemu("pass");
+  const { path, server } = await listen({ TUBER_BUILD_QEMU: qemu.bin, TUBER_BUILD_IMAGE: "/nonexistent.qcow2" }, CHECK_DIST);
+  try {
+    const answered = await socketChecker(path, 20_000)(EDITS, new AbortController().signal);
+    assert.deepEqual(answered, { ok: true, passed: true, diagnostics: "ok", base: "a".repeat(40), editsDigest: editsDigest(EDITS) });
+
+    writeFileSync(join(qemu.dir, "mode"), "hang");
+    const abort = new AbortController();
+    const pending = socketChecker(path, 20_000)(EDITS, abort.signal);
+    while (qemu.read("mode") !== "hang" || !existsSync(join(qemu.dir, "pid.txt")) || qemu.read("pid.txt") === "") await new Promise((resolve) => setTimeout(resolve, 20));
+    const before = qemu.read("pid.txt").trim();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const input = qemu.read("file.txt").trim();
+    abort.abort();
+    assert.equal((await pending).ok, false);
+    for (let wait = 0; wait < 50 && (existsSync(input) || isAlive(Number(qemu.read("pid.txt").trim()))); wait++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(existsSync(input), false, "the input is gone");
+    assert.equal(isAlive(Number(qemu.read("pid.txt").trim())), false, `the guest ${before} is gone`);
+  } finally {
+    server.close();
+  }
+  assert.equal((await socketChecker(join(tmpdir(), "no-such-check.sock"), 1_000)(EDITS, new AbortController().signal)).ok, false);
+});
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// What a unit says, by section, so a missing line is a failure and a line in the
+// wrong section is not taken for one in the right.
+function unit(path: string): Map<string, string[]> {
+  const sections = new Map<string, string[]>();
+  let current = "";
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    const header = /^\[(\w+)\]$/.exec(line);
+    if (header) sections.set((current = header[1]!), []);
+    else if (current && line.trim() && !line.startsWith("#")) sections.get(current)!.push(line.trim());
+  }
+  return sections;
+}
+
+test("the units verify, each service runs as an account of its own, and each socket is the bot's alone", () => {
+  const dir = join(ROOT, "deploy", "systemd");
+  const verify = spawnSync("systemd-analyze", ["verify", join(dir, "tuber-claude.socket"), join(dir, "tuber-claude@.service"), join(dir, "tuber-build-check.socket"), join(dir, "tuber-build-check@.service")], { encoding: "utf8" });
+  if (!verify.error) assert.equal(verify.status, 0, verify.stderr);
+
+  for (const name of ["tuber-claude.socket", "tuber-build-check.socket"]) {
+    const socket = unit(join(dir, name)).get("Socket")!;
+    for (const line of ["SocketGroup=tuber", "SocketMode=0660", "SocketUser=root", "Accept=yes", "MaxConnections=1"]) assert.ok(socket.includes(line), `${name}: ${line}`);
+  }
+  const launcher = unit(join(dir, "tuber-claude@.service")).get("Service")!;
+  const check = unit(join(dir, "tuber-build-check@.service")).get("Service")!;
+  assert.ok(launcher.includes("User=tuber-claude"));
+  assert.ok(check.includes("User=tuber-check"));
+  assert.ok(check.includes("PrivateNetwork=yes") && check.includes("DeviceAllow=/dev/kvm rw"));
+  assert.ok(launcher.includes("TemporaryFileSystem=/:ro") && check.includes("TemporaryFileSystem=/:ro"));
+  assert.equal(launcher.some((line) => /kvm/.test(line)), false, "the launcher is given no devices");
+  assert.equal(check.some((line) => /claude|CLAUDE|tuber-claude/.test(line)), false, "the check service names no Claude sign-in");
+});
+
+test("a request line is decoded as a stream, so a character split between chunks is not changed", async () => {
+  const stream = new PassThrough();
+  const line = readRequestLine(stream, 1_000);
+  const bytes = Buffer.from('{"ask":"café ☕"}\n', "utf8");
+  const cut = bytes.indexOf(0xe2) + 1;
+
+  stream.write(bytes.subarray(0, cut));
+  stream.write(bytes.subarray(cut));
+
+  assert.equal(await line, '{"ask":"café ☕"}');
 });

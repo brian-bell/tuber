@@ -1,5 +1,0 @@
-#!/bin/sh
-# Tuber's offline check of a generated skill: see src/build/vm.ts. Runs with an
-# empty environment, as the account that runs Tuber, which must be allowed to use
-# /dev/kvm. Installed by the rollout, not by setup.sh.
-exec /opt/tuber/node/bin/node /opt/tuber/live/current/dist/src/build/vm-check.js

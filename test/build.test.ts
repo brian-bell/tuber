@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { Bot } from "../src/bot.js";
 import type { LauncherReply } from "../src/build/claude.js";
-import type { Checker, Launcher } from "../src/build/clients.js";
-import { cleanDiagnostics } from "../src/build/clients.js";
+import { cleanDiagnostics, editsDigest, type Checker } from "../src/build/check.js";
+import type { Launcher } from "../src/build/clients.js";
 import { parseEdits, patchDigest, renderPatch, type Edits } from "../src/build/edits.js";
 import { BUILD_LIMITS } from "../src/build/limits.js";
+import { firstPrompt } from "../src/build/prompt.js";
 import { BuildQueue, type Claimed, type Job } from "../src/build/queue.js";
 import { BuildService } from "../src/build/service.js";
 import { parseCommand } from "../src/command.js";
@@ -18,6 +19,7 @@ import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { Ledger } from "../src/ledger.js";
 import { checkExamples, loadSkills, SKILLS_DIR } from "../src/skills/registry.js";
+import { suiteVersion } from "../src/model/checks.js";
 import { config, FakeChat, ledger as freshLedger, Library, OWNER } from "./fakes.js";
 import { startService, type Service } from "./skill-service.js";
 
@@ -66,17 +68,21 @@ const GOOD: Edits = {
   ],
 };
 
+const BASE = "0123456789abcdef0123456789abcdef01234567";
+
 // What the offline VM does, in this process: the files go into a skills folder
-// and every example runs. It proves the host's handling, not the VM.
+// and every example runs. It proves the host's handling, not the VM or which
+// image it ran.
 function localChecker(): Checker {
   return async (edits) => {
+    const answer = (passed: boolean, diagnostics: string) => ({ ok: true as const, passed, diagnostics, base: BASE, editsDigest: editsDigest(edits) });
     const root = mkdtempSync(join(tmpdir(), "tuber-check-"));
     mkdirSync(join(root, edits.slug));
     for (const file of edits.files) writeFileSync(join(root, edits.slug, file.path), file.content);
     const library = loadSkills(service.transform, root);
-    if (library.problems.length) return { passed: false, diagnostics: library.problems.map((p) => p.reason).join("; ") };
+    if (library.problems.length) return answer(false, library.problems.map((p) => p.reason).join("; "));
     const failures = (await Promise.all(library.skills.map((skill) => checkExamples(skill, service.transform)))).flat();
-    return { passed: failures.length === 0, diagnostics: failures.join("\n") };
+    return answer(failures.length === 0, failures.join("\n"));
   };
 }
 
@@ -93,7 +99,14 @@ const answers = (...edits: unknown[]): { launcher: Launcher; prompts: string[] }
   };
 };
 
-function setup(options: { launcher?: Launcher; checker?: Checker; build?: boolean; ledger?: Ledger; now?: () => number } = {}) {
+// GOOD as the build service sees it, with its manifest rewritten as parseEdits writes it.
+function parseGood(): Edits {
+  const parsed = parseEdits(GOOD, new Set());
+  assert.equal(parsed.ok, true);
+  return (parsed as { edits: Edits }).edits;
+}
+
+function setup(options: { launcher?: Launcher; checker?: Checker; build?: boolean; ledger?: Ledger; now?: () => number; wallMs?: number } = {}) {
   const store = options.ledger ?? freshLedger();
   const chat = new FakeChat();
   const library = new Library();
@@ -109,6 +122,7 @@ function setup(options: { launcher?: Launcher; checker?: Checker; build?: boolea
     chat,
     stateDir: state,
     skillsDir: SKILLS_DIR,
+    ...(options.wallMs ? { wallMs: options.wallMs } : {}),
     ...(options.now ? { now: options.now } : {}),
   });
   const bot = new Bot({
@@ -148,7 +162,7 @@ test("only the owner's typed /build in the private chat, with the route on, make
 
   assert.equal(jobs(store), 0);
   assert.deepEqual(launched, []);
-  assert.match(chat.texts.join("\n"), /not from a forwarded message/);
+  assert.match(chat.texts.join("\n"), /not from a forwarded or inline-bot message/);
 
   const off = setup({ build: false });
   await off.bot.handle(off.chat.says("/build a skill that lists links"));
@@ -330,18 +344,151 @@ test("quota, paid overage, a lost sign-in or a key source stop the job at once, 
   }
 });
 
-test("a job running at a restart is stopped and told so, and is not started again", async () => {
-  const { bot, chat, queue, build, launched } = setup();
-  await bot.handle(chat.says("/build list the first links"));
-  queue.claim(Date.now());
+test("a job running at a restart is stopped and told so, and a reopened service never starts it again", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
+  const first = setup({ ledger: Ledger.open(dir) });
+  await first.bot.handle(first.chat.says("/build list the first links"));
+  const id = /bj_[0-9a-f]{12}/.exec(first.chat.texts[0]!)![0];
+  take(first.queue);
+  first.store.close();
 
+  const reopened = Ledger.open(dir);
+  const second = setup({ ledger: reopened });
   const stop = new AbortController();
   stop.abort();
-  await build.drain(stop.signal);
+  await second.build.drain(stop.signal);
 
-  assert.match(chat.texts.at(-1)!, /interrupted by a restart/);
-  assert.equal(queue.claim(Date.now()).kind, "none");
+  assert.match(second.chat.texts.at(-1)!, /interrupted by a restart/);
+  assert.equal(second.queue.get(id, OWNER)!.state, "stopped");
+  assert.equal(second.queue.claim(Date.now()).kind, "none");
+  assert.deepEqual(second.launched, []);
+});
+
+test("the cursor is moved past a build update only after its job is saved, and an inline-bot message starts nothing", async () => {
+  const { bot, chat, store, launched } = setup();
+  store.recordCheck("anthropic:claude-opus-5-5", suiteVersion(), true, "2026-12-15T00:00:00Z");
+  const seen: number[] = [];
+  const real = store.setSetting.bind(store);
+  store.setSetting = (name, value) => {
+    if (name.startsWith("telegram_offset")) seen.push(jobs(store));
+    real(name, value);
+  };
+  const inline = chat.says("/build list the first links");
+  inline.message!.via_bot = { id: 1, is_bot: true };
+  const typed = chat.says("/build list the first links");
+  const stop = new AbortController();
+  let served = false;
+  chat.getUpdates = async () => {
+    if (served) return stop.abort(), [];
+    served = true;
+    return [inline, typed];
+  };
+
+  await bot.listen(stop.signal);
+
+  assert.deepEqual(seen, [0, 1], "no job at the first update, one saved before the second cursor");
+  assert.equal(jobs(store), 1);
+  assert.match(chat.texts.join("\n"), /not from a forwarded or inline-bot message/);
   assert.deepEqual(launched, []);
+});
+
+test("a job past its time or stopped with the service ends, and the next job can start", async () => {
+  const waits: Launcher = (_request, signal) =>
+    new Promise((resolve) => signal.addEventListener("abort", () => resolve({ ok: false, stop: "cancelled", message: "cancelled" })));
+  const { bot, chat, queue, build } = setup({ launcher: waits, wallMs: 30 });
+  await bot.handle(chat.says("/build one"));
+  await bot.handle(chat.says("/build two"));
+  const first = take(queue);
+
+  await build.run(first);
+
+  assert.equal(queue.get(first.id, OWNER)!.state, "stopped");
+  assert.match(queue.get(first.id, OWNER)!.reason, /ran out of time/);
+  assert.equal(queue.claim(Date.now()).kind, "job", "the queue is not held by the ended job");
+
+  const stopping = new AbortController();
+  const next = setup({ launcher: waits });
+  await next.bot.handle(next.chat.says("/build three"));
+  const running = next.build.run(take(next.queue), stopping.signal);
+  stopping.abort();
+  await running;
+  assert.match(next.chat.texts.at(-1)!, /service was stopping/);
+});
+
+test("a check that could not be made, or that checked other files, stops the job without spending more calls", async () => {
+  const replies = [
+    { ok: false as const, message: "the guest ran out of time" },
+    { ok: true as const, passed: true, diagnostics: "", base: BASE, editsDigest: "0".repeat(64) },
+  ];
+  for (const reply of replies) {
+    const { launcher, prompts } = answers(GOOD);
+    const { bot, chat, queue, build } = setup({ launcher, checker: async () => reply });
+    await bot.handle(chat.says("/build list the first links"));
+    const job = take(queue);
+
+    await build.run(job);
+
+    assert.equal(prompts.length, 1);
+    assert.equal(queue.get(job.id, OWNER)!.state, "stopped");
+    assert.equal(queue.get(job.id, OWNER)!.digest, null);
+  }
+});
+
+test("a checked patch is kept with the commit of main and the digest of the files that were checked", async () => {
+  const { bot, chat, queue, build, state } = setup();
+  await bot.handle(chat.says("/build list the first links"));
+  const job = take(queue);
+
+  await build.run(job);
+
+  const kept = JSON.parse(readFileSync(join(state, "builds", job.id, "files.json"), "utf8")) as Record<string, unknown>;
+  const stored = queue.get(job.id, OWNER)!;
+  assert.equal(kept.base, BASE);
+  assert.equal(stored.base, BASE);
+  assert.equal(kept.checkedDigest, editsDigest(parseGood()));
+  assert.equal(kept.patchDigest, stored.digest);
+  assert.match(build.status(job.id, OWNER), /checked against main at 0123456789ab/);
+});
+
+test("the owner's words are cleared when a job ends, and a patch and its record go after a week", async () => {
+  let now = Date.UTC(2026, 11, 17, 8);
+  const { bot, chat, queue, build, state, store } = setup({ now: () => now });
+  await bot.handle(chat.says("/build list the first links"));
+  const job = take(queue, now);
+  await build.run(job);
+  const row = () => store.database.prepare("SELECT ask, ask_hash FROM build_jobs WHERE id = ?").get(job.id);
+  assert.deepEqual({ ...row() }, { ask: "", ask_hash: "" });
+  // A half-written or unowned folder is removed, and a kept one stays until it is old.
+  mkdirSync(join(state, "builds", "bj_aaaaaaaaaaaa.tmp"), { recursive: true });
+  mkdirSync(join(state, "builds", "bj_bbbbbbbbbbbb"), { recursive: true });
+  const stop = new AbortController();
+  stop.abort();
+
+  await build.drain(stop.signal);
+  assert.deepEqual(readdirSync(join(state, "builds")), [job.id]);
+
+  now += BUILD_LIMITS.patchKeepMs + 1;
+  await build.drain(stop.signal);
+  assert.deepEqual(readdirSync(join(state, "builds")), []);
+  assert.equal(row(), undefined);
+  assert.equal(build.status(job.id, OWNER), `I have no build ${job.id}.`);
+});
+
+test("the prompt shows Claude only the release's own skill files, never what a link points at", () => {
+  const root = mkdtempSync(join(tmpdir(), "tuber-skills-"));
+  const outside = mkdtempSync(join(tmpdir(), "tuber-outside-"));
+  writeFileSync(join(outside, "manifest.json"), "OUTSIDE-SECRET-TEXT");
+  mkdirSync(join(root, "real"));
+  writeFileSync(join(root, "real", "manifest.json"), '{"slug":"real"}');
+  symlinkSync(join(outside, "manifest.json"), join(root, "real", "examples.json"));
+  symlinkSync(outside, join(root, "linked"));
+  writeFileSync(join(root, "real", "transform.ts"), "x".repeat(70_000));
+
+  const prompt = firstPrompt("make a thing", root, ["real"]);
+
+  assert.match(prompt, /"slug":"real"/);
+  assert.doesNotMatch(prompt, /OUTSIDE-SECRET-TEXT|xxxxxxxx/);
+  assert.doesNotMatch(prompt, /Example skill "linked"/);
 });
 
 test("edits are refused unless they are the files of one new skill", () => {

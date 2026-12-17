@@ -76,12 +76,17 @@ five Claude calls and 15 minutes, and two may start in any 24 hours.
 Claude Code runs only in `tuber-claude@.service`, as an account of its own that
 holds your Claude subscription sign-in: pinned to one version, in restricted print
 mode with tools, settings, plugins and sessions off, and never with an API key.
-It stops at the plan limit, at a sign-in that has lapsed, or if a call would use
-paid overage, and no other provider is tried. What it returns is only the files of
-one new skill, which are checked and sent to an offline test VM
-(`deploy/build-vm-check`) with no network and no shared folder. A job ends as a
-checked patch kept privately under the state folder for seven days; nothing is
-published, and you apply it yourself. Setup copies the service files but does not
+It stops at the plan limit, at a sign-in that has lapsed, and when Claude Code
+reports paid overage in use, and no other provider is tried. Claude Code says so
+only once a call is under way, so the launcher makes no call until the
+`no-overage-verified` file in its home names the pinned version, which the rollout
+writes after checking that the account has paid overage off. What it returns is only the files of
+one new skill, which are checked and sent to an offline test VM, run by
+`tuber-build-check@.service` as an account of its own with KVM and no credentials,
+with no network and no shared folder. A job ends as a checked patch kept privately
+under the state folder for seven days, with the commit of main it was checked
+against and the digest of the files checked; nothing is published, and you apply
+it yourself. Setup copies the service files but does not
 enable them, create the account or turn the route on.
 
 ## Repairing a failed reading
