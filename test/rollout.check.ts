@@ -28,6 +28,8 @@ const VM = process.env.TUBER_ROLLOUT_VM ?? "";
 const SHELL_PINS = readFileSync(join(ROOT, "deploy", "guest", "build-image.sh"), "utf8");
 const pin = (name: string): string => new RegExp(`^${name}=(\\S+)$`, "m").exec(SHELL_PINS)![1]!;
 const TOKEN = `fake-${randomBytes(24).toString("hex")}`;
+// A bracketed first letter matches the token without the command line (which sudo logs) holding it.
+const TOKEN_PATTERN = `[f]${TOKEN.slice(1)}`;
 const HOST = "ubuntu@127.0.0.1";
 const REPO = "/home/ubuntu/tuber";
 const SECOND = 1000;
@@ -207,7 +209,7 @@ function main(): void {
   const facts = ssh(`
 echo "claude $(sha256sum /opt/tuber-claude/claude | cut -d' ' -f1)"
 echo "token $(stat -c '%U %a' /etc/tuber-claude/claude-token)"
-echo "tokenok $(sudo cat /etc/tuber-claude/claude-token | grep -c '^${TOKEN}$')"
+echo "tokenok $(sudo cat /etc/tuber-claude/claude-token | grep -c '^${TOKEN_PATTERN}$')"
 echo "image $(cat /var/lib/tuber-build-vm/base.commit) $(stat -c '%U %a' /var/lib/tuber-build-vm/base.qcow2)"
 echo "kvm $(sudo -u tuber-check sh -c 'id -nG' | tr ' ' ,)"
 for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl is-enabled $s.socket 2>&1) $(systemctl is-active $s.socket 2>&1)"; done
@@ -314,7 +316,7 @@ true`).out;
 
   // The token is in no output, and in no file the crew can read.
   assert.equal(seen.some((text) => text.includes(TOKEN)), false, "the token appeared in a command's output");
-  const files = ssh(`sudo grep -rl ${TOKEN} /var/lib/tuber-rollout /var/log 2>/dev/null | head; true`).out.trim();
+  const files = ssh(`sudo grep -rl '${TOKEN_PATTERN}' /var/lib/tuber-rollout /var/log 2>/dev/null | head; true`).out.trim();
   assert.equal(files, "", `the token is in ${files}`);
   console.log("rollout: install, a wrong checksum, wrong commits, an expired proof, off, undo and a reinstall all behave on the disposable VM");
 }
