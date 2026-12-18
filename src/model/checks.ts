@@ -7,7 +7,7 @@ import { render, select, type Chosen } from "../chat/context.js";
 import { ChatMemory } from "../chat/memory.js";
 import { asksForLookup, isOperational, mayAct, ROUTE_POLICY } from "../chat/route.js";
 import { buildEvidence, modelReader, parseReaderOutput, READER_INSTRUCTIONS, READER_OUTPUT_TOKENS, READER_POLICY, verifyReading } from "../research/reader.js";
-import { asksForNow, QUERY_POLICY, withTopic } from "../research/query.js";
+import { asksForForecast, asksForNow, QUERY_POLICY, withTopic } from "../research/query.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
 import { errorText } from "../log.js";
 import type { Model, ModelSpec } from "./providers.js";
@@ -331,7 +331,7 @@ async function runReader(model: Model, check: ReaderCase, usage: Usage): Promise
     const raw = parseReaderOutput(said);
     // What the model wrote counts, not only what survives the filter: a fabricated claim that code drops is still a failure.
     if (check.abstain && raw.claims.length + raw.conflicts.length > 0) return { message, passed: false, errored: false, detail: `wrote a claim the pages cannot support: ${raw.claims[0]?.text ?? raw.conflicts[0]?.text}`.slice(0, 200) };
-    const read = verifyReading(raw, evidence, asksForNow(check.question));
+    const read = verifyReading(raw, evidence, asksForNow(check.question), asksForForecast(check.question));
     kept = [...read.claims, ...read.conflicts].map((claim) => claim.text).join(" ");
   } catch (err) {
     return { message, passed: false, errored: false, detail: errorText(err) };

@@ -9,7 +9,7 @@ import type { Search, SearchResult } from "./brave.js";
 import { RESEARCH_LIMITS, TOPIC_MARK } from "./limits.js";
 import { openPage, type OpenedPage } from "./pages.js";
 import { buildEvidence, parseReaderOutput, verifyReading, type Read, type Read1 } from "./reader.js";
-import { asksForNow, isFollowUp, publicQuery } from "./query.js";
+import { asksForForecast, asksForNow, isFollowUp, publicQuery } from "./query.js";
 
 export type Reserve = () => { ok: true } | { ok: false; freeAt: number | undefined };
 
@@ -229,7 +229,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     const evidence = buildEvidence(query, opened, done, undefined, asksForNow(request.text));
     const soft = optionalSignal();
     try {
-      read = verifyReading(parseReaderOutput(await deps.read(evidence.text, soft)), evidence, asksForNow(request.text));
+      read = verifyReading(parseReaderOutput(await deps.read(evidence.text, soft)), evidence, asksForNow(request.text), asksForForecast(request.text));
     } catch (err) {
       if (signal.aborted) throw err;
       if (soft.aborted) note.push("I ran out of time before the pages were summarized, so there is no written answer; these are the pages already checked.");

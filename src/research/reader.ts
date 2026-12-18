@@ -165,14 +165,19 @@ function check(raw: { text: string; spans: string[] }, evidence: Evidence, disti
 const FORECAST = /\b(?:tonight|tomorrow|forecast|chance of|expected|likely|high near|low around|this (?:afternoon|evening|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|kick-?off|fixtures?|scheduled)\b/i;
 const OBSERVATION = /\b(?:last\s+updated?|updated|as\s+of|observed|observations?|current conditions|currently|reported)\b/i;
 
-export function verifyReading(out: ReaderOutput, evidence: Evidence, presentMoment = false): Read {
+export function verifyReading(out: ReaderOutput, evidence: Evidence, presentMoment = false, forecast = false): Read {
   let dropped = 0;
   const keep = (list: ReaderOutput["claims"], distinct: number) =>
     list.flatMap((raw) => {
       const checked = check(raw, evidence, distinct);
-      // For a question about this moment a claim may not stand on a forecast or a schedule alone.
+      // For a question about this moment no cited passage may be a forecast or a schedule without an observation; for a request for
+      // a forecast a claim must cite one.
       const cited = raw.spans.map((id) => evidence.spans.get(id.trim())?.text ?? "");
-      if (checked && presentMoment && cited.some((text) => FORECAST.test(text)) && !cited.some((text) => OBSERVATION.test(text))) {
+      if (checked && presentMoment && cited.some((text) => FORECAST.test(text) && !OBSERVATION.test(text))) {
+        dropped++;
+        return [];
+      }
+      if (checked && forecast && !cited.some((text) => FORECAST.test(text))) {
         dropped++;
         return [];
       }

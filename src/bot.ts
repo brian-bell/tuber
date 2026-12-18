@@ -190,6 +190,8 @@ export class Bot {
       this.queue = this.queue.then(() => {
         this.deps.gate.drop();
         this.changes.drop();
+        // A source choice typed before this link ran its turn first and took the question; one typed after it finds none.
+        this.which = undefined;
       });
       done = this.respond(message, command, intake, false);
     } else {

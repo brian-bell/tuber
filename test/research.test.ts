@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
-import { asksForCurrent, asksForLookup } from "../src/chat/route.js";
+import { asksForCurrent, asksToAct, asksForLookup } from "../src/chat/route.js";
 import { chatScope, reconcileChat } from "../src/chat/scope.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
@@ -17,7 +17,7 @@ import { braveSearch, SearchError, type Search, type SearchResult } from "../src
 import { publicRequestGuard } from "../src/research/guard.js";
 import { RESEARCH_LIMITS } from "../src/research/limits.js";
 import { openPage, readHtml } from "../src/research/pages.js";
-import { asksForNow, publicQuery, withTopic } from "../src/research/query.js";
+import { asksForForecast, asksForNow, publicQuery, withTopic } from "../src/research/query.js";
 import { buildEvidence, parseReaderOutput, verifyReading } from "../src/research/reader.js";
 import { primaryScore, siteOf } from "../src/research/run.js";
 import { browserFetch, type Page } from "../src/repair/browser.js";
@@ -1185,6 +1185,25 @@ test("a question about now is not answered by a forecast, and a question about t
   assert.equal(buildEvidence("weather boston", [], NOW, undefined, true).text.includes("asked about this moment"), true);
 });
 
+test("a request for a forecast is answered by a forecast, even when it says current; a now-question is not answered by a passage that cites a forecast beside an observation", () => {
+  const passages = ["Tonight: mostly cloudy, with a low around 39.", "Current conditions: Fair 44°F. Last update 18 Dec 2:54 pm EST."];
+  const evidence = buildEvidence("weather boston", [{ title: "t", url: "https://a.example.com/", retrievedAt: NOW, passages }], NOW);
+  const kept = (text: string, spans: string[], now: boolean, forecast: boolean) => verifyReading({ claims: [{ text, spans }], conflicts: [] }, evidence, now, forecast).claims.length;
+
+  assert.equal(asksForNow("What's the current forecast in Boston?"), false);
+  assert.equal(asksForForecast("What's the current forecast in Boston?"), true);
+  assert.equal(kept("Tonight will be cloudy with a low of 39.", ["S1.1"], false, true), 1);
+  assert.equal(kept("It is Fair at 44°F.", ["S1.2"], false, true), 0);
+  assert.equal(kept("It is Fair at 44°F.", ["S1.1", "S1.2"], true, false), 0);
+  assert.equal(kept("It is Fair at 44°F.", ["S1.2"], true, false), 1);
+});
+
+test("a short name that stands apart from the subject is asked again, and a two-word subject is sent", () => {
+  for (const text of ["is github down dana", "Is GitHub down Dana?", "IS GITHUB DOWN DANA"]) assert.ok("refused" in publicQuery(text), text);
+  assert.deepEqual(publicQuery("Manchester United score today?"), { query: "manchester united score today" });
+  assert.deepEqual(publicQuery("is github down?"), { query: "github down" });
+});
+
 test("a sign stays with its amount wherever it is written, and a price keeps its currency", () => {
   const evidence = buildEvidence("change", [{ title: "t", url: "https://a.example.com/", retrievedAt: NOW, passages: ["Bitcoin fell -$5 today.", "Bitcoin rose $5 today.", "Earnings were $-7."] }], NOW);
   const kept = (text: string, span: string) => verifyReading({ claims: [{ text, spans: [span] }], conflicts: [] }, evidence).claims.length;
@@ -1279,6 +1298,30 @@ test("a source choice and a bare link in one poll: the choice, which is queued f
   await w.bot.idle();
 
   assert.equal(w.searched[0], "example.net official feed");
+});
+
+test("an explanation of a briefing is a conversation with no acting tool, and a briefing action still is an action", async () => {
+  assert.equal(asksToAct("Start by explaining the Rust briefing", ["rust"]), false);
+  assert.equal(asksToAct("Stop explaining how the digest works", ["rust"]), false);
+  assert.equal(asksToAct("pause the daily briefing", ["rust"]), true);
+  assert.equal(asksToAct("move the briefing to 8am", ["rust"]), true);
+  assert.equal(asksToAct("Start my rust briefing at 7am", ["rust"]), true);
+});
+
+test("a source choice that comes after a link is a plain message, and one that comes before it resumes the lookup", async () => {
+  const w = world();
+  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const onSite = (id: string, label: string, site: string) => ({ id, label, status: "failed" as const, reason: "HTTP 404", url: `https://${site}/feed.xml`, at: "2026-12-18T11:59:00.000Z" });
+  w.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [onSite("rustblog", "Rust Blog", "blog.example.org"), onSite("rustnews", "Rust News", "news.example.net")] });
+  w.results.next = () => [];
+  await say(w, "find the official link for the Rust feed", 20);
+  await w.bot.idle();
+  const link = w.chat.says("https://example.com/some-article");
+  const choice = w.chat.says("Rust News");
+  await Promise.all([w.bot.handle(link), w.bot.handle(choice)]);
+  await w.bot.idle();
+
+  assert.equal(w.searched.length, 0);
 });
 
 test("a read-only request that mentions a link or an inbox item is offered no tool that changes anything", async () => {

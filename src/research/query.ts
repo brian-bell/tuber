@@ -33,11 +33,26 @@ const QUESTION_WORDS = new Set(
 );
 export const SUBJECT_TERMS = 2;
 const PLACE_TERMS = /\b(?:in|at|near|around)\s+([^?.!]+)/i;
-function subjectTerms(said: string): number {
+// The words of the subject must be one run of at most SUBJECT_TERMS ("manchester united"), not scattered among the question's own
+// words ("github down dana"): a name that stands apart from the subject is context about the owner.
+function subjectTooLoose(said: string): boolean {
   const place = PLACE_TERMS.exec(said);
   const unknown = (text: string) => terms(text).filter((word) => !QUESTION_WORDS.has(word));
-  // A place after in, at or near may be a few words ("new york city"); the words before it, and any after those, count as the subject.
-  return place ? unknown(said.slice(0, place.index)).length + Math.max(0, unknown(place[1]!).length - 3) : unknown(said).length;
+  const runs: number[] = [];
+  const seen = new Set<string>();
+  let run = 0;
+  for (const word of (place ? said.slice(0, place.index) : said).split(/[^\p{L}\p{N}'._-]+/u).filter(Boolean)) {
+    if (unknown(word).length > 0) {
+      if (!seen.has(word.toLowerCase())) run++;
+      seen.add(word.toLowerCase());
+    } else if (run > 0) {
+      runs.push(run);
+      run = 0;
+    }
+  }
+  if (run > 0) runs.push(run);
+  // A place after in, at or near may be a few words ("new york city").
+  return runs.length > 1 || (runs[0] ?? 0) > SUBJECT_TERMS || (place ? unknown(place[1]!).length > 3 : false);
 }
 const ASK_AGAIN = "Ask again with only the public subject in a few words, such as a place, a team or a service's name.";
 
@@ -48,12 +63,14 @@ export function publicQuery(text: string, extra: string[] = []): Query {
   for (const [pattern, what] of PRIVATE) if (pattern.test(said)) return { refused: `Your message has ${what} in it, so I did not send it to a search. Ask again with only public words, such as a place, a team or a service's name.` };
   const own = terms(said);
   if (own.length === 0) return { refused: "There is nothing there I can look up." };
-  if (own.length > MAX_QUERY_TERMS || CONTEXT.test(said) || FOR_WHOM.test(said) || subjectTerms(said) > SUBJECT_TERMS) return { refused: `That has more in it than a search needs, and I cannot tell the subject from the rest, so I did not send it. ${ASK_AGAIN}` };
+  if (own.length > MAX_QUERY_TERMS || CONTEXT.test(said) || FOR_WHOM.test(said) || subjectTooLoose(said)) return { refused: `That has more in it than a search needs, and I cannot tell the subject from the rest, so I did not send it. ${ASK_AGAIN}` };
   return { query: [...new Set([...extra.flatMap(terms), ...own])].join(" ").slice(0, MAX_QUERY_CHARS).trim() };
 }
 
 // A question about this moment, whose answer a forecast or an old page cannot be. Tonight, today and tomorrow ask for a forecast or a schedule, and are not this. Carried to the reader beside the terms that were sent.
-export const asksForNow = (text: string): boolean => /\b(?:right now|currently|at the moment|as of now|current|now)\b/i.test(text);
+// "the current forecast" is still a request for a forecast.
+export const asksForForecast = (text: string): boolean => /\b(?:forecast|tomorrow|kick-?off|schedule|fixtures?|will|going to)\b/i.test(text);
+export const asksForNow = (text: string): boolean => /\b(?:right now|currently|at the moment|as of now|current|now)\b/i.test(text) && !asksForForecast(text);
 
 // "is it fixed now?" names nothing by itself: after a lookup it is about that lookup's topic.
 const FOLLOW = /\b(?:still|yet|now|fixed|resolved|update|updated|anymore|tomorrow|tonight|today|latest|newer|changed)\b/i;
@@ -67,4 +84,4 @@ export function withTopic(text: string, topic: string | undefined): string {
 }
 
 // Part of the check set's version: the words that decide what may be sent and what a follow-up is, with the code that applies them.
-export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(asksForNow), String(MAX_QUERY_TERMS), String(CONTEXT), String(FOR_WHOM), String([...QUESTION_WORDS]), String(SUBJECT_TERMS), String(PLACE_TERMS), String(subjectTerms), String(publicQuery), String(isFollowUp), String(withTopic)].join("\n");
+export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(asksForNow), String(asksForForecast), String(MAX_QUERY_TERMS), String(CONTEXT), String(FOR_WHOM), String([...QUESTION_WORDS]), String(SUBJECT_TERMS), String(PLACE_TERMS), String(subjectTooLoose), String(publicQuery), String(isFollowUp), String(withTopic)].join("\n");

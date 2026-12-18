@@ -27,6 +27,14 @@ const ACTS_ON = /^(?:save|import|keep|delete|remove|erase|trash|discard|purge|ge
 const OBJECT = /\b(?:reading|article|essay|link|page|post|video)\b/i;
 const WHOLE_OBJECT = /^(?:this|that|it)(?:\s+(?:one|please|now|too|again|for later|for me))*\s*[.!?]*$/i;
 const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
+// The verb governs the briefing when only plain words stand between them ("add the rust feed at example.org to the rust briefing"),
+// not when a preposition or a second verb does: "start by explaining the Rust briefing".
+const NOT_OBJECT_WORD = /^(?:by|how|why|what|when|whether|if|about|from|so|and|then)$|ing$/i;
+function governsBriefing(said: string): boolean {
+  const words = said.split(/\s+/).slice(1);
+  const at = words.findIndex((word) => BRIEFING_WORD.test(word));
+  return at >= 0 && !words.slice(0, at).some((word) => NOT_OBJECT_WORD.test(word.replace(/[^\w']/g, "")));
+}
 // What names a project: one of the known ones, an owner/repo, a package or library, or Go the language.
 // "version" and "release" name nothing, and neither does the verb "go" ("should I go for the latest iPhone?").
 const PROJECT = /\b(?:jdk|java|golang|rust|spring|boot|claude|codex|grok|node|python|npm|crate|maven)\b|\b[\w.-]+\/[\w.-]+\b|\bgo\s+(?:version|release|language|toolchain|\d+\.\d+)\b|\b(?:version|release)s? of go\b|\b(?:version|release)s? of (?!(?:it|this|that|the|them|those|these|my|our|your)\b)[\w.-]+/i;
@@ -57,7 +65,7 @@ const plain = (text: string) => text.replace(/[\u2018\u2019]/g, "'");
 export function asksToAct(text: string, names: string[]): boolean {
   const said = plain(text).trim().replace(POLITE, "");
   if (ACTS_ON.test(said) || (OBJECT_VERBS.test(said) && WHOLE_OBJECT.test(said.replace(OBJECT_VERBS, "").trim()))) return true;
-  if (BRIEFING_VERBS.test(said) && BRIEFING_WORD.test(said)) return true;
+  if (BRIEFING_VERBS.test(said) && governsBriefing(said)) return true;
   const object = BRIEFING_OBJECT.exec(said);
   // Nobody creates a briefing that exists, so whatever follows is its description: "create a briefing that covers Kubernetes".
   if (object && (/^create\b/i.test(said) || OBJECT_TAIL.test(object[1]!) || SCHEDULE.test(object[1]!))) return true;
@@ -156,7 +164,7 @@ export function mayAct(raw: string, names: string[] = []): boolean {
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
+  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, NOT_OBJECT_WORD, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
   String(terms), [...STOP].sort().join(" "),
-  ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
+  ...[governsBriefing, nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
 ].join("\n");
