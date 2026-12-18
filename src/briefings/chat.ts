@@ -279,7 +279,7 @@ export class BriefingChat {
   // --- running --------------------------------------------------------------
 
   private briefDeps(): BriefDeps {
-    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), now: this.deps.now, scope: this.deps.scope };
+    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), now: this.deps.now, ...(this.deps.ownerId !== undefined ? { scope: this.deps.scope(this.deps.ownerId) } : {}) };
   }
 
   // Sends one briefing now and leaves its record, as the timer's run does.

@@ -16,7 +16,7 @@ import { errorText, log } from "./log.js";
 import { chatTurn } from "./chat/answer.js";
 import { render, select } from "./chat/context.js";
 import { ChatMemory } from "./chat/memory.js";
-import { chatScope } from "./chat/scope.js";
+import { chatScope, reconcileChat } from "./chat/scope.js";
 import { isOperational } from "./chat/route.js";
 import { runTurn, type AgentDeps } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
@@ -91,6 +91,8 @@ class NotSetUp extends SetupFault {
 export class Bot {
   // Recent turns and topic references; see chat/memory.ts.
   private readonly memory: ChatMemory;
+  // The ledger's own conversation store, which expiry and /new reach whatever the memory setting is.
+  private readonly disk: ChatMemory;
   // Everything but plain imports runs one at a time, so the delete question a
   // "yes" answers is always the last one the owner was shown.
   private queue: Promise<unknown> = Promise.resolve();
@@ -106,7 +108,9 @@ export class Bot {
 
   constructor(private readonly deps: BotDeps) {
     const { config, ledger, chat, ownerId, web } = deps;
-    this.memory = config.chatMemory === "ram" ? ChatMemory.ram() : new ChatMemory(ledger.database);
+    this.disk = new ChatMemory(ledger.database);
+    this.memory = config.chatMemory === "ram" ? ChatMemory.ram() : this.disk;
+    reconcileChat(config, ledger);
     this.briefings = new BriefingChat({
       ledger,
       chat,
@@ -203,6 +207,8 @@ export class Bot {
       case "new":
         // Any message has already closed a waiting question before it gets here.
         this.memory.clear();
+        // In RAM mode what an earlier disk run left is part of the conversation too.
+        this.disk.clear();
         await send("Started a new conversation. I no longer carry what we said before; the briefings I sent stay available to reply to.");
         return;
       case "sweep":
@@ -460,6 +466,7 @@ export class Bot {
       this.memory.clear();
     }
     ledger.setSetting("model", spec.id);
+    reconcileChat(config, ledger);
     return `Model: ${spec.id}${switched ? ". This starts a new conversation." : ""}`;
   }
 
@@ -498,6 +505,7 @@ export class Bot {
   private sweepMemory(): void {
     try {
       this.memory.expire(this.now);
+      this.disk.expire(this.now);
       this.deps.ledger.pruneSnapshots(this.now);
     } catch (err) {
       log(`could not expire the conversation: ${errorText(err)}`);

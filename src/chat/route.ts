@@ -16,26 +16,47 @@ const VERSION_SUBJECT = /\b(?:version|release|jdk|java|golang|go|rust|spring|boo
 const LIVE_TOPIC = /\b(?:news|scores?|games?|match(?:es)?|weather|headlines?|forecast|tweets?|episodes?|movies?|albums?|prices?|stocks?|results?|standings?|fixtures?)\b/i;
 const LOOKUP = /\b(?:release notes|changelog|what changed in|advisor(?:y|ies)|cve|vulnerabilit(?:y|ies))\b/i;
 
-// Part of the check set's version: a change to what routes where must be qualified again.
-export const ROUTE_RULES = [READING_OR_LINK, POLITE, BRIEFING_VERBS, OBJECT_VERBS, OBJECT, BRIEFING_WORD, VERSION_SUBJECT, LIVE_TOPIC, LOOKUP].map((rule) => rule.source).join("\n");
-
 const nameIn = (text: string, names: string[]) => names.some((name) => new RegExp(`(?<![\\w-])${name.replace(/[^\w-]/g, "")}(?![\\w-])`, "i").test(text));
 
 // `names` are the briefings' own names, so "move Rust to 8am" is an action though it never says "briefing".
-function asksToAct(text: string, names: string[]): boolean {
+// A name alone is a briefing only with a verb that changes one and a time or schedule:
+// "write a Go function" and "start a Go project" are about the language.
+const NAME_VERBS = /^(?:move|change|set|add|turn|switch|send|run|reschedule|pause|resume|stop|start|enable|disable|rename|remove)\b/i;
+const SCHEDULE = /\boff\b|\bon\s*[.!?]?$|\b(?:source|scope|covering)\b|\b\d{1,2}(?::\d\d)?\s*(?:am|pm)\b|\b\d{1,2}:\d\d\b|\b(?:now|daily|weekly|every|weekdays?|weekends?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b/i;
+// What asks for a lookup in words, as a reply may.
+const LOOKUP_ASK = /^(?:look up|lookup|find|check|get|fetch|show|list|tell me|what(?:'s| is| are| was| were))\b/i;
+
+export function asksToAct(text: string, names: string[]): boolean {
   const said = text.trim().replace(POLITE, "");
   if (OBJECT_VERBS.test(said) && (READING_OR_LINK.test(said) || OBJECT.test(said))) return true;
-  return BRIEFING_VERBS.test(said) && (BRIEFING_WORD.test(said) || nameIn(said, names));
+  if (BRIEFING_VERBS.test(said) && BRIEFING_WORD.test(said)) return true;
+  return NAME_VERBS.test(said) && nameIn(said, names);
+}
+
+// A recognized request for a project's version, notes or advisories.
+function asksToLookUp(text: string): boolean {
+  const said = text.trim().replace(POLITE, "");
+  if (LOOKUP_ASK.test(said) && LOOKUP.test(said)) return true;
+  return LOOKUP_ASK.test(said) && VERSION_SUBJECT.test(said) && (/\b(?:latest|newest|current)\b/i.test(said) || /\b\d+\.\d+(?:\.\d+)?\b/.test(said));
 }
 
 export function isOperational(text: string, names: string[] = [], replying = false): boolean {
   if (asksToAct(text, names)) return true;
+  // An explicit lookup is one even as a reply; anything else in a reply is conversation.
+  if (asksToLookUp(text) && !BRIEFING_WORD.test(text)) return true;
   if (replying) return false;
-  if (READING_OR_LINK.test(text) || /\binbox\b/i.test(text)) return true;
-  // Asking what a briefing said is a conversation, though it says "advisory" or a version.
+  // Asking what a briefing said is a conversation, though it says "advisory", a version or a link.
   if (BRIEFING_WORD.test(text)) return false;
+  if (READING_OR_LINK.test(text) || /\binbox\b/i.test(text)) return true;
   if (LOOKUP.test(text)) return true;
   if (VERSION_SUBJECT.test(text) && (/\b(?:latest|newest)\b/i.test(text) || /\b\d+\.\d+(?:\.\d+)?\b/.test(text))) return true;
   // A latest-anything that is not about a project is a question for the chat, which cannot look it up.
   return /\b(?:latest|newest)\b/i.test(text) && !LIVE_TOPIC.test(text);
 }
+
+// Part of the check set's version: every rule with its flags and the code that applies
+// them, so a change to what routes where, or in what order, must be qualified again.
+export const ROUTE_POLICY = [
+  ...[READING_OR_LINK, POLITE, BRIEFING_VERBS, OBJECT_VERBS, OBJECT, BRIEFING_WORD, VERSION_SUBJECT, LIVE_TOPIC, LOOKUP, NAME_VERBS, SCHEDULE, LOOKUP_ASK].map(String),
+  ...[nameIn, asksToAct, asksToLookUp, isOperational].map(String),
+].join("\n");

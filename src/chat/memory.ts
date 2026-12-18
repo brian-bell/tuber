@@ -1,7 +1,8 @@
 // What the chat remembers between messages, kept in two separate places: the
-// exchanges (what was said, word for word) and the topics (typed references: a
-// label, the terms it is about and the briefing it came from, never a transcript).
-// Both are scoped to the provider whose model answered, and nothing is read
+// exchanges (what was said, word for word) and the topics (typed references: only
+// the kind and the briefing it came from, never a transcript or words taken from
+// one; what a message is about is judged from the exchanges that are still kept).
+// Both are scoped to one bot, chat and provider identity, and nothing is read
 // across a provider change. On disk they live in the ledger's file; in RAM mode
 // they live in a database that goes with the process.
 import { DatabaseSync } from "node:sqlite";

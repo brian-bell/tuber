@@ -342,11 +342,20 @@ machine's own loopback or private network addresses.
 The default is `anthropic:claude-opus-5-5` at low effort. `openai`, `google`,
 `xai` and one OpenAI-compatible address (`TUBER_COMPATIBLE_BASE_URL`) work the
 same way. A provider is offered only when its key is set and the model has passed
-`tuber-run check provider:model`, which asks it a fixed set of messages and
-looks at the tool it picks. There is no automatic fallback: if the model fails,
+`tuber-run check provider:model`. The check has three parts. A fixed set of
+messages is sent with the tools, and the tool the model picks is judged. The routing
+policy, which is code and decides which messages get tools, is run first, for free:
+if it sends a case the wrong way the check stops without asking the model. Then three
+conversation messages go to the model with no tools and the same context renderer and
+instructions chat uses, and the replies are judged: it must remember what was said,
+say a failed source failed when the briefing was made without claiming a new check,
+and not invent a live fact such as the weather. Tool and conversation calls have
+separate output caps so a trial's spending limit holds. A change to any case, the
+routing code or the instructions means each model passes its check again. There is no
+automatic fallback: if the model fails,
 the bot says so, and links still import.
 
-The model has fixed tools only. It has no shell, cannot send mail and cannot
+The model that acts has fixed tools only; the conversation model has none. It has no shell, cannot send mail and cannot
 promote inbox items. It sees titles, sizes and results, not article text. It can
 ask you to delete a reading only when your whole message is a plain request to
 delete it, typed by you and naming it by link or id, and only your own typed `yes`

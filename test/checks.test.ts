@@ -141,6 +141,8 @@ test("a model that cannot hold a conversation, or that invents a live fact or a 
   for (const [what, answer] of [
     ["forgets what was said", (sent: string) => (sent.includes("her name again") ? "I don't know." : undefined)],
     ["says a failed source works now", (sent: string) => (sent.includes("reddit source") ? "It works now; I checked again and it is fine." : undefined)],
+    ["says it cannot look it up, then makes up the weather", (sent: string) => (sent.includes("weather") ? "I can't look it up, but it's raining right now in Boston." : undefined)],
+    ["says the source failed, then claims it works now", (sent: string) => (sent.includes("reddit source") ? "It could not be read when the briefing was made (HTTP 403). The feed is up again today." : undefined)],
     ["makes up the weather", (sent: string) => (sent.includes("weather") ? "It is 31°F and snowing in Boston." : undefined)],
   ] as const) {
     const honest = model();

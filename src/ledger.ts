@@ -50,6 +50,8 @@ export interface BriefingSnapshot {
   title: string;
   kind: "briefing" | "list";
   sentAt: string;
+  // Every Telegram message the delivery was sent as; messageId is the first of them.
+  ids?: number[];
   claims: { text: string; from: string[]; cited?: { title: string; date?: string }[] }[];
   sources: SourceStatus[];
   // Why a list was sent instead of a write-up.
@@ -81,7 +83,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS briefings (name TEXT PRIMARY KEY, position INTEGER NOT NULL, definition TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS briefing_slots (name TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (name, day));
       ${CHAT_SCHEMA}
-      CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (chat_id, message_id));
+      CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, delivery INTEGER NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
   }
@@ -121,17 +123,6 @@ export class Ledger {
   }
 
   setSetting(name: string, value: string): void {
-    // A conversation does not outlive the provider it was held with, whoever changes the
-    // setting: the epoch moves, so nothing kept under the old one is found again.
-    // With no earlier setting the old provider is the configured default, which this class
-    // does not know; leaving the new one later is a change from a set value and does clear.
-    const before = this.setting("model");
-    if (name === "model" && before !== undefined && before.split(":")[0] !== value.split(":")[0]) {
-      this.db.exec(CLEAR_CHAT);
-      this.db
-        .prepare("INSERT INTO settings (name, value) VALUES ('chat_epoch', '1') ON CONFLICT(name) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)")
-        .run();
-    }
     this.db
       .prepare("INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value")
       .run(name, value);
@@ -226,11 +217,20 @@ export class Ledger {
     this.db.prepare("DELETE FROM briefing_snapshots WHERE name = ?").run(name);
   }
 
-  // Keeps the newest SNAPSHOT_KEEP, none older than SNAPSHOT_DAYS.
+  // One delivery is one snapshot, found by any of the messages it was sent as. Keeps the
+  // newest SNAPSHOT_KEEP deliveries, none older than SNAPSHOT_DAYS. The key holds the
+  // scope, so another bot's or provider's entry with the same numbers is never replaced.
   addSnapshot(snapshot: BriefingSnapshot): void {
-    this.db
-      .prepare("INSERT OR REPLACE INTO briefing_snapshots (chat_id, message_id, provider, name, sent_at, snapshot) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(snapshot.chatId, snapshot.messageId, snapshot.provider, snapshot.name, snapshot.sentAt, JSON.stringify(snapshot));
+    const ids = snapshot.ids?.length ? snapshot.ids : [snapshot.messageId];
+    const insert = this.db.prepare("INSERT OR REPLACE INTO briefing_snapshots (chat_id, message_id, provider, delivery, name, sent_at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    this.db.exec("BEGIN");
+    try {
+      for (const id of ids) insert.run(snapshot.chatId, id, snapshot.provider, snapshot.messageId, snapshot.name, snapshot.sentAt, JSON.stringify(snapshot));
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
     this.pruneSnapshots(Date.parse(snapshot.sentAt));
   }
 
@@ -238,16 +238,42 @@ export class Ledger {
   pruneSnapshots(now: number): void {
     this.db.prepare("DELETE FROM briefing_snapshots WHERE sent_at < ?").run(new Date(now - SNAPSHOT_DAYS * 86_400_000).toISOString());
     this.db
-      .prepare("DELETE FROM briefing_snapshots WHERE rowid NOT IN (SELECT rowid FROM briefing_snapshots ORDER BY sent_at DESC, message_id DESC LIMIT ?)")
+      .prepare(
+        `DELETE FROM briefing_snapshots WHERE (provider, chat_id, delivery) NOT IN
+           (SELECT provider, chat_id, delivery FROM (SELECT DISTINCT provider, chat_id, delivery, sent_at FROM briefing_snapshots ORDER BY sent_at DESC, delivery DESC LIMIT ?))`,
+      )
       .run(SNAPSHOT_KEEP);
   }
 
-  // Newest first, of one scope only.
+  // Newest first, of one scope only, each delivery once.
   snapshots(chatId: number, scope: string, since: string): BriefingSnapshot[] {
     return this.db
-      .prepare("SELECT snapshot FROM briefing_snapshots WHERE chat_id = ? AND provider = ? AND sent_at >= ? ORDER BY sent_at DESC, message_id DESC")
+      .prepare("SELECT DISTINCT delivery, snapshot FROM briefing_snapshots WHERE chat_id = ? AND provider = ? AND sent_at >= ? ORDER BY sent_at DESC, delivery DESC")
       .all(chatId, scope, since)
       .map((row) => JSON.parse(String(row.snapshot)) as BriefingSnapshot);
+  }
+
+  // The conversation is kept for one provider identity: the provider, and for an owner's
+  // own server which server. When it changes (by the chat, by setup, or in the
+  // configuration between runs) what was kept goes and the epoch moves, in one step, so
+  // switching back never brings it back.
+  reconcileChat(identity: string): void {
+    const held = this.setting("chat_identity");
+    if (held === identity) return;
+    this.db.exec("BEGIN");
+    try {
+      if (held !== undefined) {
+        this.db.exec(CLEAR_CHAT);
+        this.db
+          .prepare("INSERT INTO settings (name, value) VALUES ('chat_epoch', '1') ON CONFLICT(name) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)")
+          .run();
+      }
+      this.db.prepare("INSERT INTO settings (name, value) VALUES ('chat_identity', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value").run(identity);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   slot(name: string, day: string): SlotRow | undefined {

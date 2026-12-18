@@ -4,6 +4,7 @@
 // The bot never moves to another provider by itself, so a choice left without its
 // key (a trial's Google key removed, say) is put to the owner here. With no answer
 // the choice stays as it is.
+import { reconcileChat } from "./chat/scope.js";
 import { createInterface } from "node:readline";
 import { loadConfig, type Config } from "./config.js";
 import { Ledger } from "./ledger.js";
@@ -59,6 +60,7 @@ async function ask(config: Config, ledger: Ledger): Promise<void> {
     else if (!hasKey(config, chosen.provider)) say(`There is no key for ${chosen.provider}.\n`);
     else {
       ledger.setSetting("model", chosen.id);
+      reconcileChat(config, ledger);
       say(`The chat model is now ${chosen.id}. The bot checks it as it starts.\n`);
       lines.close();
       return;

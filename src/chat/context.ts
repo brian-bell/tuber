@@ -47,7 +47,10 @@ export function terms(text: string): string[] {
 }
 
 const ANAPHORA = /\b(it|its|that|this|those|these|they|them|their|he|she|there|one|ones|first|second|third|last|other|former|latter|same)\b/i;
-const OPENER = /^(and|also|so|but|why|how come|what about|how about|more|really|go on|ok|okay|yes|no|yeah|yep|nope|sure)\b/i;
+const OPENER = /^(and|also|so|but|more|really|go on|ok|okay|yes|no|yeah|yep|nope|sure)\b/i;
+// These open a question of their own as readily as a follow-up, so they lean on
+// what came before only when there is next to nothing else in the message.
+const QUESTION_OPENER = /^(why|how come|what about|how about)\b/i;
 // Words that ask about the conversation itself.
 const RECALL = /\b(?:i (?:told|tell|said|say|asked|ask|mentioned|mention)|you (?:said|told|mentioned|meant)|we (?:talked|discussed|said)|earlier|before that|just now|remember|recall|previous(?:ly)?|last (?:message|question|thing))\b/i;
 const BRIEFING_WORDS = /\b(briefing|briefings|digest|newsletter|roundup)\b/i;
@@ -59,7 +62,10 @@ const GENERIC = new Set(["briefing", "briefings", "digest", "news", "update", "u
 // the conversation itself, with little of its own to say. A message with plenty of
 // words of its own starts its own topic even when it also says "it".
 export function leansOnBefore(text: string): boolean {
-  return RECALL.test(text) || ((ANAPHORA.test(text) || OPENER.test(text.trim())) && terms(text).length <= 3);
+  const own = terms(text).length;
+  if (RECALL.test(text)) return true;
+  if (QUESTION_OPENER.test(text.trim()) && !ANAPHORA.test(text)) return own <= 1;
+  return (ANAPHORA.test(text) || OPENER.test(text.trim())) && own <= 3;
 }
 
 const overlap = (a: string[], b: string[]): number => {
@@ -80,8 +86,10 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
   // A briefing sent after this message was typed is not one it can be about.
   const snapshots = ledger
     .snapshots(chatId, scope, new Date(now - 7 * DAY_MS).toISOString())
-    .filter((snapshot) => snapshot.messageId < messageId);
-  const snapshotAt = (id: number | null) => (id === null ? undefined : snapshots.find((snapshot) => snapshot.messageId === id));
+    // By its last part: a delivery still being sent when this was typed is not yet one to ask about.
+    .filter((snapshot) => Math.max(snapshot.messageId, ...(snapshot.ids ?? [])) < messageId);
+  // Any message of a delivery finds it.
+  const snapshotAt = (id: number | null) => (id === null ? undefined : snapshots.find((snapshot) => snapshot.messageId === id || snapshot.ids?.includes(id)));
   // Only a topic that still holds a turn this message may see, or a briefing that is still kept.
   const topics = memory.topics(chatId, now).filter((topic) => turns.some((turn) => turn.topic === topic.id) || snapshotAt(topic.snapshot));
   const asksAboutSources = ASKS_SOURCES.test(text);
@@ -112,7 +120,9 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
   // is a question back, unless the conversation is already about one of them.
   const recent = snapshots.filter((snapshot) => now - Date.parse(snapshot.sentAt) <= RECENT_MS);
   const cued = BRIEFING_WORDS.test(text);
-  const named = recent.filter((snapshot) => overlap(own, nameTerms(snapshot)) > 0);
+  // A name alone is not a reference to a briefing ("Rust" may be a programming question):
+  // it picks among briefings only once the message speaks of one.
+  const named = cued ? recent.filter((snapshot) => overlap(own, nameTerms(snapshot)) > 0) : [];
   const fits = named.length > 0 ? named : cued ? recent : [];
   if (fits.length > 0) {
     const active = topics[0];
@@ -173,9 +183,11 @@ export function render(chosen: Chosen): string {
     });
     // Outcomes are carried when the person asks about reading the sources, and always for
     // the sources the message names. They come before the claims, so they are cut last.
+    const named = (source: BriefingSnapshot["sources"][number]) => overlap(chosen.terms, terms(`${source.id} ${source.label}`)) > 0;
     const wanted = snapshot.sources
-      .filter((source) => chosen.asksAboutSources || overlap(chosen.terms, terms(`${source.id} ${source.label}`)) > 0)
-      .sort((a, b) => Number(a.status === "read") - Number(b.status === "read"));
+      .filter((source) => chosen.asksAboutSources || named(source))
+      // The source the message names first, then those that did not work.
+      .sort((a, b) => Number(named(b)) - Number(named(a)) || Number(a.status === "read") - Number(b.status === "read"));
     outcomes = wanted.map((source) => {
       const tried = source.at ? stamp(Date.parse(source.at)) : stamp(Date.parse(snapshot.sentAt));
       const what = source.status === "read" ? "read" : `${source.status === "refused" ? "refused by this machine" : "could not be read"}${source.reason ? `: ${cut(source.reason, 160)}` : ""}`;
@@ -189,5 +201,6 @@ export function render(chosen: Chosen): string {
   const build = () => [...head, ...notes, ...(header ? [header, ...outcomes, ...claims] : []), ...(earlier.length ? ["Earlier in this conversation:", ...earlier.flat()] : [])].join("\n");
   while (bytes(build()) > CHAT_LIMITS.carryBytes && earlier.length > 0) earlier.shift();
   while (bytes(build()) > CHAT_LIMITS.carryBytes && claims.length > 0) claims.pop();
+  while (bytes(build()) > CHAT_LIMITS.carryBytes && outcomes.length > 1) outcomes.pop();
   return chosen.turns.length === 0 && !snapshot && !chosen.forgotten ? "" : cut(build(), CHAT_LIMITS.carryBytes);
 }

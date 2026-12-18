@@ -28,8 +28,9 @@ export interface BriefDeps {
   // The model that writes, or why there is none.
   writer: { write: Write } | { unavailable: string };
   now: () => Date;
-  // The key a snapshot is kept under for a chat (chat/scope.ts), so a later question finds only its own.
-  scope?: (chatId: number) => string;
+  // The key a snapshot is kept under (chat/scope.ts), chosen together with the writer, so a
+  // briefing is indexed for the provider that wrote it even if the setting changes mid-run.
+  scope?: string;
 }
 
 export interface Due {
@@ -97,15 +98,14 @@ export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Compos
   const now = deps.now();
   const since = windowStart(deps.ledger.lastBriefingSent(def.name), now);
   const logSince = new Date(now.getTime() - LOG_DAYS * 86_400_000).toISOString();
-  const outcomes = await collect(def, { ...deps.read, since });
+  const outcomes = await collect(def, { ...deps.read, since, now: deps.now });
   const { items, notReached, failed } = assemble(outcomes, since, deps.ledger.briefingLog(def.name, logSince));
   const footer = { versions: versionsOf(items), notReached };
-  const attempted = deps.now().toISOString();
-  const sources: SourceStatus[] = outcomes.map(({ source, error }) => ({
+  const sources: SourceStatus[] = outcomes.map(({ source, error, at }) => ({
     id: source.id,
     label: source.label,
     url: plainAddress(source.url),
-    at: attempted,
+    at: at ?? deps.now().toISOString(),
     status: error ? (error.refused ? "refused" : "failed") : "read",
     ...(error ? { reason: error.message.slice(0, REASON_CHARS) } : {}),
   }));
@@ -138,6 +138,7 @@ async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Ta
   if (!deps.chat || deps.ownerId === undefined) throw new Error("the Telegram token and account are not set");
   const composed = await compose(deps, def);
   const ids: number[] = [];
+  const scope = deps.scope ?? "";
   const messageId = await deps.chat.sendMessage(deps.ownerId, composed.html, { html: true, ids });
   // Saved only after the send: a briefing that did not go out is not one to dedupe against.
   const sentAt = deps.now().toISOString();
@@ -145,12 +146,13 @@ async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Ta
   // Indexed by every number Telegram gave the message, so a reply to any part finds it.
   // The message is already out: a failure to index it is logged, never a reason to send it again.
   try {
-    for (const id of ids.length ? ids : [messageId]) {
-      if (id <= 0) continue;
+    const sent = (ids.length ? ids : [messageId]).filter((id) => id > 0);
+    if (sent.length > 0) {
       deps.ledger.addSnapshot({
         chatId: deps.ownerId,
-        messageId: id,
-        provider: deps.scope?.(deps.ownerId) ?? "",
+        messageId: sent[0]!,
+        ids: sent,
+        provider: scope,
         name: def.name,
         title: def.title,
         kind: composed.kind,

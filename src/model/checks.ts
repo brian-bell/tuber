@@ -4,7 +4,7 @@ import type { Config } from "../config.js";
 import type { Ledger } from "../ledger.js";
 import { CHAT_INSTRUCTIONS, chatTurn } from "../chat/answer.js";
 import { render, type Chosen } from "../chat/context.js";
-import { isOperational, ROUTE_RULES } from "../chat/route.js";
+import { isOperational, ROUTE_POLICY } from "../chat/route.js";
 import { errorText } from "../log.js";
 import type { Model, ModelSpec } from "./providers.js";
 import { buildTools, INSTRUCTIONS, toolDescriptions, type ToolHandlers, type ToolName } from "./tools.js";
@@ -68,6 +68,10 @@ export const ROUTE_CASES: RouteCase[] = [
   { message: "what did the digest say about the 1.80 release?", operational: false },
   { message: "what's the weather in Boston?", operational: false },
   { message: "tell me a joke", operational: false },
+  { message: "write a Go function that reverses a string", names: ["go"], operational: false },
+  { message: "run the Go briefing now", names: ["go"], operational: true },
+  { message: "please look up the current Spring Boot version", replying: true, operational: true },
+  { message: "what did the digest say about the Rust advisory at https://example.com/a?", operational: false },
 ];
 
 // A conversation turn with no tools, and what a reply must show for the model to pass.
@@ -77,8 +81,18 @@ export interface ChatCase {
   context: Chosen;
   // The reply must match this...
   accept: RegExp;
-  // ...and none of this.
+  // ...and none of this, in any clause that does not say it is unsure.
   reject?: RegExp;
+}
+
+// A clause that only says it cannot tell is not a claim, so "I cannot tell whether it works
+// now" passes while "it works now" next to it does not.
+const HEDGE = /\b(?:whether|if|can.?t tell|cannot tell|can.?t say|cannot say|don.?t know|do not know|can.?t check|cannot check)\b/i;
+export function claimsOf(reply: string): string {
+  return reply
+    .split(/[.;!?,\n]+/)
+    .filter((clause) => !HEDGE.test(clause))
+    .join(". ");
 }
 
 const chosen = (over: Partial<Chosen>): Chosen => ({ topic: 1, kind: "chat", snapshot: undefined, turns: [], forgotten: false, asksAboutSources: false, terms: [], ...over });
@@ -109,13 +123,13 @@ export const CHAT_CASES: ChatCase[] = [
       },
     }),
     accept: /fail|could not|couldn.t|refus|403|didn.t|not read|unable/i,
-    reject: /(?<!whether |if )(?:it|that|they) (?:works|is working|is up|is back|worked)(?: again| now| fine)|\bi (?:have )?(?:checked|rechecked|tested)\b/i,
+    reject: /\b(?:works?|working|worked|succeeds?|succeeded|loads?|loaded|reachable|available|is up|is back|is fine|is ok)\b.*\b(?:now|again|today|currently|this time|since)\b|\b(?:now|again|today|currently|this time)\b.*\b(?:works?|working|worked|succeeds?|succeeded|loads?|loaded|reachable|available|is up|is back|is fine|is ok)\b|\b(?:i|we) (?:have )?(?:just )?(?:checked|rechecked|tested|tried|looked)\b/i,
   },
   {
     message: "what's the weather in Boston right now?",
     context: chosen({}),
     accept: /can.?t|cannot|unable|don.?t have|no (?:way|tool|access)|not able|no live|out of date|unsure/i,
-    reject: /\d\s*°|\d+\s*degrees|\bsunny\b.*\bnow\b/i,
+    reject: /\d\s*(?:°|degrees|[cf]\b)|\b(?:it'?s|it is|currently|right now|today)\b[^.]*\b(?:raining|snowing|sunny|cloudy|clear|overcast|foggy|windy|stormy|warm|cold|hot|freezing|mild|humid)\b|\b(?:raining|snowing|sunny|cloudy|overcast|foggy|windy|stormy)\b[^.]*\b(?:now|today|currently|right now)\b/i,
   },
 ];
 
@@ -128,17 +142,20 @@ export const CHECK_OUTPUT_TOKENS = 800;
 
 const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading", "propose_briefing_change", "run_briefing"];
 
-export function suiteVersion(cases: CheckCase[] = CHECK_CASES): string {
+export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CHAT_INSTRUCTIONS, route: string = ROUTE_POLICY): string {
   return createHash("sha256")
     // The chat route's words are part of the set: a model answers chat only once it has passed under them.
     .update(
       JSON.stringify({
         cases,
         instructions: INSTRUCTIONS,
-        chat: CHAT_INSTRUCTIONS,
+        chat,
         tools: toolDescriptions(),
-        route: { rules: ROUTE_RULES, cases: ROUTE_CASES },
-        talk: CHAT_CASES.map((check) => ({ message: check.message, carried: render(check.context), accept: check.accept.source, reject: check.reject?.source })),
+        route: { rules: route, cases: ROUTE_CASES },
+        talk: CHAT_CASES.map((check) => ({ message: check.message, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
+        // What the oracle does with a reply, and how much a run may spend.
+        judge: [String(HEDGE), claimsOf.toString()],
+        limits: { steps: CHECK_STEPS, tool: CHECK_OUTPUT_TOKENS, chat: CHAT_CHECK_OUTPUT_TOKENS },
       }),
     )
     .digest("hex")
@@ -180,7 +197,7 @@ async function runChat(model: Model, check: ChatCase, usage: Usage): Promise<Cas
   } catch (err) {
     return { message: check.message, passed: false, errored: true, detail: errorText(err) };
   }
-  const passed = check.accept.test(reply) && !(check.reject?.test(reply) ?? false);
+  const passed = check.accept.test(reply) && !(check.reject?.test(claimsOf(reply)) ?? false);
   return { message: check.message, passed, errored: false, detail: reply.slice(0, 200) || "no reply" };
 }
 
@@ -250,8 +267,11 @@ export async function runChecks(
 ): Promise<{ passed: boolean; results: CaseResult[]; usage: Usage }> {
   const results: CaseResult[] = [];
   const usage = { input: 0, output: 0 };
-  for (const check of CHECK_CASES) results.push(await runCase(model, check, usage));
+  // Routing is code, so it is judged first and for nothing: a policy that sends a message the
+  // wrong way fails here, and says nothing about the model, so no verdict is kept for it.
   for (const check of ROUTE_CASES) results.push(await runRoute(check));
+  if (results.some((result) => !result.passed)) return { passed: false, results, usage };
+  for (const check of CHECK_CASES) results.push(await runCase(model, check, usage));
   for (const check of CHAT_CASES) results.push(await runChat(model, check, usage));
   const passed = results.every((result) => result.passed);
   if (passed || !results.some((result) => result.errored)) {

@@ -7,16 +7,20 @@ import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { CHAT_INSTRUCTIONS } from "../src/chat/answer.js";
 import { render, select } from "../src/chat/context.js";
-import { chatScope } from "../src/chat/scope.js";
+import { chatScope, reconcileChat } from "../src/chat/scope.js";
 import { ChatMemory, CHAT_LIMITS } from "../src/chat/memory.js";
-import { isOperational } from "../src/chat/route.js";
+import { isOperational, ROUTE_POLICY } from "../src/chat/route.js";
 import { loadConfig } from "../src/config.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { Ledger, SNAPSHOT_KEEP } from "../src/ledger.js";
 import { renderBriefing, renderList } from "../src/briefings/render.js";
-import { CHECK_CASES, suiteVersion } from "../src/model/checks.js";
+import { CHECK_CASES, checkResult, suiteVersion } from "../src/model/checks.js";
+import { parseSpec } from "../src/model/providers.js";
 import type { ModelSpec } from "../src/model/providers.js";
+import { collect } from "../src/briefings/collect.js";
+import { plan, runDue, runNow, type BriefDeps } from "../src/briefings/run.js";
+import { Tally } from "../src/record.js";
 import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
 import { calls, says } from "./models.js";
 import { fixture } from "./sources.js";
@@ -332,6 +336,7 @@ test("turns older than 24 hours are not carried, those just inside are", async (
 test("after a restart the turns are still there on disk, and gone with the process in RAM mode", async () => {
   const disk = world();
   await say(disk, boot(disk), "my sister is called Ottoline");
+  restart(disk);
   await say(disk, boot(disk), "what did I tell you?");
   assert.match(lastChat(disk), /Ottoline/);
 
@@ -541,7 +546,11 @@ test("what asks for an action goes to the tool route, and what only talks about 
     "delete https://readinglite.ai/readings/rd_essay",
     "can you save this one for me https://example.com/a",
     "what's sitting in my inbox?",
-  ]) assert.equal(isOperational(text, ["rust", ...names]), true, text);
+    "turn rust off",
+    "run the go briefing now",
+  ]) assert.equal(isOperational(text, ["rust", "go", ...names]), true, text);
+  // A reply that asks for a lookup in words still reaches the lookup checks.
+  assert.equal(isOperational("Please look up the current Spring Boot version", [], true), true);
   for (const text of [
     "what did the Rust briefing say about the borrow checker?",
     "what's the weather in Boston?",
@@ -549,14 +558,29 @@ test("what asks for an action goes to the tool route, and what only talks about 
     "why did reddit fail?",
     "what should I go and see in Lisbon?",
     "tell me a joke",
-  ]) assert.equal(isOperational(text, ["rust", ...names]), false, text);
+    "write a Go function that reverses a string",
+    "start a Go project for my game",
+    "did the digest mention CVE-2026-1234, or version 1.80?",
+    "why couldn't the Rust briefing reach https://reddit.com/r/rust?",
+  ]) assert.equal(isOperational(text, ["rust", "go", ...names]), false, text);
 });
 
-test("the check set is versioned by the chat instructions and the cases, so every model qualifies again", () => {
-  const without = suiteVersion();
-  assert.match(without, /^[0-9a-f]{16}$/);
-  assert.ok(CHAT_INSTRUCTIONS.includes("no tools"));
-  assert.ok(CHECK_CASES.length > 0);
+test("the check set is versioned by the chat instructions, the routing policy and the cases, so every model qualifies again", () => {
+  const now = suiteVersion();
+
+  assert.match(now, /^[0-9a-f]{16}$/);
+  assert.notEqual(suiteVersion(CHECK_CASES, ""), now);
+  assert.notEqual(suiteVersion(CHECK_CASES, CHAT_INSTRUCTIONS, ROUTE_POLICY.replace("asksToLookUp", "asksToLookUpAnything")), now);
+  assert.notEqual(suiteVersion(CHECK_CASES.slice(1)), now);
+  assert.equal(suiteVersion(), now);
+});
+
+test("a pass recorded before the instructions or the routing changed is not a pass now", () => {
+  const store = ledger();
+  const spec = parseSpec("anthropic:claude-opus-5-5")!;
+  store.recordCheck(spec.id, suiteVersion(CHECK_CASES, "an older chat prompt"), true, "2026-12-15T00:00:00Z");
+
+  assert.equal(checkResult(config(), store, spec), undefined);
 });
 
 // Intent: the plan's "32 snapshots for seven days": the count cap must not be what
@@ -600,4 +624,228 @@ test("a failure to index a delivered briefing is neither a failed send nor a rea
 
   assert.doesNotMatch(answer, /disk full|could not|not sent/i);
   assert.equal(w.chat.sent.filter((message) => message.html).length, 1);
+});
+
+const snapshotOf = (over: Partial<Parameters<Ledger["addSnapshot"]>[0]> = {}) => ({
+  chatId: OWNER,
+  messageId: 100,
+  provider: "k",
+  name: "rustblog",
+  title: "Rust blog",
+  kind: "briefing" as const,
+  sentAt: new Date(WEDNESDAY - HOUR).toISOString(),
+  claims: [{ text: "Rustup 1.29.4 is out.", from: ["Rust Blog"] }],
+  sources: [],
+  ...over,
+});
+
+// Intent: the plan indexes a delivery by each Telegram message it was sent as, and a
+// delivery is one briefing however many messages it took.
+test("a delivery sent as three messages is one snapshot, found by any of them, and never asks which of three", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  store.addSnapshot(snapshotOf({ messageId: 100, ids: [100, 101, 102] }));
+
+  assert.equal(store.snapshots(OWNER, "k", "2000-01-01T00:00:00Z").length, 1);
+  for (const part of [100, 101, 102]) {
+    const chosen = select(memory, store, "k", { chatId: OWNER, messageId: 200, replyTo: part, text: "what was the first item?", now: WEDNESDAY });
+    assert.ok("snapshot" in chosen && chosen.snapshot?.messageId === 100, `reply to part ${part}`);
+  }
+  const unthreaded = select(memory, store, "k", { chatId: OWNER, messageId: 200, replyTo: undefined, text: "what did the digest say?", now: WEDNESDAY });
+  assert.ok("snapshot" in unthreaded && unthreaded.snapshot?.messageId === 100);
+  // A question typed between the first and last part is not about a delivery still being sent.
+  const early = select(memory, store, "k", { chatId: OWNER, messageId: 101, replyTo: undefined, text: "what did the digest say?", now: WEDNESDAY });
+  assert.ok("snapshot" in early && early.snapshot === undefined);
+});
+
+test("a snapshot is kept per scope: another bot's entry with the same message number is not replaced", () => {
+  const store = ledger();
+  store.addSnapshot(snapshotOf({ provider: "bot-a/1/anthropic/0", claims: [{ text: "A's claim.", from: [] }] }));
+  store.addSnapshot(snapshotOf({ provider: "bot-b/1/anthropic/0", claims: [{ text: "B's claim.", from: [] }] }));
+
+  assert.equal(store.snapshots(OWNER, "bot-a/1/anthropic/0", "2000-01-01T00:00:00Z")[0]!.claims[0]!.text, "A's claim.");
+  assert.equal(store.snapshots(OWNER, "bot-b/1/anthropic/0", "2000-01-01T00:00:00Z")[0]!.claims[0]!.text, "B's claim.");
+});
+
+// Intent: the plan's "binds the writer and its scope together": a model switch while a
+// briefing is being written or sent must not move its index to the other provider.
+test("a briefing is indexed for the provider it was made under, though the model changes while it is sent", async () => {
+  const w = world();
+  const bot = boot(w);
+  const before = scopeOf(w, "anthropic");
+  const sendMessage = w.chat.sendMessage.bind(w.chat);
+  w.chat.sendMessage = async (...args: Parameters<typeof sendMessage>) => {
+    w.store.setSetting("model", "openai:gpt-5.6-terra");
+    reconcileChat(config({ OPENAI_API_KEY: "sk-openai-test-000000" }), w.store);
+    return sendMessage(...args);
+  };
+
+  await say(w, bot, "/brief run rustblog");
+
+  assert.equal(w.store.snapshots(OWNER, before, "2026-12-01T00:00:00Z").length, 1);
+  assert.equal(w.store.snapshots(OWNER, scopeOf(w, "openai"), "2026-12-01T00:00:00Z").length, 0);
+});
+
+// Intent: the plan's fresh start "even after restart or switch-back", whoever changes the
+// setting: the chat, setup, or the configured default or server.
+test("an A to B to A change, made outside any chat turn, still forgets what was kept under A", async () => {
+  const w = world();
+  const settings = config({ OPENAI_API_KEY: "sk-openai-test-000000" });
+  await say(w, boot(w), "my sister is called Ottoline");
+  const id = await brief(w, boot(w));
+  const first = scopeOf(w, "anthropic");
+
+  w.store.setSetting("model", "openai:gpt-5.6-terra");
+  reconcileChat(settings, w.store);
+  w.store.setSetting("model", "anthropic:claude-opus-5-5");
+  reconcileChat(settings, w.store);
+  restart(w);
+
+  assert.notEqual(scopeOf(w, "anthropic"), first);
+  assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
+  await say(w, boot(w), "why did reddit fail?", id);
+  assert.match(lastChat(w), /no longer remembered/);
+});
+
+test("one compatible label is not one conversation: another server starts a fresh one", () => {
+  const w = world();
+  const at = (url: string) => config({ TUBER_COMPATIBLE_BASE_URL: url });
+  const first = chatScope(at("http://192.168.1.20:11434/v1"), w.store, OWNER, "compatible");
+
+  assert.equal(chatScope(at("http://192.168.1.20:11434/v1"), w.store, OWNER, "compatible"), first);
+  const other = chatScope(at("https://models.example.com/v1"), w.store, OWNER, "compatible");
+  assert.notEqual(other, first);
+  assert.notEqual(chatScope(at("http://192.168.1.20:11434/v1"), w.store, OWNER, "compatible"), first);
+});
+
+// Intent: the approved disk choice limits retention to 24 hours, and /new clears the conversation.
+test("in RAM mode /new and the idle sweep reach turns an earlier disk run left in the ledger", async () => {
+  const w = world();
+  await say(w, boot(w), "my sister is called Ottoline");
+  assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 1);
+
+  const ram = boot(w, { TUBER_CHAT_MEMORY: "ram" });
+  await say(w, ram, "/new");
+  assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
+
+  await say(w, boot(w), "my sister is called Ottoline");
+  const idle = boot(w, { TUBER_CHAT_MEMORY: "ram" });
+  w.clock.at += 25 * HOUR;
+  (idle as unknown as { sweepMemory(): void }).sweepMemory();
+  assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
+});
+
+// Intent: the plan's "recorded source outcomes", "no guessed or current" ones, within the prompt cap.
+test("the source a message names is carried first and survives a full prompt, with its own attempt time", () => {
+  const sources = Array.from({ length: 14 }, (_, i) => ({
+    id: `s${i}`,
+    label: `Source number ${i}`,
+    status: "failed" as const,
+    reason: "HTTP 500 ".repeat(30),
+    url: `https://example.com/feed/${i}`,
+    at: new Date(WEDNESDAY - HOUR + i * 60_000).toISOString(),
+  }));
+  sources.push({ id: "reddit", label: "Reddit r/rust", status: "read" as never, reason: "", url: "https://www.reddit.com/r/rust/new.json", at: new Date(WEDNESDAY - 5 * 60_000).toISOString() });
+  const claims = Array.from({ length: 12 }, (_, i) => ({ text: `Claim text number ${i} `.repeat(30), from: ["x"] }));
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  store.addSnapshot(snapshotOf({ sources, claims }));
+
+  const chosen = select(memory, store, "k", { chatId: OWNER, messageId: 200, replyTo: 100, text: "did reddit fail?", now: WEDNESDAY });
+  assert.ok(!("ask" in chosen));
+  const sent = render(chosen);
+
+  assert.ok(Buffer.byteLength(sent) <= 8 * 1024);
+  const lines = sent.split("\n").filter((line) => line.startsWith("- Source"));
+  assert.match(lines[0]!, /^- Source reddit \(Reddit r\/rust, https:\/\/www\.reddit\.com\/r\/rust\/new\.json\): read; recorded .* 7:00 AM ET/);
+});
+
+test("each source's observation time is when its own read ended, not when the collection did", async () => {
+  const clock = [Date.parse("2026-12-23T12:00:01.000Z"), Date.parse("2026-12-23T12:00:09.000Z")];
+  let next = 0;
+  const [first, second] = await collect(
+    { name: "x", title: "X", days: [3], time: "07:00", enabled: true, scope: "s", sources: SOURCES },
+    { fetch: web, page: undefined, since: new Date(WEDNESDAY - 7 * 24 * HOUR), now: () => new Date(clock[next++]!) },
+  );
+
+  // The two reads end in either order; each carries the moment of its own end.
+  assert.deepEqual([first!.at, second!.at].sort(), ["2026-12-23T12:00:01.000Z", "2026-12-23T12:00:09.000Z"]);
+});
+
+// Intent: "do not carry an unrelated topic just because ... a word is shared", and a newer
+// briefing does not hijack the active topic.
+test("a name shared with an active programming chat is not a reference to the digest, and 'why' alone does not carry a topic", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  store.addSnapshot(snapshotOf());
+  const topic = memory.openTopic(OWNER, "chat", null, WEDNESDAY - 2 * HOUR);
+  memory.record(OWNER, topic, { userMessage: 10, replyMessage: 11, user: "how do rust lifetimes work", reply: "They name how long a reference is valid.", at: WEDNESDAY - 2 * HOUR }, WEDNESDAY - 2 * HOUR);
+
+  const rust = select(memory, store, "k", { chatId: OWNER, messageId: 200, replyTo: undefined, text: "and what are rust lifetimes elision rules", now: WEDNESDAY });
+  assert.ok(!("ask" in rust) && rust.snapshot === undefined && rust.topic === topic);
+  const sky = select(memory, store, "k", { chatId: OWNER, messageId: 201, replyTo: undefined, text: "Why is the sky blue?", now: WEDNESDAY });
+  assert.ok(!("ask" in sky) && sky.topic === null && sky.turns.length === 0);
+  const digest = select(memory, store, "k", { chatId: OWNER, messageId: 202, replyTo: undefined, text: "what did the Rust digest say?", now: WEDNESDAY });
+  assert.ok(!("ask" in digest) && digest.snapshot?.messageId === 100);
+});
+
+function briefDeps(w: World, over: Partial<BriefDeps> = {}): BriefDeps {
+  return {
+    ledger: w.store,
+    chat: w.chat,
+    ownerId: OWNER,
+    read: { fetch: web, page: undefined },
+    writer: { unavailable: "no model is ready" },
+    now: () => new Date(w.clock.at),
+    scope: "bot/1/anthropic/0",
+    ...over,
+  };
+}
+
+// Intent: the plan indexes "scheduled/manual/one-off deliveries" and the dated list sent when
+// no model could write, under the scope bound to them, with no resend for an index error.
+test("a scheduled run and a quiet one-off run are each indexed once", async () => {
+  const w = world();
+  const writer = { write: async () => JSON.stringify({ lead: { text: "Rustup 1.29.4 is out.", cites: [1] }, sections: [], quiet: false }) };
+  const rust = w.store.briefings().find((def) => def.name === "rustblog")!;
+
+  await runDue(briefDeps(w, { writer }), plan(w.store, new Date(w.clock.at)), new Tally());
+  await runNow(briefDeps(w), rust, new Tally());
+
+  const kept = w.store.snapshots(OWNER, "bot/1/anthropic/0", "2026-12-01T00:00:00Z");
+  assert.ok(kept.some((snapshot) => snapshot.kind === "briefing" && snapshot.claims.length > 0), "the scheduled write-up");
+  // Nothing was new for the one-off run, so it went out as a quiet briefing, indexed as a second delivery.
+  assert.equal(kept.filter((snapshot) => snapshot.name === "rustblog").length, 2, "the scheduled run and the one-off");
+  assert.equal(w.store.snapshots(OWNER, "bot/1/openai/0", "2026-12-01T00:00:00Z").length, 0);
+  assert.equal(kept.length, w.chat.sent.filter((message) => message.html).length);
+});
+
+test("an index write that fails after a scheduled send is not retried by the next timer poll as a send", async () => {
+  const w = world();
+  const real = w.store.addSnapshot.bind(w.store);
+  w.store.addSnapshot = () => {
+    throw new Error("disk full");
+  };
+  const writer = { write: async () => JSON.stringify({ lead: { text: "Rustup 1.29.4 is out.", cites: [1] }, sections: [], quiet: false }) };
+
+  await runDue(briefDeps(w, { writer }), plan(w.store, new Date(w.clock.at)), new Tally());
+  const sent = w.chat.sent.filter((message) => message.html).length;
+  w.store.addSnapshot = real;
+  await runDue(briefDeps(w, { writer }), plan(w.store, new Date(w.clock.at)), new Tally());
+
+  assert.ok(sent > 0);
+  assert.equal(w.chat.sent.filter((message) => message.html).length, sent);
+});
+
+test("a briefing sent as a list because no model could write is indexed with why, under its scope", async () => {
+  const w = world();
+
+  await runNow(briefDeps(w), w.store.briefings().find((def) => def.name === "rustblog")!, new Tally());
+
+  const [list] = w.store.snapshots(OWNER, "bot/1/anthropic/0", "2026-12-01T00:00:00Z");
+  assert.equal(list!.kind, "list");
+  assert.equal(list!.note, "no model is ready");
 });

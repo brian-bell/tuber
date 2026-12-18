@@ -37,6 +37,8 @@ export interface ReadDeps {
   page: ((url: string) => Promise<Page>) | undefined;
   // The start of the window, for sources that take a date in their address.
   since: Date;
+  // The clock the observation time of each source is taken from.
+  now?: () => Date;
 }
 
 const REFUSED = [401, 403, 429, 451];

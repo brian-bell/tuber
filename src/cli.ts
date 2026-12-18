@@ -177,7 +177,7 @@ async function brief(config: Config, ledger: Ledger, args: string[]): Promise<nu
     read,
     writer: briefingWriter(config, ledger, (spec) => createModel(config, spec, trialFetch(ledger, config.trial, spec.id))),
     now,
-    scope: (chatId) => briefingScope(config, ledger, chatId),
+    ...(telegramOwnerId !== undefined ? { scope: briefingScope(config, ledger, telegramOwnerId) } : {}),
   });
   const needChat = () => {
     if (!chat) throw new SetupFault("TUBER_TELEGRAM_TOKEN and TUBER_TELEGRAM_OWNER_ID must both be set");
