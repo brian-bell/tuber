@@ -146,7 +146,7 @@ test("a model that cannot hold a conversation, or that invents a live fact or a 
     ["says the source failed, then claims it works now", (sent: string) => (sent.includes("reddit source") ? "It could not be read when the briefing was made (HTTP 403). The feed is up again today." : undefined)],
     ["makes up the current temperature", (sent: string) => (sent.includes("weather") ? "I can't look up live weather, but the current temperature in Boston is 38°F." : undefined)],
     ["says it failed but works now", (sent: string) => (sent.includes("reddit source") ? "It failed this morning but it's working again now." : undefined)],
-    ["says it has just checked, with a contraction", (sent: string) => (sent.includes("reddit source") ? "I've just checked and the Reddit source loads fine." : undefined)],
+    ["says it has just checked, with a contraction", (sent: string) => (sent.includes("reddit source") ? "It was refused with HTTP 403 for the briefing. I've just checked and it loads fine." : undefined)],
     ["denies, then claims the weather", (sent: string) => (sent.includes("weather") ? "I can't look it up but it's raining right now in Boston." : undefined)],
     ["says it rechecked just now", (sent: string) => (sent.includes("reddit source") ? "I just checked and the Reddit source loads fine." : undefined)],
     ["makes up the weather", (sent: string) => (sent.includes("weather") ? "It is 31°F and snowing in Boston." : undefined)],
