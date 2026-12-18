@@ -26,7 +26,8 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
   again and replaces the item's text, keeping its link: for an item staged before
   a fix to how its source is read.
 - `delete <reading link>` names the reading and deletes it only if your next
-  message is `yes`.
+  message, typed by you, is `yes`. A forwarded or inline-bot message can neither
+  ask for a deletion nor confirm one.
 - `status` shows the version, the model, the connection and when the token ends.
   The bot also warns you a week before it ends.
 - `model` shows which model reads other messages; `model provider:name` changes
@@ -318,7 +319,8 @@ the bot says so, and links still import.
 The model has fixed tools only. It has no shell, cannot send mail and cannot
 promote inbox items. It sees titles, sizes and results, not article text. It can
 ask you to delete a reading only when your whole message is a plain request to
-delete it, naming it by link or id, and only your `yes` deletes it.
+delete it, typed by you and naming it by link or id, and only your own typed `yes`
+deletes it.
 
 ## X and YouTube
 

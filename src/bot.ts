@@ -162,10 +162,11 @@ export class Bot {
     const chatId = message.chat.id;
     try {
       if (command.kind !== "import" && command.kind !== "repair") {
-        const answered = await this.deps.gate.answer(textOf(message), message.message_id);
-        // Only the owner's own typing says yes to a change: a forwarded or
-        // inline-bot message carries their id but not their words.
-        const decided = answered === null ? await this.changes.answer(textOf(message), message.message_id, isTyped(message)) : (this.changes.drop(), null);
+        // Only the owner's own typing says yes to a deletion or a change: a
+        // forwarded or inline-bot message carries their id but not their words.
+        const typed = isTyped(message);
+        const answered = await this.deps.gate.answer(textOf(message), message.message_id, typed);
+        const decided = answered === null ? await this.changes.answer(textOf(message), message.message_id, typed) : (this.changes.drop(), null);
         if (answered !== null || decided !== null) return void (await this.deps.chat.sendMessage(chatId, (answered ?? decided)!));
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
@@ -213,7 +214,7 @@ export class Bot {
       }
       case "delete": {
         this.changes.drop();
-        const question = await this.deps.gate.ask(command.id);
+        const question = await this.deps.gate.ask(command.id, command.typed !== false);
         this.deps.gate.asked(await send(question));
         return;
       }
@@ -245,8 +246,8 @@ export class Bot {
     }
   }
 
-  // A skill or a build runs only from a command the owner types: a forwarded or
-  // inline-bot message can carry the owner's id but someone else's words.
+  // A skill, a build or a deletion starts only from a command the owner types: a
+  // forwarded or inline-bot message can carry the owner's id but someone else's words.
   private typedCommand(message: TelegramMessage): Command {
     let command = parseCommand(textOf(message));
     const forwarded = message.forward_origin !== undefined || message.forward_date !== undefined;
@@ -256,6 +257,7 @@ export class Bot {
     if (command.kind === "skill" && (forwarded || (!typed && command.action === "run"))) command = { kind: "skill", action: "forwarded" };
     if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel" || command.action === "publish")) command = { kind: "build", action: "forwarded" };
     if (!typed && command.kind === "brief" && !["list", "show", "log", "usage"].includes(command.brief.action)) command = { kind: "brief", brief: { action: "forwarded" } };
+    if (!typed && command.kind === "delete") command = { kind: "delete", id: command.id, typed: false };
     if (!typed && command.kind === "free") command = { kind: "free", text: command.text, typed: false };
     return command;
   }

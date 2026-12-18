@@ -6,8 +6,9 @@ the tests; `npm run build` only builds.
 ## Rules the code keeps
 
 - Plain links and fixed commands use no model.
-- `DeleteGate` is the only caller of `deleteReading`, and only the owner's next
-  chat message can confirm.
+- `DeleteGate` is the only caller of `deleteReading`, and only the owner's own next
+  typed message can confirm. A forwarded or inline-bot message can neither ask for a
+  deletion nor confirm one.
 - Article and transcript text never passes through a model, and nothing invents
   it. The one exception is captions burned into a video, which a model reads from
   frames, with no tools, and the staged item says so.

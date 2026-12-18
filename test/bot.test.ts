@@ -83,8 +83,6 @@ test("a bare link, with or without Import or its typo, imports without a model",
   assert.equal(model.doGenerateCalls.length, 0);
 });
 
-// Intent: the agent's spec, "Tuber's skip list, editable by chat or command",
-// and a fixed command uses no model.
 // Intent: the approved plan for tuber's status panel: a sweep run from the chat
 // leaves its record like a timed one.
 test("a sweep asked for in the chat leaves its record", async () => {
@@ -112,6 +110,8 @@ test("a sweep asked for before Gmail is set up answers in the chat and records a
   assert.equal(read.state === "ok" ? read.file.last.error : read.state, "not set up");
 });
 
+// Intent: the agent's spec, "Tuber's skip list, editable by chat or command",
+// and a fixed command uses no model.
 test("sweep, skip and keep are commands that use no model", async () => {
   const gmail = new Gmail().deliver(newsletter());
   const { bot, chat, model } = setup({ mailbox: gmail });
@@ -167,6 +167,56 @@ test("a stranger's yes does not answer the owner's delete question", async () =>
   await bot.handle(chat.says("yes", 999));
 
   assert.deepEqual(library.deleted, []);
+});
+
+// Intent: the delete gate takes only the owner's own typing, as the briefings'
+// gate does: a forwarded or inline-bot message carries the owner's id but not
+// their words, so it neither confirms a deletion nor puts the question. Each mark
+// is checked alone: an older Bot API sends only forward_date with a forward.
+const NOT_TYPED = {
+  forward_origin: { type: "user", date: 1797500000, sender_user: { id: 999, is_bot: false, first_name: "Ada" } },
+  forward_date: 1797500000,
+  via_bot: { id: 1234, is_bot: true, first_name: "Quotes", username: "quotes_bot" },
+};
+
+function notTyped(chat: FakeChat, text: string, mark: keyof typeof NOT_TYPED) {
+  const update = chat.says(text);
+  Object.assign(update.message!, { [mark]: NOT_TYPED[mark] });
+  return update;
+}
+
+const MARKS = Object.keys(NOT_TYPED) as (keyof typeof NOT_TYPED)[];
+
+test("a forwarded or inline-bot yes deletes nothing and closes the question", async () => {
+  for (const mark of MARKS) {
+    const { bot, chat, library } = setup();
+    library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
+    await bot.handle(chat.says("delete rd_essay"));
+    assert.match(chat.texts[0]!, /^Delete \[How to do great work\]/, mark);
+
+    await bot.handle(notTyped(chat, "yes", mark));
+
+    assert.equal(chat.texts[1], "Nothing was deleted: a forwarded or inline-bot yes does not count. Ask again and type yes yourself.", mark);
+    assert.deepEqual(library.deleted, [], mark);
+    await bot.handle(chat.says("yes"));
+    assert.deepEqual(library.deleted, [], `${mark}: a typed yes after it has no question to answer`);
+  }
+});
+
+test("a forwarded or inline-bot message cannot put the delete question, by command or through the model", async () => {
+  for (const mark of MARKS) {
+    for (const message of ["delete rd_essay", "please delete rd_essay"]) {
+      const model = callsThenSays("ask_to_delete_reading", { reading_id: "rd_essay" }, "Asked.");
+      const { bot, chat, library } = setup({ model });
+      library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
+
+      await bot.handle(notTyped(chat, message, mark));
+      await bot.handle(chat.says("yes"));
+
+      assert.equal(chat.texts[0], "A deletion starts only from words you type yourself, not from a forwarded or inline-bot message.", `${mark}: ${message}`);
+      assert.deepEqual(library.deleted, [], `${mark}: ${message}`);
+    }
+  }
 });
 
 test("when the model asks to delete, only the owner's next yes does it", async () => {
