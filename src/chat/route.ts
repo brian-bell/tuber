@@ -29,7 +29,8 @@ const WHOLE_OBJECT = /^(?:this|that|it)(?:\s+(?:one|please|now|too|again|for lat
 const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
 // The verb governs the briefing when only plain words stand between them ("add the rust feed at example.org to the rust briefing"),
 // not when a preposition or a second verb does: "start by explaining the Rust briefing".
-const NOT_OBJECT_WORD = /^(?:by|how|why|what|when|whether|if|about|from|so|and|then|explain|summari[sz]e|describe|show|tell|read|list|review|understand|check|see|look|learn|compare|analy[sz]e|discuss|outline)$|ing$/i;
+const NOT_OBJECT_WORD = /^(?:by|how|why|what|when|whether|if|about|from|so|and|then|explain|summari[sz]e|describe|show|tell|read|list|review|understand|check|see|look|learn|compare|analy[sz]e|discuss|outline)$|(?<!morn|even)ing$/i;
+const explains = (said: string): boolean => said.split(/\s+/).slice(1).some((word) => NOT_OBJECT_WORD.test(word.replace(/[^\w']/g, "")));
 function governsBriefing(said: string): boolean {
   const words = said.split(/\s+/).slice(1);
   const at = words.findIndex((word) => BRIEFING_WORD.test(word));
@@ -70,7 +71,7 @@ export function asksToAct(text: string, names: string[]): boolean {
   // Nobody creates a briefing that exists, so whatever follows is its description: "create a briefing that covers Kubernetes".
   if (object && (/^create\b/i.test(said) || OBJECT_TAIL.test(object[1]!) || SCHEDULE.test(object[1]!))) return true;
   if (!NAME_VERBS.test(said)) return false;
-  return onlyName(said, names) || (nameIn(said, names) && SCHEDULE.test(said));
+  return !explains(said) && (onlyName(said, names) || (nameIn(said, names) && SCHEDULE.test(said)));
 }
 
 // What asks for a lookup: a project's version, notes, advisories or whether a release is out.
@@ -166,5 +167,5 @@ export function mayAct(raw: string, names: string[] = []): boolean {
 export const ROUTE_POLICY = [
   ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, NOT_OBJECT_WORD, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
   String(terms), [...STOP].sort().join(" "),
-  ...[governsBriefing, nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
+  ...[explains, governsBriefing, nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
 ].join("\n");

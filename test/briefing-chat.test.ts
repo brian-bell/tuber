@@ -253,6 +253,18 @@ test("a source added in words is probed and shown before the owner's yes saves i
   assert.equal(rust().sources.length, before + 1);
 });
 
+test("a request to explain a configured briefing gets no acting tools, and a scheduled change still reaches its gate", async () => {
+  const explained = new MockLanguageModelV4();
+  await setup(explained).say("Start by explaining the Rust briefing now");
+  assert.ok(explained.doGenerateCalls.length > 0);
+  assert.equal(explained.doGenerateCalls.filter((call) => call.tools?.length).length, 0);
+
+  const model = modelThat(["propose_briefing_change", { action: "set_time", name: "rust", time: "8am" }]);
+  const question = await setup(model).say("move Rust to 8am");
+  assert.ok(model.doGenerateCalls.some((call) => call.tools?.length));
+  assert.match(question, /8/);
+});
+
 test("an added briefing needs a day and a time, and reads the topic's community sources", async () => {
   const propose = (input: object) => setup(modelThat(["propose_briefing_change", input]));
   const missing = propose({ action: "add_briefing", name: "python", title: "Python" });
