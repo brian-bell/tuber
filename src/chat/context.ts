@@ -158,8 +158,9 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
   // ones sent today, "the latest digest" the newest, whatever the hour.
   // A plain "yesterday" dates the question wherever it stands ("what was in the digest yesterday?");
   // "yesterday's" dates it only directly before the briefing word, not in "yesterday's outage".
-  const yesterday = cued && (/\byesterday\b(?!['’]s)/i.test(text) || /yesterday['’]s\s+(?:[\w.-]+\s+){0,2}(?:briefings?|digests?|roundups?|newsletters?)\b/i.test(text));
+  // A day attached to the briefing word wins over one elsewhere: "today's digest since yesterday" is today's.
   const today = /\btoday\b|\bthis (?:morning|afternoon|evening)\b|\btonight\b/i.test(words);
+  const yesterday = cued && (/yesterday['’]s\s+(?:[\w.-]+\s+){0,2}(?:briefings?|digests?|roundups?|newsletters?)\b/i.test(text) || (!today && /\byesterday\b(?!['’]s)/i.test(text)));
   const latest = /\b(?:latest|newest)\b/i.test(words);
   const dated = yesterday || today;
   const pool = dated ? snapshots.filter((snapshot) => day.format(Date.parse(snapshot.sentAt)) === day.format(yesterday ? now - DAY_MS : now)) : snapshots;

@@ -54,7 +54,8 @@ export function asksToAct(text: string, names: string[]): boolean {
   if (OBJECT_VERBS.test(said) && (READING_OR_LINK.test(said) || OBJECT.test(said))) return true;
   if (BRIEFING_VERBS.test(said) && BRIEFING_WORD.test(said)) return true;
   const object = BRIEFING_OBJECT.exec(said);
-  if (object && (OBJECT_TAIL.test(object[1]!) || SCHEDULE.test(object[1]!))) return true;
+  // Nobody creates a briefing that exists, so whatever follows is its description: "create a briefing that covers Kubernetes".
+  if (object && (/^create\b/i.test(said) || OBJECT_TAIL.test(object[1]!) || SCHEDULE.test(object[1]!))) return true;
   if (!NAME_VERBS.test(said)) return false;
   return onlyName(said, names) || (nameIn(said, names) && SCHEDULE.test(said));
 }

@@ -1371,6 +1371,7 @@ test("more plain requests to change or send a briefing, and lookups worded 'of',
   for (const text of ["turn the briefings back on", "make the Rust briefing daily", "send me a digest covering Kubernetes", "give me a digest of AI news", "create a briefing called Kubernetes", "what's the latest version of TypeScript?", "latest release of Kubernetes?"]) {
     assert.equal(isOperational(text, names), true, text);
   }
+  assert.equal(isOperational("create a briefing that covers Kubernetes", names), true);
   for (const text of ["give me today's digest in two sentences", "what's the latest version of it?"]) assert.equal(isOperational(text, names), false, text);
   // In a reply, "latest" alone is about what was replied to; a named project's version is a lookup.
   assert.equal(isOperational("what's the latest model?", names, true), false);
@@ -1391,6 +1392,9 @@ test("a plain yesterday dates a digest question wherever it stands, yesterday's 
   assert.match(lastChat(w), /Briefing "Rust blog"/);
   await say(w, bot, "what did the digest say yesterday?");
   assert.match(lastChat(w), /Briefing "Rust blog"/);
+  // A day beside the briefing word wins over another elsewhere in the message.
+  await say(w, bot, "what's new in today's digest since yesterday?");
+  assert.match(lastChat(w), /Briefing "Language news"/);
 
   const v = world();
   const other = boot(v);
