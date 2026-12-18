@@ -192,8 +192,8 @@ cmd_install() {
 
   say "Packages"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq </dev/null
-  apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage curl ca-certificates </dev/null >/dev/null
+  apt-get -o DPkg::Lock::Timeout=600 update -qq </dev/null
+  apt-get -o DPkg::Lock::Timeout=600 install -y -qq qemu-system-x86 qemu-utils genisoimage curl ca-certificates </dev/null >/dev/null
 
   say "Accounts"
   id tuber-claude >/dev/null 2>&1 || useradd --system --user-group --home-dir "$CLAUDE_HOME" --shell /usr/sbin/nologin tuber-claude

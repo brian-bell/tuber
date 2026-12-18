@@ -92,7 +92,7 @@ function stage(): { a: string; b: string; fakeSha: string } {
   const nodeSha = pin("NODE_SHA256");
   ssh(`
 set -e
-sudo apt-get install -y -qq xz-utils >/dev/null
+sudo apt-get -o DPkg::Lock::Timeout=600 install -y -qq xz-utils >/dev/null
 sudo mkdir -p /opt/tuber/node /opt/tuber/releases /opt/tuber/live
 curl -fsSL -o /tmp/node.tar.xz ${nodeUrl}
 echo "${nodeSha}  /tmp/node.tar.xz" | sha256sum -c --quiet
