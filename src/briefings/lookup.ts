@@ -310,5 +310,6 @@ export function renderAdvisories(ecosystem: Ecosystem, name: string, result: Adv
 // What the tool route's model is told: identifiers, titles, dates and links.
 export const advisoriesForModel = (result: Advisories) => ({
   advisories: result.found.map((entry) => ({ ids: entry.ids, title: entry.title, date: entry.date, link: entry.url })),
+  reached: result.reached,
   notReached: result.notReached,
 });

@@ -33,6 +33,8 @@ export interface Chosen {
   // The message asks about what could not be read, so those outcomes travel too.
   asksAboutSources: boolean;
   terms: string[];
+  // The newest recent briefing, which stays whatever exchanges are dropped.
+  newest?: number;
   // The exchange of ours a reply points at; marked in the list and never the one dropped for room.
   target?: Turn;
 }
@@ -40,7 +42,7 @@ export interface Chosen {
 // `offered` are the briefings an ask put to the person, so their answer can be matched to one.
 export type Selection = Chosen | { ask: string; offered: BriefingSnapshot[] };
 
-const STOP = new Set(
+export const STOP = new Set(
   "a an the and or but if so of to in on at by for with from as is are was were be been being am do does did doing done have has had having it its this that these those there here they them their he she him her his you your yours we our us i me my mine what which who whom whose when where why how not no yes can could would should will shall may might must just than then too very also about into over under again more most some any each other such only own same s t don now tell please thanks thank ok okay hey hi hello like get got know think want need say said one".split(" "),
 );
 
@@ -100,7 +102,7 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
   // Otherwise the newest, and with it any older one a carried exchange picked, so what was asked of it stays answerable.
   const running = (extra: Partial<Chosen> = {}): Chosen => {
     const older = turns.flatMap((turn) => snapshotAt(turn.snapshot) ?? []).filter((snapshot, at, all) => snapshot.messageId !== newest?.messageId && all.findLastIndex((other) => other.messageId === snapshot.messageId) === at);
-    return { ...base, snapshots: [...older.slice(-2), ...(newest ? [newest] : [])], picked: undefined, ...extra };
+    return { ...base, snapshots: [...older.slice(-2), ...(newest ? [newest] : [])], picked: undefined, ...(newest ? { newest: newest.messageId } : {}), ...extra };
   };
 
   if (incoming.pick) return aboutBriefing(incoming.pick);
@@ -200,7 +202,7 @@ export function render(chosen: Chosen): string {
         const what = source.status === "read" ? "read" : `${source.status === "refused" ? "refused by this machine" : "could not be read"}${source.reason ? `: ${cut(source.reason, 160)}` : ""}`;
         return { line: `- Source ${source.id} (${source.label}${source.url ? `, ${cut(source.url, 160)}` : ""}): ${what}; recorded when this machine tried it for the briefing, ${tried}, not a new check.`, spare: source.status === "read" && !named(source) };
       });
-    return { header, outcomes, claims, id: snapshot.messageId };
+    return { header, outcomes, claims, id: snapshot.messageId, sent: Date.parse(snapshot.sentAt) };
   });
   // Turns travel whole; they are shortened only when the whole passes the limit. A turn whose reply
   // had not reached the person when this message was typed carries what they said and nothing of it.
@@ -208,6 +210,7 @@ export function render(chosen: Chosen): string {
   const earlier = chosen.turns.map((turn) => ({
     target: turn.id === chosen.target?.id,
     snapshot: turn.snapshot,
+    at: turn.at,
     lines: [`[${stamp(turn.at)}] You: ${turn.user}`, ...(turn.reply ? [`[${stamp(turn.at)}] Tuber${turn.id === chosen.target?.id ? " (the message they are replying to)" : ""}: ${turn.reply}`] : [])],
   }));
   const notes = chosen.forgotten ? ["The message being replied to is no longer remembered."] : [];
@@ -220,24 +223,35 @@ export function render(chosen: Chosen): string {
       ...(earlier.length ? ["Earlier in this conversation:", ...earlier.flatMap((entry) => entry.lines)] : []),
     ].join("\n");
   const over = () => bytes(build()) > CHAT_LIMITS.carryBytes;
-  // Spare source lines first. While an older briefing travels beside the newest, the newest one's
-  // claims go next, so two digests never push the conversation out. Then the oldest exchanges, never
-  // the latest or the one replied to; an older briefing goes with the last exchange that picked it.
-  // Then the claims and outcomes of what is left, and what still does not fit is shortened.
+  // Spare source lines first. Then the oldest exchanges go, never the latest or the one replied to; an
+  // older briefing goes with the last exchange that picked it. The digest that came up last, by delivery
+  // or by being asked about, is the one the conversation is on and keeps its claims: while room is short
+  // the other digests' claims go before any exchange. This is worked out again after each exchange
+  // dropped, so claims cut for a digest that has left come back. Then the claims and outcomes of what
+  // is left, and what still does not fit is shortened.
   for (const block of blocks) block.outcomes = block.outcomes.filter((outcome) => !(over() && outcome.spare));
-  const newestBlock = blocks[blocks.length - 1];
-  if (newestBlock && blocks.length > 1) while (over() && newestBlock.claims.length > 0) newestBlock.claims.pop();
+  const full = new Map(blocks.map((block) => [block.id, block.claims]));
+  const lastUp = (block: (typeof blocks)[number]) => Math.max(block.sent, ...earlier.filter((entry) => entry.snapshot === block.id).map((entry) => entry.at));
+  const current = () => blocks.reduce<(typeof blocks)[number] | undefined>((best, block) => (best === undefined || lastUp(block) > lastUp(best) ? block : best), undefined);
+  const fit = () => {
+    for (const block of blocks) block.claims = [...full.get(block.id)!];
+    const keeper = current();
+    for (const block of blocks) if (block !== keeper) while (over() && block.claims.length > 0) block.claims.pop();
+  };
+  fit();
   while (over() && earlier.length > 1) {
     const drop = earlier.findIndex((entry, at) => !entry.target && at < earlier.length - 1);
     if (drop < 0) break;
     const [gone] = earlier.splice(drop, 1);
     const picked = gone!.snapshot;
-    if (picked !== null && picked !== newestBlock?.id && !earlier.some((entry) => entry.snapshot === picked)) {
+    if (picked !== null && picked !== chosen.newest && !earlier.some((entry) => entry.snapshot === picked)) {
       const at = blocks.findIndex((block) => block.id === picked);
       if (at >= 0) blocks.splice(at, 1);
     }
+    fit();
   }
-  for (const block of [...blocks].reverse()) while (over() && block.claims.length > 0) block.claims.pop();
+  const keeper = current();
+  for (const block of keeper ? [keeper] : []) while (over() && block.claims.length > 0) block.claims.pop();
   for (const block of [...blocks].reverse()) while (over() && block.outcomes.length > 1) block.outcomes.pop();
   if (over()) {
     // What is left of the limit once the fixed lines are written is shared by the exchanges that stay:

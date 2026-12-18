@@ -1,4 +1,4 @@
-import { terms } from "./context.js";
+import { STOP, terms } from "./context.js";
 
 // Which model call a message tries first. A message that may ask Tuber to act (save,
 // delete, change or send a briefing) or to look up a project's version, notes or advisories
@@ -99,5 +99,6 @@ export function isOperational(raw: string, names: string[] = [], replying = fals
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
   ...[READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK].map(String),
+  String(terms), [...STOP].sort().join(" "),
   ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational].map(String),
 ].join("\n");

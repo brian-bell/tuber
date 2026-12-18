@@ -20,7 +20,14 @@ export function notesFacts(notes: unknown): string[] {
 // An empty lookup is a fact too, so "and for hyper?" has a subject; it says when a source was not reached.
 export function advisoryFacts(result: unknown, name = ""): string[] {
   const found = list(field(result, "advisories"));
-  if (found.length === 0) return [`No advisories found for ${text(name) || "the package"}${list(field(result, "notReached")).length ? ", and some sources were not reached" : ""}`];
+  if (found.length === 0) {
+    const subject = text(name) || "the package";
+    const missed = list(field(result, "notReached")).map(text).filter(Boolean);
+    const reached = list(field(result, "reached")).map(text).filter(Boolean);
+    // Nothing answered is not "none found": the lookup was not done.
+    if (reached.length === 0 && missed.length > 0) return [`Advisory lookup for ${subject} could not be done: no source was reached (${missed.join("; ")})`];
+    return [`No advisories found for ${subject}${reached.length ? ` in ${reached.join(", ")}` : ""}${missed.length ? `; not reached: ${missed.join("; ")}` : ""}`];
+  }
   return found.slice(0, 5).map((entry) => `${list(field(entry, "ids")).map(text).filter(Boolean).join(", ")}: ${text(field(entry, "title"))}${day(field(entry, "date")) ? ` (${day(field(entry, "date"))})` : ""} ${text(field(entry, "link"))}`.trim());
 }
 

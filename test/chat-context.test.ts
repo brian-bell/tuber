@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { CHAT_INSTRUCTIONS } from "../src/chat/answer.js";
-import { pickOffered, render, select } from "../src/chat/context.js";
+import { pickOffered, render, select, STOP } from "../src/chat/context.js";
 import { chatScope, reconcileChat } from "../src/chat/scope.js";
 import { ChatMemory, CHAT_LIMITS } from "../src/chat/memory.js";
 import { isOperational, ROUTE_POLICY } from "../src/chat/route.js";
@@ -1429,4 +1429,74 @@ test("notes, advisories and what changed in any named project reach the tools, a
   for (const message of ["what's new in React 19?", "what changed in Kubernetes 1.36?", "does lodash have any CVEs?", "is tokio vulnerable?"]) assert.equal(isOperational(message), true, message);
   assert.equal(isOperational("is it vulnerable?"), false);
   assert.equal(isOperational("what's new in React 19?", [], true), false);
+});
+
+const renderOf = (snapshots: unknown[], turns: ReturnType<ChatMemory["turns"]>, newest?: number) => render({ snapshots: snapshots as never, ...(newest ? { newest } : {}), picked: undefined, turns, forgotten: false, asksAboutSources: false, terms: [] });
+const claimsIn = (text: string) => text.match(/- Claim \d+ /g)?.length ?? 0;
+
+// Intent: "a running context": the digest that came up last keeps its claims, whether it arrived last or was asked about last.
+test("when today's digest arrives after yesterday's was asked about, today's keeps its claims and yesterday's go first", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  for (let i = 0; i < 6; i++) memory.record(OWNER, { snapshot: i === 0 ? 90 : null, userMessage: 10 + 2 * i, replyMessage: 11 + 2 * i, user: `question ${i}`, reply: `answer ${i} short`, at: WEDNESDAY - 2 * HOUR });
+  const older = bigDigest({ messageId: 90, name: "golang", title: "Go news", sentAt: new Date(WEDNESDAY - 30 * HOUR).toISOString() });
+
+  const rendered = renderOf([older, bigDigest({ messageId: 100 })], memory.turns(OWNER, WEDNESDAY), 100);
+
+  assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
+  assert.match(rendered.slice(rendered.indexOf('Briefing "Rust blog"')), /Claim 10/);
+  assert.doesNotMatch(rendered.slice(0, rendered.indexOf('Briefing "Rust blog"')), /Claim 10/);
+  for (let i = 0; i < 6; i++) assert.match(rendered, new RegExp(`You: question ${i}\\b`));
+});
+
+// Intent: the same: when the older digest leaves with its exchange, the newest digest's claims cut for it come back.
+test("when an older digest leaves with its exchange, the newest digest has all its claims again", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  memory.record(OWNER, { snapshot: 90, userMessage: 10, replyMessage: 11, user: "question about go", reply: "answer about go", at: WEDNESDAY - 2 * HOUR });
+  for (let i = 1; i < 6; i++) memory.record(OWNER, { snapshot: null, userMessage: 10 + 2 * i, replyMessage: 11 + 2 * i, user: `question ${i}`, reply: `answer ${i} ${"z".repeat(1300)}`, at: WEDNESDAY - HOUR });
+  const older = bigDigest({ messageId: 90, name: "golang", title: "Go news", sentAt: new Date(WEDNESDAY - 30 * HOUR).toISOString() });
+
+  const rendered = renderOf([older, bigDigest({ messageId: 100 })], memory.turns(OWNER, WEDNESDAY), 100);
+
+  assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
+  assert.doesNotMatch(rendered, /Briefing "Go news"/);
+  assert.equal(claimsIn(rendered), 10);
+});
+
+// Intent: the same, with no digest in the last day: of two older digests the one asked about most recently keeps its claims.
+test("of two older digests the one asked about last keeps its claims", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  [90, 91].forEach((id, i) => memory.record(OWNER, { snapshot: id, userMessage: 10 + 2 * i, replyMessage: 11 + 2 * i, user: `question ${i}`, reply: `answer ${i} ${"z".repeat(700)}`, at: WEDNESDAY - (3 - i) * HOUR }));
+  const sent = new Date(WEDNESDAY - 50 * HOUR).toISOString();
+
+  const rendered = renderOf([bigDigest({ messageId: 90, name: "golang", title: "Go news", sentAt: sent }), bigDigest({ messageId: 91, name: "zig", title: "Zig news", sentAt: sent })], memory.turns(OWNER, WEDNESDAY));
+
+  assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
+  assert.match(rendered.slice(rendered.indexOf('Briefing "Zig news"')), /Claim 10/);
+  assert.doesNotMatch(rendered.slice(0, rendered.indexOf('Briefing "Zig news"')), /Claim 10/);
+});
+
+// Intent: an older digest asked about after the newest arrived is the one the conversation is on, and keeps its claims.
+test("an older digest asked about after the newest arrived keeps its claims, and the newest's go first", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  memory.record(OWNER, { snapshot: 90, userMessage: 10, replyMessage: 11, user: "question about go", reply: "answer about go", at: WEDNESDAY - HOUR / 2 });
+  for (let i = 1; i < 4; i++) memory.record(OWNER, { snapshot: null, userMessage: 10 + 2 * i, replyMessage: 11 + 2 * i, user: `question ${i}`, reply: `answer ${i} ${"z".repeat(200)}`, at: WEDNESDAY - HOUR / 2 + i });
+  const older = bigDigest({ messageId: 90, name: "golang", title: "Go news", sentAt: new Date(WEDNESDAY - 30 * HOUR).toISOString() });
+
+  const rendered = renderOf([older, bigDigest({ messageId: 100 })], memory.turns(OWNER, WEDNESDAY), 100);
+
+  assert.match(rendered, /Briefing "Go news"[\s\S]*Claim 10/);
+  assert.doesNotMatch(rendered.slice(rendered.indexOf('Briefing "Rust blog"')), /Claim 10/);
+});
+
+// Intent: the check set's version covers every rule that routes a message, including the word list the notes rule reads.
+test("the route policy that versions the model check carries the stop words the notes rule uses", () => {
+  assert.ok(ROUTE_POLICY.includes([...STOP].sort().join(" ")));
 });

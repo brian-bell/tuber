@@ -115,5 +115,11 @@ test("an inbox item looked up by its id leaves its title and link as facts, and 
 // Intent: the same choice: a lookup that finds nothing is still remembered, so "and for hyper?" has a subject, and it still says when a source was not reached.
 test("an advisory lookup that finds none is a fact naming the package, and says when a source was not reached", () => {
   assert.deepEqual(advisoryFacts({ advisories: [], notReached: [] }, "tokio"), ["No advisories found for tokio"]);
-  assert.deepEqual(advisoryFacts({ advisories: [], notReached: ["OSV (not readable)"] }, "tokio"), ["No advisories found for tokio, and some sources were not reached"]);
+  assert.deepEqual(advisoryFacts({ advisories: [], reached: ["OSV"], notReached: ["GitHub advisories (not readable)"] }, "tokio"), ["No advisories found for tokio in OSV; not reached: GitHub advisories (not readable)"]);
+  // Nothing answered: the lookup was not done, and it is never remembered as "none found".
+  const none = advisoryFacts({ advisories: [], reached: [], notReached: ["GitHub advisories (not readable)", "OSV (timed out)"] }, "tokio");
+  assert.equal(none.length, 1);
+  assert.match(none[0]!, /could not be done/);
+  assert.doesNotMatch(none[0]!, /No advisories found/);
+  assert.match(none[0]!, /OSV \(timed out\)/);
 });
