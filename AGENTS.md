@@ -96,6 +96,12 @@ sockets and entry points, sends a publication through the real publisher socket,
 taking out the publisher's group, its bind of the check's socket or the checker's guest changes the
 answer. GitHub (the tests' fake) and the guest below the checker (a container has no KVM) stand in.
 
+Change `deploy/rollout.sh`, `deploy/guest/`, `deploy/claude-hosts.sh`, `deploy/rollout-probe.mjs`,
+`deploy/systemd/tuber-claude*` or `deploy/systemd/tuber-build-check*`, or `src/build/claude.ts`'s paid-use rules,
+and also run `npm run check:rollout` on a disposable VM made by `test/rollout-vm.sh up <folder>` (source its `env`;
+`down` removes it). It installs and removes the real route with a stand-in Claude Code and no credential, under the
+same VM rules as the checks above, and takes about twenty minutes. The same VM serves `npm run check:publish-unit`.
+
 Change `deploy/systemd/tuber-claude@.service` and also run `npm run check:unit-probe`. It
 is not part of `npm test`: it applies the unit's own sandbox directives that a user
 manager can enforce to a harmless probe in a transient `systemd-run --user` unit,
