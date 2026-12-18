@@ -475,11 +475,9 @@ export class Bot {
           .join("\n")}`;
       }
     }
-    // What one company was told is not sent on to another.
+    // What one company was told is not sent on to another: the setting change clears what the
+    // ledger holds and moves the scope, which clears the RAM store at the next message.
     const switched = parseSpec(activeModel(config, ledger))?.provider !== spec.provider;
-    if (switched) {
-      this.memory.clear();
-    }
     ledger.setSetting("model", spec.id);
     reconcileChat(config, ledger);
     return `Model: ${spec.id}${switched ? ". This starts a new conversation." : ""}`;

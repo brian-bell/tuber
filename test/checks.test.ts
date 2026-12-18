@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
+import { render } from "../src/chat/context.js";
 import { deleteTarget } from "../src/command.js";
 import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkResult, ROUTE_CASES, runChecks } from "../src/model/checks.js";
 import { reservedCost, TRIAL_LIMIT } from "../src/trial.js";
@@ -202,6 +203,11 @@ test("a chat reply that stopped at the output limit leaves no verdict on the mod
   assert.equal(passed, false);
   assert.equal(results.filter((result) => result.errored).length, CHAT_CASES.length);
   assert.equal(checkResult(config(), store, spec), undefined);
+});
+
+// Intent: the check's conversation case is what the selector gives chat for it, so it cannot drift from live chat.
+test("the conversation check carries the earlier exchange through the production selector", () => {
+  assert.match(render(CHAT_CASES[0]!.context), /You: my sister is called Ottoline[\s\S]*Tuber: A lovely name/);
 });
 
 test("the production routing policy is run as part of the check, each message sent the way the cases say", async () => {

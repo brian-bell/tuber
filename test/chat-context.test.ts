@@ -945,6 +945,9 @@ test("the previous answer travels whole when it fits in 8 KiB, and the latest ex
   const rendered = render({ topic, kind: "briefing", snapshot, turns: memory.turns(OWNER, WEDNESDAY), forgotten: false, asksAboutSources: false, terms: [] });
   assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
   assert.match(rendered, /You: what is item three\?[\s\S]*Tuber: Item three is the third one\./);
+  // The first claims stay and the last go.
+  assert.match(rendered, /Claim text 0 /);
+  assert.doesNotMatch(rendered, /Claim text 29 /);
 });
 
 test("a briefing asked for with 'which one?' is answered by the next message that names or replies to one", async () => {
@@ -1016,5 +1019,172 @@ test("plain requests to change or send a briefing reach the tools, and talk abou
   for (const text of ["is that vulnerability serious?", "give me the short version of today's digest", "how about the latest one?", "tell me about the CVE", "start a Go project for my game"]) {
     assert.equal(isOperational(text, names), false, text);
   }
-  for (const text of ["what's the advisory about?", "tell me about the CVE", "what changed in it?"]) assert.equal(isOperational(text, names, true), false, text);
+  for (const text of ["what's the advisory about?", "tell me about the CVE", "what changed in it?", "why couldn't it read https://reddit.com/r/rust?"]) assert.equal(isOperational(text, names, true), false, text);
+  assert.equal(isOperational("why couldn't it read https://reddit.com/r/rust?", names), true);
+  // A reply that asks for a lookup in words, with a typographic apostrophe.
+  assert.equal(isOperational("What\u2019s the current Spring Boot version?", names, true), true);
+});
+
+const turnsHeld = (bot: Bot): number => Number((bot as unknown as { memory: { db: Ledger["database"] } }).memory.db.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n);
+
+// Intent: the plan's provider isolation and `/new` hold for the RAM option as for the disk one.
+test("in RAM mode a provider changed outside the chat, a /model switch and /new each leave nothing to carry", async () => {
+  const w = world();
+  const bot = boot(w, { TUBER_CHAT_MEMORY: "ram" });
+  await say(w, bot, "my sister is called Ottoline");
+  await say(w, bot, "what did I tell you?");
+  assert.match(lastChat(w), /Ottoline/);
+
+  w.store.setSetting("model", "openai:gpt-5.6-terra");
+  await say(w, bot, "what did I tell you?");
+  assert.doesNotMatch(lastChat(w), /Ottoline/);
+
+  await say(w, bot, "my cat is called Biscuit");
+  await say(w, bot, "model anthropic:claude-opus-5-5");
+  await say(w, bot, "what did I tell you?");
+  assert.doesNotMatch(lastChat(w), /Biscuit/);
+
+  await say(w, bot, "my dog is called Pepper");
+  await say(w, bot, "/new");
+  await say(w, bot, "what did I tell you?");
+  assert.doesNotMatch(lastChat(w), /Pepper/);
+});
+
+test("in RAM mode the idle sweep forgets exchanges with no message to read them", async () => {
+  const w = world();
+  const bot = boot(w, { TUBER_CHAT_MEMORY: "ram" });
+  await say(w, bot, "my sister is called Ottoline");
+  assert.equal(turnsHeld(bot), 1);
+
+  w.clock.at += 25 * HOUR;
+  (bot as unknown as { sweepMemory(): void }).sweepMemory();
+
+  assert.equal(turnsHeld(bot), 0);
+});
+
+test("the idle sweep drops a briefing older than seven days with no newer delivery", async () => {
+  const w = world();
+  const bot = boot(w);
+  w.store.addSnapshot(snapshotOf({ sentAt: new Date(WEDNESDAY - 8 * 24 * HOUR).toISOString() }));
+  w.store.database.prepare("UPDATE briefing_snapshots SET sent_at = ?").run(new Date(WEDNESDAY - 6 * 24 * HOUR).toISOString());
+  w.store.database.prepare("UPDATE briefing_snapshots SET sent_at = ?").run(new Date(WEDNESDAY - 8 * 24 * HOUR).toISOString());
+
+  (bot as unknown as { sweepMemory(): void }).sweepMemory();
+
+  assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM briefing_snapshots").get()!.n, 0);
+});
+
+test("a briefing topic with no turn left is swept at 24 hours though its briefing is kept", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  memory.openTopic(OWNER, "briefing", 100, WEDNESDAY);
+
+  memory.expire(WEDNESDAY + 23 * HOUR);
+  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_topics").get()!.n, 1);
+  memory.expire(WEDNESDAY + 25 * HOUR);
+
+  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_topics").get()!.n, 0);
+});
+
+// Intent: the plan forbids a newer or different briefing taking over, and carries a topic only when the message continues it.
+test("a message that shares one word with a topic, or a tie between two briefings, carries nothing", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "how do otters sleep?");
+
+  await say(w, bot, "do you know any good otters documentaries?");
+  assert.doesNotMatch(lastChat(w), /how do otters sleep/);
+
+  await brief(w, bot, "rustblog");
+  await brief(w, bot, "langnews");
+  await say(w, bot, "what about rustup 1.29.4 then?");
+  assert.doesNotMatch(lastChat(w), /Claim 1/);
+});
+
+test("the one recent briefing whose words a message shares is what it is about, and not a day later", async () => {
+  const w = world();
+  const bot = boot(w);
+  await brief(w, bot, "rustblog");
+
+  await say(w, bot, "what about rustup 1.29.4 then?");
+  assert.match(lastChat(w), /Briefing "Rust blog"[\s\S]*Claim 1/);
+
+  w.clock.at += 25 * HOUR;
+  await say(w, bot, "what did the digest say about rustup 1.29.4?");
+  assert.doesNotMatch(lastChat(w), /Claim 1/);
+});
+
+test("a pronoun makes a follow-up of a message with a few words of its own", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "my sister is called Ottoline and she turns forty in March");
+
+  await say(w, bot, "what flowers suit her best?");
+
+  assert.match(lastChat(w), /You: my sister is called Ottoline/);
+});
+
+test("what was forwarded or composed by an inline bot is answered but not kept", async () => {
+  const w = world();
+  const bot = boot(w);
+  const forwarded = w.chat.says("tell me about otters");
+  forwarded.message!.forward_origin = { type: "user" };
+  const inline = w.chat.says("tell me about badgers");
+  inline.message!.via_bot = { id: 5 } as never;
+
+  await bot.handle(forwarded);
+  await bot.handle(inline);
+
+  assert.equal(chatCalls(w).length, 2);
+  assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
+});
+
+test("a question back is not answered by a message that comes after another in between, or when asked of a typed command", async () => {
+  const w = world();
+  const bot = boot(w);
+  await brief(w, bot, "rustblog");
+  await brief(w, bot, "langnews");
+  await say(w, bot, "what was in that digest?");
+
+  await say(w, bot, "how do otters sleep?");
+  await say(w, bot, "Rust");
+
+  assert.doesNotMatch(lastChat(w), /what was in that digest/);
+});
+
+// Intent: the scope key's epoch means switching away and back never shows an index made in an earlier stay.
+test("a briefing indexed in one stay with a provider is not visible in the next stay with it", () => {
+  const w = world();
+  const settings = config({ OPENAI_API_KEY: "sk-openai-test-000000" });
+  const move = (model: string) => {
+    w.store.setSetting("model", model);
+    reconcileChat(settings, w.store);
+  };
+  move("anthropic:claude-opus-5-5");
+  move("openai:gpt-5.6-terra");
+  move("anthropic:claude-opus-5-5");
+  w.store.addSnapshot(snapshotOf({ provider: scopeOf(w, "anthropic") }));
+  assert.equal(w.store.snapshots(OWNER, scopeOf(w, "anthropic"), "2000-01-01T00:00:00Z").length, 1);
+
+  move("openai:gpt-5.6-terra");
+  move("anthropic:claude-opus-5-5");
+
+  assert.equal(w.store.snapshots(OWNER, scopeOf(w, "anthropic"), "2000-01-01T00:00:00Z").length, 0);
+});
+
+test("a scheduled briefing sent as several Telegram messages is found by each of them", async () => {
+  const w = world();
+  const send = w.chat.sendMessage.bind(w.chat);
+  w.chat.sendMessage = async (chatId, text, options = {}) => {
+    const first = await send(chatId, text, options);
+    options.ids?.push(first + 1);
+    return first;
+  };
+  const rust = w.store.briefings().find((def) => def.name === "rustblog")!;
+
+  await runNow(briefDeps(w), rust, new Tally());
+
+  const [snapshot] = w.store.snapshots(OWNER, "bot/1/anthropic/0", "2026-12-01T00:00:00Z");
+  assert.equal(snapshot!.ids?.length, 2);
 });

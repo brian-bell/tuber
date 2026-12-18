@@ -222,7 +222,7 @@ export function render(chosen: Chosen): string {
   while (over() && claims.length > 0) claims.pop();
   while (over() && outcomes.length > 1) outcomes.pop();
   if (over() && earlier.length === 1) earlier[0] = earlier[0]!.map((line, index) => cut(line, index === 0 ? 1024 : 3072));
-  return chosen.turns.length === 0 && !snapshot && !chosen.forgotten ? "" : cut(build(), CHAT_LIMITS.carryBytes);
+  return chosen.turns.length === 0 && !snapshot && !chosen.forgotten ? "" : build();
 }
 
 // The briefing a person picked from those offered: by replying to one, or by naming exactly one.
