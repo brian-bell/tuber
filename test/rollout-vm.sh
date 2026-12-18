@@ -81,7 +81,7 @@ indent() { sed 's/^/      /'; }
 printf 'instance-id: rollout-vm\nlocal-hostname: rollout-vm\n' >"$DIR/seed/meta-data"
 genisoimage -quiet -output "$DIR/seed.iso" -volid cidata -joliet -rock "$DIR/seed/user-data" "$DIR/seed/meta-data"
 
-qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -m "${TUBER_VM_MEMORY_MIB:-4608}" -smp 3 \
+qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -m "${TUBER_VM_MEMORY_MIB:-4096}" -smp 3 \
   -display none -monitor none -serial "file:$DIR/serial.log" -daemonize -pidfile "$DIR/pid" \
   -nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$PORT-:22" \
   -drive "file=$DIR/disk.qcow2,if=virtio,format=qcow2" -drive "file=$DIR/seed.iso,if=virtio,format=raw,readonly=on"
