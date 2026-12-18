@@ -1379,6 +1379,37 @@ test("more plain requests to change or send a briefing, and lookups worded 'of',
   assert.equal(isOperational("latest TypeScript version?", names, true), true);
 });
 
+// Intent: the plan lets only explicit requests reach the tools, and the captain asked for chat with a running context.
+test("ordinary chat with it, that or a version number stays in the conversation; explicit saves, lookups and polite requests reach the tools", () => {
+  const names = ["rust", "go"];
+  for (const replying of [false, true]) {
+    for (const text of ["keep it under 30 minutes", "remove that last sentence", "how do I merge two dicts in Python 3.12?", "what's the current best Java web framework?", "let's keep it simple"]) {
+      assert.equal(isOperational(text, names, replying), false, `${text} (reply: ${replying})`);
+    }
+  }
+  for (const text of ["save this", "latest Spring Boot?", "what is in spring boot 4.1.3?", "what's the latest version of TypeScript?", "look up the current Spring Boot version", "I want to pause the Rust briefing", "let's pause the Rust briefing", "can we move the Rust briefing to 8am?"]) {
+    assert.equal(isOperational(text, names), true, text);
+  }
+  assert.equal(isOperational("look up the current Spring Boot version", names, true), true);
+});
+
+// Intent: the plan forbids the wrong briefing taking over; the person named the digest.
+test("a digest named in the message is found among all held when the day named has none of that name", async () => {
+  const w = world();
+  const bot = boot(w);
+  w.clock.at = WEDNESDAY - 25 * HOUR;
+  await brief(w, bot, "langnews");
+  w.clock.at = WEDNESDAY;
+  await brief(w, bot, "rustblog");
+
+  await say(w, bot, "what's new in the Language news digest since yesterday?");
+  assert.match(lastChat(w), /Briefing "Language news"/);
+  await say(w, bot, "what's new in the Rust blog digest since yesterday?");
+  assert.match(lastChat(w), /Briefing "Rust blog"/);
+  await say(w, bot, "what's new in the latest digest since yesterday?");
+  assert.match(lastChat(w), /Briefing "Rust blog"/);
+});
+
 // Intent: the plan forbids a briefing taking the topic; naming the day leaves nothing to decide.
 test("a plain yesterday dates a digest question wherever it stands, yesterday's only beside the briefing word, and 'the latest' is the newest", async () => {
   const w = world();

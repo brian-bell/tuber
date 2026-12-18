@@ -8,7 +8,7 @@
 // question about a briefing that mentions a version, an advisory or a link keeps
 // its context.
 const READING_OR_LINK = /\b(?:rd|in)_[A-Za-z0-9]|https?:\/\//i;
-const POLITE = /^(?:(?:please|hey|ok|okay|can you|could you|would you|will you|i want you to|i'd like you to|i'd like to|go ahead and)[\s,]+)*/i;
+const POLITE = /^(?:(?:please|hey|ok|okay|can you|could you|would you|will you|i want you to|i'd like you to|i'd like to|i want to|let's|let us|can we|could we|go ahead and)[\s,]+)*/i;
 // These change a briefing wherever it is named. "give", "make", "write", "run", "turn" and "send"
 // are also what a question about a digest says ("give me more detail on the second item in the
 // digest"), so they count only when the briefing itself is their object.
@@ -17,7 +17,11 @@ const BRIEFING_OBJECT = /^(?:give|make|write|run|turn|send|create)\s+(?:(?:me|us
 // What may follow the briefing that is a verb's object: nothing, a topic or a time, or a schedule word.
 const OBJECT_TAIL = /^\s*[.!?]*$|^\s+(?:on|off|about|for|at|every|go(?:es)? out|of|called|with|now|please|again|today|right now)\b/i;
 const OBJECT_VERBS = /^(?:save|import|keep|delete|remove|erase|trash|discard|purge|get rid of)\b/i;
-const OBJECT = /\b(?:this|that|it|reading|article|essay|link|page|post|video)\b/i;
+// A link, an id or a reading word names what to act on. A bare "this", "that" or "it" does so only as the
+// verb's whole object ("save this", "delete it for later"): "keep it under 30 minutes" is about a reply.
+const OBJECT = /\b(?:reading|article|essay|link|page|post|video)\b/i;
+const BARE_OBJECT = /\b(?:this|that|it)\b/gi;
+const WHOLE_OBJECT = /^(?:this|that|it)(?:\s+(?:one|please|now|too|again|for later|for me))*\s*[.!?]*$/i;
 const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
 // What names a project: one of the known ones, an owner/repo, a package or library, or Go the language.
 // "version" and "release" name nothing, and neither does the verb "go" ("should I go for the latest iPhone?").
@@ -51,7 +55,7 @@ const plain = (text: string) => text.replace(/[\u2018\u2019]/g, "'");
 
 export function asksToAct(text: string, names: string[]): boolean {
   const said = plain(text).trim().replace(POLITE, "");
-  if (OBJECT_VERBS.test(said) && (READING_OR_LINK.test(said) || OBJECT.test(said))) return true;
+  if (OBJECT_VERBS.test(said) && (READING_OR_LINK.test(said) || OBJECT.test(said.replace(BARE_OBJECT, "")) || WHOLE_OBJECT.test(said.replace(OBJECT_VERBS, "").trim()))) return true;
   if (BRIEFING_VERBS.test(said) && BRIEFING_WORD.test(said)) return true;
   const object = BRIEFING_OBJECT.exec(said);
   // Nobody creates a briefing that exists, so whatever follows is its description: "create a briefing that covers Kubernetes".
@@ -68,11 +72,23 @@ const LATEST_OF = /^(?:(?:what(?:'s| is| are)|tell me|show me)\s+)?(?:the\s+)?(?
 
 const LATEST_VERSIONED = new RegExp(LATEST_OF.source.replace("(?:\\s+(?:version|release))?", "\\s+(?:version|release)"), "i");
 
+// A name that follows "latest", "newest" or "current" directly, or "version of" / "release of" it: "latest Spring Boot?",
+// not "the current best Java web framework".
+const ANCHORED_PROJECT = new RegExp(`^(?:${PROJECT.source})|^(?:${NAMED_PROJECT.source})|^Go\\b`, "i");
+function latestNames(text: string): boolean {
+  if (/\b(?:latest|newest|current)\s+(?:version|release)s?\s+of\s+(?!(?:it|this|that|the|them|those|these|my|our|your)\b)[\w.-]/i.test(text)) return true;
+  return [...text.matchAll(/\b(?:latest|newest|current)\s+/gi)].some((match) => ANCHORED_PROJECT.test(text.slice(match.index + match[0].length)));
+}
+// A version number asks for a lookup only when the question is about that release: what is in it, what is new or
+// changed, whether it is out. "How do I merge two dicts in Python 3.12?" does not.
+const ABOUT_RELEASE = /\bwhat(?:'s| is| are)? (?:in|new|changed)\b|\bwhat changed\b|\bnew in\b|\bchanges? in\b|\b(?:release notes|changelog|released|is it out|is out)\b/i;
+const namesRelease = (text: string) => namesProject(text) && /\b\d+\.\d+(?:\.\d+)?\b/.test(text) && ABOUT_RELEASE.test(text);
+
 // A recognized request for a project's version, notes or advisories.
 function asksToLookUp(text: string): boolean {
   const said = plain(text).trim().replace(POLITE, "");
   if (LOOKUP_ASK.test(said) && LOOKUP.test(said) && namesProject(said)) return true;
-  return LOOKUP_ASK.test(said) && namesProject(said) && (LATEST.test(said) || /\b\d+\.\d+(?:\.\d+)?\b/.test(said));
+  return LOOKUP_ASK.test(said) && (latestNames(said) || namesRelease(said));
 }
 
 export function isOperational(raw: string, names: string[] = [], replying = false): boolean {
@@ -88,12 +104,12 @@ export function isOperational(raw: string, names: string[] = [], replying = fals
   if (LOOKUP.test(text) && namesProject(text)) return true;
   // "latest cobol?" asks about one thing by its name alone, which the tool route answers or says it does not know.
   if (LATEST_OF.test(text.trim().replace(POLITE, ""))) return true;
-  return namesProject(text) && (LATEST.test(text) || /\b\d+\.\d+(?:\.\d+)?\b/.test(text));
+  return latestNames(text) || namesRelease(text);
 }
 
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, LOOKUP, NAME_VERBS, SCHEDULE, FILLER, LATEST, LATEST_OF, LATEST_VERSIONED, OBJECT_TAIL, LOOKUP_ASK].map(String),
-  ...[nameIn, onlyName, namesProject, plain, asksToAct, asksToLookUp, isOperational].map(String),
+  ...[READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, LOOKUP, NAME_VERBS, SCHEDULE, FILLER, LATEST, LATEST_OF, LATEST_VERSIONED, BARE_OBJECT, WHOLE_OBJECT, ABOUT_RELEASE, ANCHORED_PROJECT, OBJECT_TAIL, LOOKUP_ASK].map(String),
+  ...[nameIn, onlyName, namesProject, latestNames, namesRelease, plain, asksToAct, asksToLookUp, isOperational].map(String),
 ].join("\n");

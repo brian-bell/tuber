@@ -160,11 +160,13 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
   // "yesterday's" dates it only directly before the briefing word, not in "yesterday's outage".
   // A day attached to the briefing word wins over one elsewhere: "today's digest since yesterday" is today's.
   const today = /\btoday\b|\bthis (?:morning|afternoon|evening)\b|\btonight\b/i.test(words);
-  const yesterday = cued && (/yesterday['’]s\s+(?:[\w.-]+\s+){0,2}(?:briefings?|digests?|roundups?|newsletters?)\b/i.test(text) || (!today && /\byesterday\b(?!['’]s)/i.test(text)));
   const latest = /\b(?:latest|newest)\b/i.test(words);
+  const yesterday = cued && (/yesterday['’]s\s+(?:[\w.-]+\s+){0,2}(?:briefings?|digests?|roundups?|newsletters?)\b/i.test(text) || (!today && !latest && /\byesterday\b(?!['’]s)/i.test(text)));
   const dated = yesterday || today;
   const pool = dated ? snapshots.filter((snapshot) => day.format(Date.parse(snapshot.sentAt)) === day.format(yesterday ? now - DAY_MS : now)) : snapshots;
-  const named = pool.filter((snapshot) => overlap(qualifiers, nameTerms(snapshot)) > 0);
+  const byName = (list: BriefingSnapshot[]) => list.filter((snapshot) => overlap(qualifiers, nameTerms(snapshot)) > 0);
+  // The named briefing is looked for among that day's, then among all that are held: "the Rust digest since yesterday".
+  const named = byName(pool).length > 0 ? byName(pool) : byName(snapshots);
   // With no name the briefing meant is the one the conversation is about, then the recent ones.
   const activeBriefing = snapshotAt(topics[0]?.snapshot ?? null);
   const unnamed = dated || latest ? pool : activeBriefing ? [activeBriefing] : recent;
