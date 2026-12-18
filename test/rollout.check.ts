@@ -304,7 +304,12 @@ true`).out;
   assert.match(gone, /log kept/);
   const again = rollout("install", b, { input: TOKEN, timeoutMs: 1500 * SECOND });
   assert.equal(again.status, 0, again.out.slice(-3000));
-  assert.match(rollout("prove", b, { timeoutMs: 600 * SECOND }).out, /Proved\./, "the reinstalled route proves again");
+  const reproved = rollout("prove", b, { timeoutMs: 600 * SECOND });
+  if (!/Proved\./.test(reproved.out)) {
+    // The guest's own stop status is all the proof gives; the VM's memory and journal say why.
+    console.error(ssh("free -m; sudo dmesg | grep -i 'out of memory\\|killed process' | tail -5; sudo journalctl -u 'tuber-build-check@*' -n 30 --no-pager; ls -la /var/lib/tuber-build-vm").out);
+  }
+  assert.match(reproved.out, /Proved\./, "the reinstalled route proves again");
   assert.equal(ssh("sudo grep -c '^TUBER_BUILD\\|^TUBER_PUBLISH' /etc/tuber/tuber.env || true").out.trim(), "0", "a reinstall leaves the route off");
 
   // The token is in no output, and in no file the crew can read.
