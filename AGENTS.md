@@ -20,14 +20,28 @@ the tests; `npm run build` only builds.
   browser service. With no usable model, a trial, or nothing verified, the dated
   item list is sent instead; there is no provider fallback. The same writer, with
   the same checks, also summarizes one release's notes for `release_notes`.
-- The chat model never edits the briefings and never sends one. Its
+- The tool route's model never edits the briefings and never sends one. Its
   `propose_briefing_change` and `run_briefing` only put a question; a change or a
   one-off run happens only when the owner's own next typed message is yes, and a
   forwarded or inline-bot message can neither propose nor confirm. A source is saved
   only when it is an https address on a public host that answers with dated items.
   Lookups (`latest_version`, `release_notes`, `advisories`) are answered as code
-  wrote them; the chat model sees only identifiers, titles, versions, dates and links.
+  wrote them; the tool route's model sees only identifiers, titles, versions, dates and links.
 - yt-dlp, Deno and ffmpeg run with no token or key in their environment.
+- Chat has two routes. A message that may ask Tuber to act or look up a project goes
+  first to the tool route, whose model sees only that one message: no earlier turn,
+  briefing text or confirmation. When that model calls no tool, the same message goes
+  on to the chat route. Every other message goes there directly. The chat route's model
+  has no tools and sees only recalled context that code chose: the recent exchanges
+  and the newest delivered briefing, with up to two older ones the conversation asked about (their claims and recorded source outcomes, never
+  fetched bodies), each with when it was observed, at most 8 KiB; code names only what
+  a message names exactly (a reply's target, a briefing by name or day). Context is kept
+  for 12 exchanges and 24 hours, scoped to one provider: `/new` and a provider change
+  clear it, and nothing carries to another provider. A yes or no that answers a
+  confirmation question is never kept as conversation. What a request saved or looked
+  up is kept as the owner's message plus the titles, versions, dates, advisory numbers
+  and links code wrote from the tool's result, never a summary, article text or a
+  question waiting for a yes.
 - Inbox items are never promoted by the agent.
 - A web page is opened only by the browser service, never in the process that
   holds the tokens.

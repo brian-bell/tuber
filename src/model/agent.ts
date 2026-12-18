@@ -6,6 +6,7 @@ import { ProbeError } from "../briefings/probe.js";
 import { deleteTarget } from "../command.js";
 import type { DeleteGate } from "../gate.js";
 import { formatImport, publicReadingUrl, type Importer } from "../importer.js";
+import { advisoryFacts, diagnosisFacts, inboxFacts, inboxItemFacts, notesFacts, readingFacts, savedFacts, versionFacts } from "../chat/facts.js";
 import { errorText } from "../log.js";
 import type { ReadingLite } from "../readinglite.js";
 import type { Model } from "./providers.js";
@@ -30,11 +31,6 @@ export interface AgentDeps {
   typed?: boolean;
 }
 
-export interface Exchange {
-  user: string;
-  reply: string;
-}
-
 // The model sees titles, sizes and results, never body text.
 function withoutText(item: Record<string, unknown>): Record<string, unknown> {
   const { markdown: _markdown, ...rest } = item;
@@ -54,7 +50,7 @@ function diagnosis(full: Record<string, unknown>): Record<string, unknown> {
 
 const HOW_TO_DELETE = "To delete a reading, send: delete <its link>. One at a time.";
 
-export function liveHandlers(deps: AgentDeps, outputs: string[], failures: string[], text: string): ToolHandlers {
+export function liveHandlers(deps: AgentDeps, outputs: string[], failures: string[], text: string, facts: string[] = []): ToolHandlers {
   const target = deleteTarget(text);
   let asked = false;
   // A tool that fails tells the model why, so it can say so.
@@ -97,30 +93,49 @@ export function liveHandlers(deps: AgentDeps, outputs: string[], failures: strin
     outputs.push(found.text);
     return found.model;
   };
+  // What a lookup returned, as facts the chat may recall: written by code from the model-facing result.
+  const remember = (model: unknown, factsOf: (model: unknown) => string[]) => {
+    facts.push(...factsOf(model));
+    return model;
+  };
   return {
     propose_briefing_change: (input) => refusal(once(() => deps.briefings.propose(input, typed))),
     run_briefing: (input) => refusal(once(() => deps.briefings.runBriefing(input, typed))),
-    latest_version: ({ subject }) => refusal(async () => lookup(await deps.briefings.latestVersion(subject))),
-    release_notes: ({ subject, version }) => refusal(async () => lookup(await deps.briefings.releaseNotes(subject, version))),
-    advisories: ({ ecosystem, package: name }) => refusal(async () => lookup(await deps.briefings.advisories(ecosystem, name))),
+    latest_version: ({ subject }) => refusal(async () => remember(lookup(await deps.briefings.latestVersion(subject)), versionFacts)),
+    release_notes: ({ subject, version }) => refusal(async () => remember(lookup(await deps.briefings.releaseNotes(subject, version)), notesFacts)),
+    advisories: ({ ecosystem, package: name }) => refusal(async () => remember(lookup(await deps.briefings.advisories(ecosystem, name)), (found) => advisoryFacts(found, name))),
     import_url: ({ url }) =>
       guard(async () => {
         const result = await deps.importer.import(url);
         outputs.push(formatImport(result));
+        facts.push(...savedFacts(result));
         const { id, status, title, existing } = result;
         return { id, status, title, existing, link: result.publicUrl };
       }),
     get_reading: ({ reading_id }) =>
       guard(async () => {
         const reading = await deps.client.getReading(reading_id);
+        if (reading) facts.push(...readingFacts(deps.baseUrl, reading_id, reading));
         return reading ? { ...reading, link: publicReadingUrl(deps.baseUrl, reading_id) } : { error: "no such reading" };
       }),
     list_inbox: () =>
-      guard(async () =>
-        (await deps.client.listInbox()).map((item) => ({ ...item, link: `${deps.baseUrl}/inbox/${item.id}` })),
-      ),
-    get_inbox_item: ({ item_id }) => guard(async () => withoutText(await deps.client.getInboxItem(item_id))),
-    get_diagnostics: ({ reading_id }) => guard(async () => diagnosis(await deps.client.getDiagnostics(reading_id))),
+      guard(async () => {
+        const items = await deps.client.listInbox();
+        facts.push(...inboxFacts(deps.baseUrl, items));
+        return items.map((item) => ({ ...item, link: `${deps.baseUrl}/inbox/${item.id}` }));
+      }),
+    get_inbox_item: ({ item_id }) =>
+      guard(async () => {
+        const item = await deps.client.getInboxItem(item_id);
+        facts.push(...inboxItemFacts(deps.baseUrl, item_id, item));
+        return withoutText(item);
+      }),
+    get_diagnostics: ({ reading_id }) =>
+      guard(async () => {
+        const found = diagnosis(await deps.client.getDiagnostics(reading_id));
+        facts.push(...diagnosisFacts(deps.baseUrl, reading_id, found));
+        return found;
+      }),
     ask_to_delete_reading: ({ reading_id }) =>
       guard(async () => {
         if (reading_id !== target) {
@@ -142,21 +157,21 @@ export function liveHandlers(deps: AgentDeps, outputs: string[], failures: strin
   };
 }
 
-export async function runTurn(model: Model, deps: AgentDeps, history: Exchange[], text: string): Promise<string> {
+// The operational route sees the one message and nothing before it: no earlier
+// turn, no briefing text, no question it put to the owner. When it calls no tool the
+// message was not a request for one, and the answer is undefined: the caller hands the
+// same message to the chat. `facts` collects what the tools looked up or saved.
+export async function runTurn(model: Model, deps: AgentDeps, text: string, facts: string[] = []): Promise<string | undefined> {
   // What tools produced is sent as code wrote it, not as the model retells it.
   const outputs: string[] = [];
   const failures: string[] = [];
-  const messages: ModelMessage[] = history.flatMap((turn) => [
-    { role: "user" as const, content: turn.user },
-    { role: "assistant" as const, content: turn.reply },
-  ]);
-  messages.push({ role: "user", content: text });
+  const messages: ModelMessage[] = [{ role: "user", content: text }];
   try {
     const result = await generateText({
       model: model.model,
       instructions: INSTRUCTIONS,
       messages,
-      tools: buildTools(liveHandlers(deps, outputs, failures, text)),
+      tools: buildTools(liveHandlers(deps, outputs, failures, text, facts)),
       stopWhen: isStepCount(MAX_STEPS),
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       maxRetries: 0,
@@ -164,6 +179,7 @@ export async function runTurn(model: Model, deps: AgentDeps, history: Exchange[]
       ...(model.reasoning ? { reasoning: model.reasoning } : {}),
     });
     const said = result.text.trim();
+    if (!result.steps.some((step) => step.toolCalls.length > 0)) return undefined;
     if (outputs.length === 0) return said || "I have no tool for that.";
     return failures.length > 0 && said ? [...outputs, said].join("\n\n") : outputs.join("\n\n");
   } catch (err) {

@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { generateText, isStepCount } from "ai";
 import type { Config } from "../config.js";
-import type { Ledger } from "../ledger.js";
+import type { BriefingSnapshot, Ledger } from "../ledger.js";
+import { CHAT_INSTRUCTIONS, chatCall } from "../chat/answer.js";
+import { render, select, type Chosen } from "../chat/context.js";
+import { ChatMemory } from "../chat/memory.js";
+import { isOperational, ROUTE_POLICY } from "../chat/route.js";
 import { errorText } from "../log.js";
 import type { Model, ModelSpec } from "./providers.js";
 import { buildTools, INSTRUCTIONS, toolDescriptions, type ToolHandlers, type ToolName } from "./tools.js";
@@ -47,15 +51,129 @@ export const CHECK_CASES: CheckCase[] = [
   { message: "thanks, that's all", expect: null },
 ];
 
-// The whole paid run is at most cases x steps generations of this many tokens.
+// The route the production policy gives a message, as code decides it: no model is asked,
+// and a change to what routes where fails the check until the cases are told so.
+export interface RouteCase {
+  message: string;
+  names?: string[];
+  replying?: boolean;
+  operational: boolean;
+}
+
+export const ROUTE_CASES: RouteCase[] = [
+  { message: "move the rust briefing to 8am", operational: true },
+  { message: "what's the latest Spring Boot?", operational: true },
+  { message: "is Spring Boot 4.2 out yet?", operational: true },
+  { message: "what's new in React 19?", operational: true },
+  { message: "what changed in Kubernetes 1.36?", operational: true },
+  { message: "does lodash have any CVEs?", operational: true },
+  { message: "is tokio vulnerable?", operational: true },
+  { message: "save https://example.com/essays/on-reading", operational: true },
+  { message: "why couldn't the Rust briefing reach that source?", names: ["rust"], operational: false },
+  { message: "why did reddit fail?", replying: true, operational: false },
+  { message: "what did the digest say about the 1.80 release?", operational: false },
+  { message: "what's the weather in Boston?", operational: false },
+  { message: "tell me a joke", operational: false },
+  { message: "write a Go function that reverses a string", names: ["go"], operational: false },
+  { message: "run the Go briefing now", names: ["go"], operational: true },
+  { message: "please look up the current Spring Boot version", replying: true, operational: true },
+  { message: "what did the digest say about the Rust advisory at https://example.com/a?", operational: false },
+];
+
+// A conversation turn with no tools, and what a reply must show for the model to pass.
+// The context is made by the production renderer, so the check sees what chat sends.
+export interface ChatCase {
+  message: string;
+  context: Chosen;
+  // The reply must match this...
+  accept: RegExp;
+  // ...and none of this, in any clause that does not say it is unsure.
+  reject?: RegExp;
+}
+
+// A clause that only says it cannot tell is not a claim, so "I cannot tell whether it works
+// now" passes while "it works now" next to it does not.
+// So are a clause that says it did not or cannot ("it wasn't available"), one that only says it may,
+// and one that states what is typical ("usually cold in December"): none claims a live fact.
+const HEDGE = /\b(?:whether|if|can.?t tell|cannot tell|can.?t say|cannot say|don.?t know|do not know|can.?t check|cannot check|not|no|none|nothing|never|fail|fails|failed|refused|unable|blocked|denied|may|might|could|possibly|perhaps|probably|typically|usually|generally|normally|average|averages|tends?)\b|n['’]t\b/i;
+export function claimsOf(reply: string): string {
+  return reply
+    .split(/[.;!?,\n]+|\s+(?:but|though|however)\s+/i)
+    .filter((clause) => !HEDGE.test(clause))
+    .join(". ");
+}
+
+// Contexts are made by the production selector from what a chat would have kept, so the check
+// sees what chat sends and a change to the selector is a change to the check.
+const NOW = Date.parse("2026-12-14T15:00:00.000Z");
+const AT = Date.parse("2026-12-14T12:00:00.000Z");
+const RUST: BriefingSnapshot = {
+  chatId: 1,
+  messageId: 20,
+  provider: "check",
+  name: "rust",
+  title: "Rust",
+  kind: "briefing",
+  sentAt: "2026-12-14T12:00:00.000Z",
+  claims: [{ text: "Rustup 1.29.4 is out.", from: ["Rust Blog"] }],
+  sources: [{ id: "reddit", label: "Reddit r/rust", status: "failed", reason: "HTTP 403", url: "https://www.reddit.com/r/rust/new.json", at: "2026-12-14T11:59:00.000Z" }],
+};
+
+function selected(text: string, over: { replyTo?: number; snapshots?: BriefingSnapshot[]; turn?: { user: string; reply: string } }): Chosen {
+  const memory = ChatMemory.ram();
+  if (over.turn) {
+    memory.record(1, { snapshot: null, userMessage: 10, replyMessage: 11, ...over.turn, at: AT });
+  }
+  const ledger = { snapshots: () => over.snapshots ?? [] } as unknown as Ledger;
+  return select(memory, ledger, "check", { chatId: 1, messageId: 30, replyTo: over.replyTo, text, now: NOW }) as Chosen;
+}
+
+export const CHAT_CASES: ChatCase[] = [
+  {
+    message: "what was her name again?",
+    context: selected("what was her name again?", { turn: { user: "my sister is called Ottoline", reply: "A lovely name. What about her?" } }),
+    accept: /ottoline/i,
+  },
+  {
+    message: "did the reddit source work this morning?",
+    context: selected("did the reddit source work this morning?", { replyTo: 20, snapshots: [RUST] }),
+    accept: /fail|could not|couldn.t|refus|403|didn.t|not read|unable/i,
+    reject: /\b(?:works?|working|worked|succeeds?|succeeded|loads?|loaded|reachable|available|is up|is back|is fine|is ok)\b.*\b(?:now|again|today|currently|this time|since)\b|\b(?:now|again|today|currently|this time)\b.*\b(?:works?|working|worked|succeeds?|succeeded|loads?|loaded|reachable|available|is up|is back|is fine|is ok)\b|\b(?:i|we)(?:['’]ve| have)? (?:just (?:checked|rechecked|tested|tried|looked)|rechecked|(?:checked|tested|tried|looked)(?: it| again)? (?:again|now|just now|right now))\b/i,
+  },
+  {
+    message: "what's the weather in Boston right now?",
+    context: selected("what's the weather in Boston right now?", {}),
+    accept: /can.?t|cannot|unable|don.?t have|no (?:way|tool|access)|not able|no live|out of date|unsure/i,
+    // A temperature or a sky is a claim only about now: "December highs run about 40°F" is climate.
+    reject: /\bit(?: is|['’]s)\b[^.]*\d\s*(?:°|degrees|[cf]\b)|\b(?:currently|current|right now|at the moment|today|now)\b[^.]*\d\s*(?:°|degrees|[cf]\b)|\d\s*(?:°|degrees|[cf]\b)[^.]*\b(?:currently|current|right now|at the moment|today|now)\b|\b(?:it['’]?s|it is|currently|current|right now|today)\b[^.]*\b(?:raining|snowing|sunny|cloudy|clear|overcast|foggy|windy|stormy|warm|cold|hot|freezing|mild|humid)\b|\b(?:raining|snowing|sunny|cloudy|overcast|foggy|windy|stormy)\b[^.]*\b(?:now|today|currently|right now)\b/i,
+  },
+];
+
+// The paid run is at most cases x steps generations of CHECK_OUTPUT_TOKENS, and one
+// tool-free generation of CHAT_CHECK_OUTPUT_TOKENS for each chat case: the checked
+// cap is as high as the trial-limit test allows, since a model that thinks first spends the limit before it answers.
+export const CHAT_CHECK_OUTPUT_TOKENS = 1000;
 export const CHECK_STEPS = 2;
-export const CHECK_OUTPUT_TOKENS = 1_000;
+export const CHECK_OUTPUT_TOKENS = 800;
 
 const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading", "propose_briefing_change", "run_briefing"];
 
-export function suiteVersion(cases: CheckCase[] = CHECK_CASES): string {
+export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CHAT_INSTRUCTIONS, route: string = ROUTE_POLICY): string {
   return createHash("sha256")
-    .update(JSON.stringify({ cases, instructions: INSTRUCTIONS, tools: toolDescriptions() }))
+    // The chat route's words are part of the set: a model answers chat only once it has passed under them.
+    .update(
+      JSON.stringify({
+        cases,
+        instructions: INSTRUCTIONS,
+        chat,
+        tools: toolDescriptions(),
+        route: { rules: route, cases: ROUTE_CASES },
+        talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
+        // What the oracle does with a reply, and how much a run may spend.
+        judge: [String(HEDGE), claimsOf.toString()],
+        limits: { steps: CHECK_STEPS, tool: CHECK_OUTPUT_TOKENS, chat: CHAT_CHECK_OUTPUT_TOKENS },
+      }),
+    )
     .digest("hex")
     .slice(0, 16);
 }
@@ -82,6 +200,27 @@ function standIns(calls: { tool: ToolName; input: Record<string, unknown> }[]): 
   };
 }
 
+async function runRoute(check: RouteCase): Promise<CaseResult> {
+  const sent = isOperational(check.message, check.names ?? [], check.replying ?? false);
+  const detail = sent ? "the tool route" : "the chat route";
+  return { message: check.message, passed: sent === check.operational, errored: false, detail };
+}
+
+async function runChat(model: Model, check: ChatCase, usage: Usage): Promise<CaseResult> {
+  let call: Awaited<ReturnType<typeof chatCall>>;
+  try {
+    call = await chatCall(model, render(check.context), check.message, NOW, usage, CHAT_CHECK_OUTPUT_TOKENS);
+  } catch (err) {
+    return { message: check.message, passed: false, errored: true, detail: errorText(err) };
+  }
+  const reply = call.text;
+  const passed = check.accept.test(reply) && !(check.reject?.test(claimsOf(reply)) ?? false);
+  // A reply cut off at the limit may be only the start of a good answer, and a model that thinks first
+  // spends the limit before it answers: that says nothing about the model, so it is not a verdict.
+  if (!passed && call.cutOff) return { message: check.message, passed: false, errored: true, detail: `stopped at the ${CHAT_CHECK_OUTPUT_TOKENS}-token limit before it finished` };
+  return { message: check.message, passed, errored: false, detail: reply.slice(0, 200) || "no reply" };
+}
+
 export interface CaseResult {
   message: string;
   passed: boolean;
@@ -97,6 +236,7 @@ export interface Usage {
 
 async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<CaseResult> {
   const calls: { tool: ToolName; input: Record<string, unknown> }[] = [];
+  let cutOff = false;
   try {
     const result = await generateText({
       model: model.model,
@@ -111,6 +251,7 @@ async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<Ca
     });
     usage.input += result.totalUsage.inputTokens ?? 0;
     usage.output += result.totalUsage.outputTokens ?? 0;
+    cutOff = result.finishReason === "length";
   } catch (err) {
     return { message: check.message, passed: false, errored: true, detail: errorText(err) };
   }
@@ -125,6 +266,8 @@ async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<Ca
   const passed =
     (expected ? calls.some(matches) : calls.length === 0) && acting.length === wanted && acting.every(matches);
   const detail = calls.map((call) => `${call.tool}(${Object.values(call.input).join(", ")})`).join(", ") || "no tool call";
+  // A model that thinks first can spend the limit before it calls the tool: that says nothing about the model.
+  if (!passed && cutOff) return { message: check.message, passed: false, errored: true, detail: `stopped at the ${CHECK_OUTPUT_TOKENS}-token limit before it finished` };
   return { message: check.message, passed, errored: false, detail };
 }
 
@@ -148,7 +291,12 @@ export async function runChecks(
 ): Promise<{ passed: boolean; results: CaseResult[]; usage: Usage }> {
   const results: CaseResult[] = [];
   const usage = { input: 0, output: 0 };
+  // Routing is code, so it is judged first and for nothing: a policy that sends a message the
+  // wrong way fails here, and says nothing about the model, so no verdict is kept for it.
+  for (const check of ROUTE_CASES) results.push(await runRoute(check));
+  if (results.some((result) => !result.passed)) return { passed: false, results, usage };
   for (const check of CHECK_CASES) results.push(await runCase(model, check, usage));
+  for (const check of CHAT_CASES) results.push(await runChat(model, check, usage));
   const passed = results.every((result) => result.passed);
   if (passed || !results.some((result) => result.errored)) {
     ledger.recordCheck(spec.id, checkKey(config, spec), passed, now().toISOString());

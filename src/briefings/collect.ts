@@ -20,6 +20,8 @@ export interface SourceOutcome {
   items: RawItem[];
   // Set when the source gave nothing.
   error?: SourceError;
+  // When this source's own read finished, not when the whole collection did.
+  at?: string;
 }
 
 async function pool<T, R>(list: T[], size: number, work: (entry: T) => Promise<R>): Promise<R[]> {
@@ -38,10 +40,12 @@ async function pool<T, R>(list: T[], size: number, work: (entry: T) => Promise<R
 
 export async function collect(def: BriefingDef, deps: ReadDeps): Promise<SourceOutcome[]> {
   return pool(def.sources, PARALLEL, async (source): Promise<SourceOutcome> => {
+    const stamp = () => (deps.now?.() ?? new Date()).toISOString();
     try {
-      return { source, items: await readSource(source, deps) };
+      const items = await readSource(source, deps);
+      return { source, items, at: stamp() };
     } catch (err) {
-      return { source, items: [], error: err instanceof SourceError ? err : new SourceError("not readable") };
+      return { source, items: [], error: err instanceof SourceError ? err : new SourceError("not readable"), at: stamp() };
     }
   });
 }

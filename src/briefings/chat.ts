@@ -1,5 +1,5 @@
 // What the owner can do with the briefings from Telegram: the fixed /brief
-// commands, the proposals the chat model may make, the briefings sent on request
+// commands, the proposals the tool route's model may make, the briefings sent on request
 // and the release and security lookups. The model never edits the ledger and
 // never sends a briefing: it names a change, code checks and shows it, and only
 // the owner's typed yes applies it.
@@ -58,9 +58,11 @@ export interface ChatBriefingDeps {
   resolve?: ProbeDeps["resolve"];
   now: () => Date;
   gate: ChangeGate;
+  // The key a briefing is kept under for a chat (chat/scope.ts).
+  scope: (chatId: number) => string;
 }
 
-// What the chat model may name; code does the rest.
+// What the tool route's model may name; code does the rest.
 export interface Proposal {
   action: "set_time" | "turn_on" | "turn_off" | "add_source" | "remove_source" | "set_scope" | "remove" | "add_briefing";
   name: string;
@@ -221,7 +223,7 @@ export class BriefingChat {
     }
   }
 
-  // What the chat model asked for in plain words becomes a question; nothing is
+  // What the tool route's model asked for in plain words becomes a question; nothing is
   // changed until the owner says yes.
   async propose(input: Proposal, typed: boolean): Promise<string> {
     if (!typed) throw new ChangeError(NOT_TYPED);
@@ -277,7 +279,7 @@ export class BriefingChat {
   // --- running --------------------------------------------------------------
 
   private briefDeps(): BriefDeps {
-    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), now: this.deps.now };
+    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), now: this.deps.now, ...(this.deps.ownerId !== undefined ? { scope: this.deps.scope(this.deps.ownerId) } : {}) };
   }
 
   // Sends one briefing now and leaves its record, as the timer's run does.

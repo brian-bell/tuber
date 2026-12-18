@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { BuildService } from "./build/service.js";
 import { BriefingChat, NOT_TYPED } from "./briefings/chat.js";
-import { briefingWriter } from "./briefings/model.js";
+import { briefingScope, briefingWriter } from "./briefings/model.js";
 import type { ProbeDeps } from "./briefings/probe.js";
 import { ChangeGate } from "./briefings/gate.js";
 import { parseCommand, type Command } from "./command.js";
@@ -11,9 +11,15 @@ import { expiryWarning } from "./expiry.js";
 import type { DeleteGate } from "./gate.js";
 import type { Mailbox } from "./gmail.js";
 import { formatImport, type Importer } from "./importer.js";
-import type { Ledger } from "./ledger.js";
+import type { BriefingSnapshot, Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
-import { runTurn, type AgentDeps, type Exchange } from "./model/agent.js";
+import { chatTurn } from "./chat/answer.js";
+import { factsReply, savedFacts } from "./chat/facts.js";
+import { pickOffered, render, select } from "./chat/context.js";
+import { ChatMemory, type Guard } from "./chat/memory.js";
+import { chatScope, reconcileChat } from "./chat/scope.js";
+import { isOperational } from "./chat/route.js";
+import { runTurn, type AgentDeps } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
 import { SkillError } from "./skills/runtime.js";
@@ -41,9 +47,16 @@ model: which model reads your messages; model <provider:name> changes it
 /skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
 /build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>, /build diff <id>; where publishing is on, /build publish <id> <start of its digest> opens one draft pull request
 /brief: the briefings, when they go out, and how to change them; or just say it, like "move Rust to 8am"
-Anything else goes to the model.`;
+/new: start a fresh conversation; I forget what we said and drop any question waiting for a yes
+Anything else is a conversation with the model; reply to a briefing to ask about it.`;
 
-const HISTORY = 6;
+// What the chat did with a message: what to send, and how to remember it once it is sent.
+interface Answer {
+  text: string;
+  remember?: (replyMessage: number) => void;
+}
+
+const CONFIRMATION = /^(yes|no)[.!]*$/i;
 
 export interface BotDeps {
   config: Config;
@@ -76,10 +89,21 @@ class NotSetUp extends SetupFault {
   }
 }
 
+interface Waiting {
+  chatId: number;
+  scope: string;
+  text: string;
+  offered: BriefingSnapshot[];
+}
+
 export class Bot {
-  private readonly history: Exchange[] = [];
-  // Moves when the provider does, so a reply still on its way stays behind.
-  private conversation = 0;
+  // Recent exchanges; see chat/memory.ts.
+  private readonly memory: ChatMemory;
+  // The question back "Which briefing do you mean?" waits here for the very next message, which takes it.
+  // Its scope is the conversation it was put in, so a provider change in between leaves it unanswered.
+  private waiting: Waiting | undefined;
+  // The ledger's own conversation store, which expiry and /new reach whatever the memory setting is.
+  private readonly disk: ChatMemory;
   // Everything but plain imports runs one at a time, so the delete question a
   // "yes" answers is always the last one the owner was shown.
   private queue: Promise<unknown> = Promise.resolve();
@@ -95,6 +119,9 @@ export class Bot {
 
   constructor(private readonly deps: BotDeps) {
     const { config, ledger, chat, ownerId, web } = deps;
+    this.disk = new ChatMemory(ledger.database);
+    this.memory = config.chatMemory === "ram" ? ChatMemory.ram() : this.disk;
+    reconcileChat(config, ledger);
     this.briefings = new BriefingChat({
       ledger,
       chat,
@@ -106,6 +133,7 @@ export class Bot {
       ...(web?.resolve ? { resolve: web.resolve } : {}),
       now: () => new Date(this.now),
       gate: this.changes,
+      scope: (chatId) => briefingScope(config, ledger, chatId),
     });
   }
 
@@ -160,6 +188,9 @@ export class Bot {
 
   private async respond(message: TelegramMessage, command: Command, intake: string | undefined): Promise<void> {
     const chatId = message.chat.id;
+    // Any message, of whatever kind, takes the waiting question: only the very next one can answer it.
+    const waiting = this.waiting;
+    this.waiting = undefined;
     try {
       if (command.kind !== "import" && command.kind !== "repair") {
         // Only the owner's own typing says yes to a deletion or a change: a
@@ -170,14 +201,15 @@ export class Bot {
         if (answered !== null || decided !== null) return void (await this.deps.chat.sendMessage(chatId, (answered ?? decided)!));
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
-      await this.run(chatId, command, intake, message.message_id);
+      await this.run(chatId, command, intake, message, waiting);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
       await this.deps.chat.sendMessage(chatId, `That failed: ${errorText(err)}`).catch((sendErr) => log(errorText(sendErr)));
     }
   }
 
-  private async run(chatId: number, command: Command, intake: string | undefined, messageId: number): Promise<void> {
+  private async run(chatId: number, command: Command, intake: string | undefined, message: TelegramMessage, waiting: Waiting | undefined): Promise<void> {
+    const messageId = message.message_id;
     const send = (text: string) => this.deps.chat.sendMessage(chatId, text);
     switch (command.kind) {
       case "help":
@@ -185,6 +217,13 @@ export class Bot {
         return;
       case "status":
         await send(await this.status());
+        return;
+      case "new":
+        // Any message has already closed a waiting question before it gets here.
+        this.memory.clear();
+        // In RAM mode what an earlier disk run left is part of the conversation too.
+        this.disk.clear();
+        await send("Started a new conversation. I no longer carry what we said before; the briefings I sent stay available to reply to.");
         return;
       case "sweep":
         await send(await this.sweepNow());
@@ -223,24 +262,34 @@ export class Bot {
         return;
       }
       case "import": {
-        const conversation = this.conversation;
+        // Imports run beside the queue, so what is kept is held to the conversation they began in.
+        const guard = this.begin(chatId);
+        const facts: string[] = [];
+        let last = 0;
         for (const url of command.urls) {
           try {
-            const reply = formatImport(await this.deps.importer.import(url));
-            if (conversation === this.conversation) this.remember(url, reply);
-            await send(reply);
+            const result = await this.deps.importer.import(url);
+            facts.push(...savedFacts(result));
+            last = await send(formatImport(result));
           } catch (err) {
-            await send(`Could not import ${url}: ${errorText(err)}`);
+            last = await send(`Could not import ${url}: ${errorText(err)}`);
           }
         }
+        if (guard && isTyped(message) && facts.length > 0) this.rememberFacts(message, textOf(message), facts, last, guard);
         return;
       }
       case "free": {
-        const reply = await this.think(command.text, command.typed !== false);
-        const sent = await send(reply);
+        const answer = await this.think(message, command.text, command.typed !== false, waiting);
+        const sent = await send(answer.text);
         // A tool in this reply may have asked the delete question or a briefing one.
         this.deps.gate.asked(sent);
         this.changes.asked(sent);
+        // The reply is out: a failure to keep it is not a failure to answer.
+        try {
+          answer.remember?.(sent);
+        } catch (err) {
+          log(`could not keep the exchange in the conversation: ${errorText(err)}`);
+        }
         return;
       }
     }
@@ -258,6 +307,7 @@ export class Bot {
     if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel" || command.action === "publish")) command = { kind: "build", action: "forwarded" };
     if (!typed && command.kind === "brief" && !["list", "show", "log", "usage"].includes(command.brief.action)) command = { kind: "brief", brief: { action: "forwarded" } };
     if (!typed && command.kind === "delete") command = { kind: "delete", id: command.id, typed: false };
+    if (!typed && command.kind === "new") command = { kind: "free", text: textOf(message), typed: false };
     if (!typed && command.kind === "free") command = { kind: "free", text: command.text, typed: false };
     return command;
   }
@@ -357,19 +407,76 @@ export class Bot {
     return lines.join("\n") || "Nothing new in your inbox.";
   }
 
-  private async think(text: string, typed: boolean): Promise<string> {
+  private async think(message: TelegramMessage, text: string, typed: boolean, waiting: Waiting | undefined): Promise<Answer> {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
     if (spec && this.qualifying.has(spec.id)) {
-      return `Model unavailable: ${spec.id} is still being checked. Links still import.`;
+      return { text: `Model unavailable: ${spec.id} is still being checked. Links still import.` };
     }
     if (!spec || !usableModel(config, ledger)) {
-      return `Model unavailable: ${modelLine(config, ledger)}. Links still import.`;
+      return { text: `Model unavailable: ${modelLine(config, ledger)}. Links still import.` };
     }
     log(`answering with ${spec.id}`);
-    const reply = await runTurn(this.model(spec), this.agentDeps(typed), this.history, text);
-    this.remember(text, reply);
-    return reply;
+    // Nothing said under another provider is carried to this one, even after a restart or a switch back.
+    const scope = chatScope(config, ledger, message.chat.id, spec.provider);
+    this.memory.scope(scope);
+    const guard: Guard = { epoch: this.memory.epoch, scope };
+    // A request to act goes first to the model that has tools, with that one message. When it
+    // calls no tool the message was not one, and the same message goes on to the chat.
+    if (isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
+      const facts: string[] = [];
+      const done = await runTurn(this.model(spec), this.agentDeps(typed), text, facts);
+      if (done !== undefined) return { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) };
+    }
+    return this.converse(message, text, spec, scope, typed, waiting, guard);
+  }
+
+  // What Tuber saved or looked up, as the facts a later question may lean on: the person's own message
+  // and titles, versions, dates, advisory numbers and links, never a summary or a question waiting for yes.
+  private rememberFacts(message: TelegramMessage, text: string, facts: string[], replyMessage: number, guard: Guard): void {
+    this.memory.record(message.chat.id, { snapshot: null, userMessage: message.message_id, replyMessage, user: text, reply: factsReply(facts), at: this.now }, guard);
+  }
+
+  // The conversation a slow answer began in, or none when no model is set up to hold one.
+  private begin(chatId: number): Guard | undefined {
+    const { config, ledger } = this.deps;
+    const spec = parseSpec(activeModel(config, ledger));
+    if (!spec || !usableModel(config, ledger)) return undefined;
+    const scope = chatScope(config, ledger, chatId, spec.provider);
+    this.memory.scope(scope);
+    return { epoch: this.memory.epoch, scope };
+  }
+
+  // The conversation: no tools, and the recent conversation with the newest briefing.
+  private async converse(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean, waiting: Waiting | undefined, guard: Guard): Promise<Answer> {
+    const { ledger } = this.deps;
+    const now = this.now;
+    const chatId = message.chat.id;
+    // The answer to "Which briefing do you mean?" settles the question that was put, not a new one.
+    const pick = waiting && waiting.chatId === chatId && waiting.scope === scope ? pickOffered(waiting.offered, message.reply_to_message?.message_id, text) : undefined;
+    const said = pick && waiting ? waiting.text : text;
+    const chosen = select(this.memory, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text: said, now, ...(pick ? { pick } : {}) });
+    if ("ask" in chosen) {
+      this.waiting = { chatId, scope, text: said, offered: chosen.offered };
+      return { text: chosen.ask };
+    }
+    let reply: string;
+    try {
+      reply = await chatTurn(this.model(spec), render(chosen), said, now);
+    } catch (err) {
+      // No other provider is tried: which company sees the conversation is the owner's choice.
+      return { text: `Model unavailable: ${errorText(err)}` };
+    }
+    if (!reply) return { text: "I have no answer for that." };
+    return {
+      text: reply,
+      remember: (replyMessage) => {
+        // A yes or no that continues no conversation, with no question waiting for it, is not part
+        // of one; neither is what was forwarded or composed by an inline bot: it is not their typing.
+        if (!typed || (chosen.turns.length === 0 && CONFIRMATION.test(said.trim()))) return;
+        this.memory.record(chatId, { snapshot: chosen.picked?.messageId ?? null, userMessage: message.message_id, replyMessage, user: said, reply, at: now }, guard);
+      },
+    };
   }
 
   private repairer(): Repairer {
@@ -384,11 +491,6 @@ export class Bot {
         (spec) => this.model(spec),
       ),
     });
-  }
-
-  private remember(user: string, reply: string): void {
-    this.history.push({ user, reply });
-    while (this.history.length > HISTORY) this.history.shift();
   }
 
   private async chooseModel(wanted: string | undefined): Promise<string> {
@@ -406,13 +508,11 @@ export class Bot {
           .join("\n")}`;
       }
     }
-    // What one company was told is not sent on to another.
+    // What one company was told is not sent on to another: the setting change clears what the
+    // ledger holds and moves the scope, which clears the RAM store at the next message.
     const switched = parseSpec(activeModel(config, ledger))?.provider !== spec.provider;
-    if (switched) {
-      this.history.length = 0;
-      this.conversation += 1;
-    }
     ledger.setSetting("model", spec.id);
+    reconcileChat(config, ledger);
     return `Model: ${spec.id}${switched ? ". This starts a new conversation." : ""}`;
   }
 
@@ -447,6 +547,17 @@ export class Bot {
     this.deps.ledger.setSetting("expiry_warned", today);
   }
 
+  // What is kept is forgotten on schedule, not only when the next message happens to read it.
+  private sweepMemory(): void {
+    try {
+      this.memory.expire(this.now);
+      this.disk.expire(this.now);
+      this.deps.ledger.pruneSnapshots(this.now);
+    } catch (err) {
+      log(`could not expire the conversation: ${errorText(err)}`);
+    }
+  }
+
   async listen(signal: AbortSignal): Promise<void> {
     this.stopping = signal;
     // Not awaited: a slow or unreachable provider must not hold up links.
@@ -461,6 +572,7 @@ export class Bot {
       try {
         // A warning that cannot be sent must not stop the reading of messages.
         await this.warnAboutExpiry().catch((err) => log(`expiry warning failed: ${errorText(err)}`));
+        this.sweepMemory();
         // The first read does not wait for a message: the update that started this
         // version is waiting to hear that it can read.
         const updates = await this.deps.chat.getUpdates(offset, signal, ready ? undefined : 0);

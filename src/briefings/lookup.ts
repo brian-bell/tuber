@@ -1,5 +1,5 @@
 // Release and security lookups the owner asks for in the chat. Code reads the
-// services and writes the reply; the chat model is told only the identifiers,
+// services and writes the reply; the tool route's model is told only the identifiers,
 // titles, versions, dates and links, and never an advisory's or a release's text.
 import { markdownLink } from "../importer.js";
 import { USER_AGENT } from "../sources/web.js";
@@ -307,8 +307,9 @@ export function renderAdvisories(ecosystem: Ecosystem, name: string, result: Adv
   return [head, ...lines, ...missing].join("\n");
 }
 
-// What the chat model is told: identifiers, titles, dates and links.
+// What the tool route's model is told: identifiers, titles, dates and links.
 export const advisoriesForModel = (result: Advisories) => ({
   advisories: result.found.map((entry) => ({ ids: entry.ids, title: entry.title, date: entry.date, link: entry.url })),
+  reached: result.reached,
   notReached: result.notReached,
 });

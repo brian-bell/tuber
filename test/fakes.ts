@@ -176,8 +176,9 @@ export class FakeChat implements Chat {
     return [];
   }
 
-  async sendMessage(chatId: number, text: string, options: { plain?: boolean; html?: boolean } = {}): Promise<number> {
+  async sendMessage(chatId: number, text: string, options: { plain?: boolean; html?: boolean; ids?: number[] } = {}): Promise<number> {
     const messageId = ++this.messageId;
+    options.ids?.push(messageId);
     this.sent.push({ chatId, text, messageId, plain: options.plain === true, ...(options.html ? { html: true } : {}) });
     return messageId;
   }

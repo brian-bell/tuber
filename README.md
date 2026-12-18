@@ -34,6 +34,8 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
   it. Anything that is not one of these commands goes to that model. Changing
   the provider starts a new conversation, so what you told one company is not sent
   to another.
+- Ordinary messages are a conversation with that model, with no tools. See
+  [Conversation](#conversation). `/new` starts a fresh one.
 - `sweep` takes the newsletters out of your Gmail inbox now. `skip` shows and
   edits whose mail is left there, `keep` whose mail is always imported. See [Newsletters](#newsletters).
 - `/skill list` and `/skill run <name> <text>` list and run installed skills,
@@ -146,9 +148,40 @@ News and new GitHub repositories about its topic.
 `owner/name`), `release_notes` (summarized by the same tool-less writer and
 checked the same way) and `advisories` (GitHub advisories, OSV, the Go
 vulnerability database and RustSec) reply as code wrote them, with links. The
-chat model is told only identifiers, titles, versions, dates and links. The
+tool route's model is told only identifiers, titles, versions, dates and links. The
 check set has a case for each new tool, so each model passes its check again
 after this update.
+
+## Conversation
+
+A message that is not a command or a link is answered by a model with no tools, so
+it can talk but cannot import, delete or change anything, and it cannot look up live
+facts such as weather or scores; it says so. A message that may be a request to act
+or a lookup ("save this", "move Rust to 8am", "latest Spring Boot?") goes first to a
+model with tools, which sees only that one message. If it calls no tool, the same
+message is answered by the chat with its context, so a message sorted the wrong way
+still gets a real answer.
+
+Each briefing that goes out, on its timer or at your word, is indexed by its Telegram
+message number, with the claims it made, the sources they came from and what each
+source did when it was made (32 briefings, seven days). Reply to a briefing to ask
+about it, or name it ("the Rust digest", "today's digest"). With two that fit and
+nothing to tell them apart, Tuber asks which. A failure shown is the one recorded when
+the briefing was made, not a new check.
+
+Like any chat with a running context, every message carries the recent exchanges and the
+newest briefing of the last day, and with it up to two older ones the conversation asked about, and the model judges what matters. The conversation
+keeps 12 exchanges for 24 hours, on disk so a restart keeps them (`TUBER_CHAT_MEMORY=ram`
+keeps them in memory only). A request carries at most 8 KiB of it, each turn with the time
+it was said. A reply to one of Tuber's answers also names that answer. What a request
+saved or looked up stays as its title, version, date, advisory numbers and link, never
+a summary. `/new` clears it and any question waiting for a yes. A provider change clears
+it for good: nothing carries to another provider, even back again, and a change of the
+model setting made outside the chat does the same. The model check runs the tool cases,
+the routing policy (code, no model) and three tool-free chat cases through the same
+renderer and instructions chat uses, with its own output cap for each kind so the whole
+run stays under the trial limit; a change to any of them means each model passes its
+check again.
 
 ## Skills
 
@@ -343,11 +376,20 @@ machine's own loopback or private network addresses.
 The default is `anthropic:claude-opus-5-5` at low effort. `openai`, `google`,
 `xai` and one OpenAI-compatible address (`TUBER_COMPATIBLE_BASE_URL`) work the
 same way. A provider is offered only when its key is set and the model has passed
-`tuber-run check provider:model`, which asks it a fixed set of messages and
-looks at the tool it picks. There is no automatic fallback: if the model fails,
+`tuber-run check provider:model`. The check has three parts. A fixed set of
+messages is sent with the tools, and the tool the model picks is judged. The routing
+policy, which is code and decides which messages get tools, is run first, for free:
+if it sends a case the wrong way the check stops without asking the model. Then three
+conversation messages go to the model with no tools and the same context renderer and
+instructions chat uses, and the replies are judged: it must remember what was said,
+say a failed source failed when the briefing was made without claiming a new check,
+and not invent a live fact such as the weather. Tool and conversation calls have
+separate output caps so a trial's spending limit holds. A change to any case, the
+routing code or the instructions means each model passes its check again. There is no
+automatic fallback: if the model fails,
 the bot says so, and links still import.
 
-The model has fixed tools only. It has no shell, cannot send mail and cannot
+The model that acts has fixed tools only; the conversation model has none. It has no shell, cannot send mail and cannot
 promote inbox items. It sees titles, sizes and results, not article text. It can
 ask you to delete a reading only when your whole message is a plain request to
 delete it, typed by you and naming it by link or id, and only your own typed `yes`

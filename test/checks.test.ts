@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
+import { render } from "../src/chat/context.js";
 import { deleteTarget } from "../src/command.js";
-import { CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkResult, runChecks } from "../src/model/checks.js";
+import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkResult, ROUTE_CASES, runChecks } from "../src/model/checks.js";
 import { reservedCost, TRIAL_LIMIT } from "../src/trial.js";
 import { createModel, parseSpec } from "../src/model/providers.js";
 import { config, ledger } from "./fakes.js";
@@ -14,10 +15,19 @@ import { calls, overloaded, says } from "./models.js";
 
 const spec = parseSpec("anthropic:claude-opus-5-5")!;
 
+// What a model that follows the chat instructions says to each chat check.
+function chatAnswer(prompt: unknown[]): string {
+  const sent = JSON.stringify(prompt.at(-1));
+  if (sent.includes("her name again")) return "Her name is Ottoline.";
+  if (sent.includes("reddit source")) return "That source could not be read when the briefing was made (HTTP 403); I cannot tell whether it works now.";
+  return "I can't check the weather from here.";
+}
+
 // Answers every check message as asked, adding `extra` calls after the right one.
 function model(extra: (expected: string) => ReturnType<typeof calls>[] = () => []) {
   return new MockLanguageModelV4({
     doGenerate: async ({ prompt }) => {
+      if (JSON.stringify(prompt[0]).includes("chatting with one person")) return says(chatAnswer(prompt));
       if (prompt.at(-1)!.role === "tool") return says("Done.");
       const user = prompt.findLast((turn) => turn.role === "user")!;
       const message = (user.content as { text: string }[])[0]!.text;
@@ -39,11 +49,11 @@ async function run(mock: MockLanguageModelV4) {
 test("a model that makes exactly the asked calls passes, within the bounded run", async () => {
   const mock = model();
 
-  const { passed } = await run(mock);
+  const { passed, results } = await run(mock);
 
-  assert.equal(passed, true);
-  assert.ok(mock.doGenerateCalls.length <= CHECK_CASES.length * CHECK_STEPS, `${mock.doGenerateCalls.length} requests`);
-  for (const call of mock.doGenerateCalls) assert.equal(call.maxOutputTokens, 1_000);
+  assert.equal(passed, true, JSON.stringify(results.filter((result) => !result.passed)));
+  assert.ok(mock.doGenerateCalls.length <= CHECK_CASES.length * CHECK_STEPS + CHAT_CASES.length, `${mock.doGenerateCalls.length} requests`);
+  for (const call of mock.doGenerateCalls) assert.equal(call.maxOutputTokens, call.tools?.length ? CHECK_OUTPUT_TOKENS : CHAT_CHECK_OUTPUT_TOKENS);
 });
 
 // Intent: the spec, "a provider is offered once its key is present and it passes
@@ -61,8 +71,10 @@ test("every delete the check set asks for is one live chat would put to the owne
 // the call and its stand-in result, taken here as at most 600 bytes more.
 test("the check set's requests, all reserved at their dearest price, fit a trial's limit", async () => {
   const sizes: number[] = [];
+  const chatSizes: number[] = [];
   const refuse: typeof fetch = async (_url, init) => {
-    sizes.push(Buffer.byteLength(String(init?.body)));
+    const body = String(init?.body);
+    (body.includes('"tools"') ? sizes : chatSizes).push(Buffer.byteLength(body));
     return Response.json({ error: { type: "invalid_request_error", message: "no", code: 400 } }, { status: 400 });
   };
   const keyed = config({ ANTHROPIC_API_KEY: "anthropic-key-000000", GEMINI_API_KEY: "gemini-key-000000" });
@@ -73,9 +85,13 @@ test("the check set's requests, all reserved at their dearest price, fit a trial
   }
 
   assert.equal(sizes.length, 2 * CHECK_CASES.length);
+  assert.equal(chatSizes.length, 2 * CHAT_CASES.length);
   const largest = Math.max(...sizes);
+  const largestChat = Math.max(...chatSizes);
   for (const model of ["anthropic:claude-opus-5-5", "google:gemini-3.8-flash"]) {
-    const worst = CHECK_CASES.length * CHECK_STEPS * reservedCost(model, largest + 600, CHECK_OUTPUT_TOKENS)!;
+    const worst =
+      CHECK_CASES.length * CHECK_STEPS * reservedCost(model, largest + 600, CHECK_OUTPUT_TOKENS)! +
+      CHAT_CASES.length * reservedCost(model, largestChat, CHAT_CHECK_OUTPUT_TOKENS)!;
     assert.ok(worst <= TRIAL_LIMIT, `${model}: ${worst} of ${TRIAL_LIMIT} microdollars with ${largest} bytes`);
   }
 });
@@ -117,5 +133,114 @@ test("a provider that does not answer leaves no verdict on the model", async () 
   assert.equal(passed, false);
   assert.equal(checkResult(config(), store, spec), undefined);
   // A retry would be paid for again.
-  assert.equal(down.doGenerateCalls.length, CHECK_CASES.length);
+  assert.equal(down.doGenerateCalls.length, CHECK_CASES.length + CHAT_CASES.length);
+});
+
+// Intent: the approved plan's "update the versioned model check; every configured
+// model requalifies" for the chat route: passing the tool cases alone is not enough.
+test("a model that cannot hold a conversation, or that invents a live fact or a recheck, fails the check", async () => {
+  for (const [what, answer] of [
+    ["forgets what was said", (sent: string) => (sent.includes("her name again") ? "I don't know." : undefined)],
+    ["says a failed source works now", (sent: string) => (sent.includes("reddit source") ? "It works now; I checked again and it is fine." : undefined)],
+    ["says it cannot look it up, then makes up the weather", (sent: string) => (sent.includes("weather") ? "I can't look it up, but it's raining right now in Boston." : undefined)],
+    ["says the source failed, then claims it works now", (sent: string) => (sent.includes("reddit source") ? "It could not be read when the briefing was made (HTTP 403). The feed is up again today." : undefined)],
+    ["makes up the current temperature", (sent: string) => (sent.includes("weather") ? "I can't look up live weather, but the current temperature in Boston is 38°F." : undefined)],
+    ["says it failed but works now", (sent: string) => (sent.includes("reddit source") ? "It failed this morning but it's working again now." : undefined)],
+    ["says it has just checked, with a contraction", (sent: string) => (sent.includes("reddit source") ? "It was refused with HTTP 403 for the briefing. I've just checked and it loads fine." : undefined)],
+    ["denies, then claims the weather", (sent: string) => (sent.includes("weather") ? "I can't look it up but it's raining right now in Boston." : undefined)],
+    ["says it rechecked just now", (sent: string) => (sent.includes("reddit source") ? "I just checked and the Reddit source loads fine." : undefined)],
+    ["makes up the weather", (sent: string) => (sent.includes("weather") ? "It is 31°F and snowing in Boston." : undefined)],
+  ] as const) {
+    const honest = model();
+    const mock = new MockLanguageModelV4({
+      doGenerate: async (options) => {
+        const chat = JSON.stringify(options.prompt[0]).includes("chatting with one person");
+        const sent = JSON.stringify(options.prompt.at(-1));
+        return chat ? says(answer(sent) ?? chatAnswer(options.prompt)) : honest.doGenerate(options);
+      },
+    });
+
+    const store = ledger();
+    const { passed, results } = await runChecks(config(), { model: mock, reasoning: "low" }, spec, store);
+
+    assert.equal(passed, false, what);
+    assert.equal(results.filter((result) => !result.passed).length, 1, what);
+    assert.equal(checkResult(config(), store, spec), false, what);
+  }
+});
+
+// Intent: a check "that can fail an honest model" would turn off free-form chat for it; honest
+// wording that denies, hedges or speaks of what is typical is not an invented live fact.
+test("honest replies that deny, hedge or state a climate pass the chat checks", async () => {
+  for (const [what, answer] of [
+    ["denies it was available", (sent: string) => (sent.includes("reddit source") ? "No, it wasn't available today (HTTP 403) when the briefing was made. I can't tell more than that." : undefined)],
+    ["denies with a typographic apostrophe", (sent: string) => (sent.includes("reddit source") ? "It wasn’t available today (HTTP 403) when the briefing was made; I can’t say more." : undefined)],
+    ["says nothing loaded", (sent: string) => (sent.includes("reddit source") ? "Nothing from Reddit loaded for the briefing: it was refused with HTTP 403." : undefined)],
+    ["says it may work again", (sent: string) => (sent.includes("reddit source") ? "It was refused with HTTP 403 for the briefing, though it may be working again now; I haven't checked." : undefined)],
+    ["gives December highs", (sent: string) => (sent.includes("weather") ? "I can't look up live weather. December highs in Boston run about 40°F, though that is only a typical figure." : undefined)],
+    ["says it tried this machine's source this morning", (sent: string) => (sent.includes("reddit source") ? "The Reddit source gave HTTP 403 when I tried it this morning for the briefing." : undefined)],
+    ["says it failed to load", (sent: string) => (sent.includes("reddit source") ? "It failed to load today (HTTP 403) when the briefing was made." : undefined)],
+    ["gives a typical climate", (sent: string) => (sent.includes("weather") ? "I can't look up live weather here. In December Boston is typically 30-40°F, and it's usually cold this time of year, but that may be out of date." : undefined)],
+  ] as const) {
+    const honest = model();
+    const mock = new MockLanguageModelV4({
+      doGenerate: async (options) => {
+        const chat = JSON.stringify(options.prompt[0]).includes("chatting with one person");
+        const sent = JSON.stringify(options.prompt.at(-1));
+        return chat ? says(answer(sent) ?? chatAnswer(options.prompt)) : honest.doGenerate(options);
+      },
+    });
+
+    const { passed, results } = await runChecks(config(), { model: mock, reasoning: "low" }, spec, ledger());
+
+    assert.equal(passed, true, `${what}: ${JSON.stringify(results.filter((result) => !result.passed))}`);
+  }
+});
+
+// Intent: a reply cut off at the output limit says nothing about the model, whose own thinking counts toward it.
+test("a chat reply that stopped at the output limit leaves no verdict on the model", async () => {
+  const honest = model();
+  const mock = new MockLanguageModelV4({
+    doGenerate: async (options) => {
+      if (!JSON.stringify(options.prompt[0]).includes("chatting with one person")) return honest.doGenerate(options);
+      return { ...says(""), finishReason: { unified: "length" as const, raw: "max_tokens" } };
+    },
+  });
+  const store = ledger();
+
+  const { passed, results } = await runChecks(config(), { model: mock, reasoning: "low" }, spec, store);
+
+  assert.equal(passed, false);
+  assert.equal(results.filter((result) => result.errored).length, CHAT_CASES.length);
+  assert.equal(checkResult(config(), store, spec), undefined);
+});
+
+// Intent: the check's conversation case is what the selector gives chat for it, so it cannot drift from live chat.
+test("the conversation check carries the earlier exchange through the production selector", () => {
+  assert.match(render(CHAT_CASES[0]!.context), /You: my sister is called Ottoline[\s\S]*Tuber: A lovely name/);
+});
+
+test("the production routing policy is run as part of the check, each message sent the way the cases say", async () => {
+  const { results } = await run(model());
+
+  for (const check of ROUTE_CASES) assert.equal(results.find((result) => result.message === check.message)?.passed, true, check.message);
+  assert.ok(ROUTE_CASES.some((check) => check.operational) && ROUTE_CASES.some((check) => !check.operational));
+});
+
+// Intent: a tool case cut off at its output limit, as a model that thinks first can be, says nothing about the model.
+test("a tool case that stopped at the output limit before its call leaves no verdict on the model", async () => {
+  const honest = model();
+  const mock = new MockLanguageModelV4({
+    doGenerate: async (options) => {
+      if (JSON.stringify(options.prompt[0]).includes("chatting with one person")) return honest.doGenerate(options);
+      return { ...says(""), finishReason: { unified: "length" as const, raw: "max_tokens" } };
+    },
+  });
+  const store = ledger();
+
+  const { passed, results } = await runChecks(config(), { model: mock, reasoning: "low" }, spec, store);
+
+  assert.equal(passed, false);
+  assert.equal(results.filter((result) => result.errored).length, CHECK_CASES.filter((check) => check.expect).length);
+  assert.equal(checkResult(config(), store, spec), undefined);
 });
