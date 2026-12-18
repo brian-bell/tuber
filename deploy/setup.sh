@@ -566,6 +566,10 @@ systemctl enable --quiet --now tuber-skill.socket
 # page, because the service is kept from local addresses.
 sudo -u tuber "$OPT/node/bin/node" "$OPT/releases/$HEAD_SHA/dist/src/repair/browser-check.js" \
   /run/tuber-browser.sock https://example.com/ || true
+# The public lookups' own service: a public page opens, this machine's own addresses do not, the first service keeps its
+# own isolation, and a client that goes away leaves nothing running.
+sudo -u tuber "$OPT/node/bin/node" "$OPT/releases/$HEAD_SHA/dist/src/research/public-check.js" \
+  /run/tuber-browser.sock /run/tuber-browser-public.sock https://example.com/ || true
 # A sweep reports to the chat, so it needs the account the bot answers.
 if [ -n "$(current TUBER_GOOGLE_REFRESH_TOKEN)" ] && [ -n "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
   systemctl enable --quiet tuber-sweep.timer tuber-videos.timer

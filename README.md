@@ -195,14 +195,16 @@ for at most 30 seconds, so a later message is answered in its own order, and the
 as a reply to the question that asked for it. `/new`, or a change of provider, drops a lookup
 that is still running: its answer is neither sent nor remembered.
 
-- The search query is made by code from that one message (or, for a bare "is it fixed now?", the
-  subject of the answer it replies to, or of the exchange just before it). A message with a link,
-  an email or network address, a file path, a reading id, a key or a long number is not searched;
+- The search query is made by code from that one message: its content words only (at most six), never
+  your wording. For a bare "is it fixed now?" it adds the subject Tuber stored when it looked that up (the subject of
+  the answer replied to, or of the exchange just before; a model's reply is never read for one). A message with
+  more words than that, or with a reason or a name attached, is not searched: Tuber asks again for the public subject.
+  A message with a link, an email or network address, a file path, a reading id, a key or a long number is not searched;
   a failed source is looked for by its address's site, never by the name you gave it. One provider,
   Brave, and no fallback. A stable question ("at what temperature does water boil?") stays with the chat.
 - A turn makes at most two searches and opens three pages; 100 searches are allowed in any 30
   days, and one is spent when it is made. Pages open only in the browser service's public-only
-  service of its own (`tuber-browser-public.socket`): all of the browser's traffic goes through a proxy
+  service of its own (`tuber-browser-public.socket`, a fixed path): all of the browser's traffic goes through a proxy
   that tunnels only to port 443 of a public host and connects to the address it judged. The service
   that repair uses keeps loopback denied. Run `deploy/setup.sh` again after updating, or lookups fail closed.
 - `TUBER_SEARCH_EVIDENCE=excerpts` (the default): one tool-free model call may read up to 8 KiB
@@ -217,6 +219,11 @@ that is still running: its answer is neither sent nor remembered.
 - With search on in `excerpts` mode the model check also runs three reader cases (a figure it
   must cite exactly, an instruction inside a page it must treat as data, and a page that does not hold the answer), so each model
   passes the check again before it reads pages.
+- A request that only looks something up (a public question, a version, notes, advisories) is given the tool
+  route's reading tools alone; saving, deleting, changing or running a briefing are offered only to a request to do them.
+- `deploy/setup.sh` ends by running `src/research/public-check.ts` against the installed units: a public page opens
+  through the public service, this machine's own addresses do not, the first service keeps loopback denied, and a client that
+  goes away leaves no service instance. Run it, and `deploy/setup.sh`, on a disposable machine before enabling search.
 
 ## Skills
 

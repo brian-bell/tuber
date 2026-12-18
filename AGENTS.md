@@ -24,8 +24,9 @@ the tests; `npm run build` only builds.
   model". A typed question about something that changes goes, only when
   `TUBER_SEARCH=on` with a Brave key and never in a paid trial, to a lookup that runs
   outside the command queue for at most 30 seconds. Code makes the query from that one
-  message, or its topic and a short follow-up, and refuses one with a link, an email, an
-  id, a key or a long number: the provider never sees a transcript, a briefing or a secret.
+  message's content words (at most six, never the wording as written), plus the subject stored with the
+  earlier lookup for a short follow-up, and refuses one with a link, an email, an
+  id, a key, a long number, a reason or more words than that: the provider never sees a transcript, a briefing or a secret.
   A turn makes at most two searches and opens three public https pages, only through the
   browser service's own public-only unit (all its traffic goes through a proxy that judges every address); the
   ledger allows 100 searches in any 30 days, spent when made. There is one provider and no
@@ -37,7 +38,7 @@ the tests; `npm run build` only builds.
   page at all: code lists the checked links. The reader's words are never kept in the
   conversation or shown to the tool route; what stays is the query, titles, dates and links
   code wrote. The result is sent as a reply to its own question and is dropped, unsent and
-  unkept, after `/new` or a provider change. A page never authorizes an edit: an official
+  unkept, after `/new` or a provider change. A request that only looks something up gets the tool route's reading tools alone. A page never authorizes an edit: an official
   replacement link is only a suggestion, and a saved source changes only on the owner's own
   typed, confirmed request.
 - The tool route's model never edits the briefings and never sends one. Its
