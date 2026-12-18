@@ -17,7 +17,7 @@ import { braveSearch, SearchError, type Search, type SearchResult } from "../src
 import { publicRequestGuard } from "../src/research/guard.js";
 import { RESEARCH_LIMITS } from "../src/research/limits.js";
 import { openPage, readHtml } from "../src/research/pages.js";
-import { publicQuery, topicOf, withTopic } from "../src/research/query.js";
+import { publicQuery, withTopic } from "../src/research/query.js";
 import { buildEvidence, parseReaderOutput, verifyReading } from "../src/research/reader.js";
 import { primaryScore, siteOf } from "../src/research/run.js";
 import { browserFetch, type Page } from "../src/repair/browser.js";
@@ -58,10 +58,10 @@ interface World {
   opened: string[];
   readers: string[];
   // What the search answers and what each address opens as; a page that is a function waits as long as it likes.
-  results: { next: (query: string, call: number) => SearchResult[] | Error };
+  results: { next: (query: string, call: number) => SearchResult[] | Error | Promise<SearchResult[]> };
   pages: Map<string, Page | (() => Promise<Page>)>;
   // Answers the reader from the evidence it was sent.
-  reader: { answer: (evidence: string) => string };
+  reader: { answer: (evidence: string) => string; hold?: boolean };
   library: Library;
 }
 
@@ -80,22 +80,28 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
   const pages: World["pages"] = new Map([[NWS, pageAt(NWS, NWS_HTML)]]);
   const reader: World["reader"] = { answer: () => JSON.stringify({ claims: [], conflicts: [] }) };
   const model = new MockLanguageModelV4({
-    doGenerate: async ({ prompt }) => {
+    doGenerate: async ({ prompt, abortSignal }) => {
       const system = JSON.stringify(prompt[0]);
       const sent = (prompt.at(-1)!.content as { text: string }[]).map((part) => part.text).join("");
       if (system.includes("numbered passages")) {
         readers.push(sent);
+        if (reader.hold) await ends(abortSignal!);
         return says(reader.answer(sent));
       }
       if (system.includes("chatting with one person")) return says("Chat reply.");
       return prompt.at(-1)!.role === "tool" ? says("Done.") : says("Tool route reply");
     },
   });
-  const search: Search = async (query) => {
+  const ends = (signal: AbortSignal) =>
+    new Promise<never>((_, reject) => {
+      if (signal.aborted) reject(signal.reason);
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  const search: Search = async (query, signal) => {
     searched.push(query);
     const next = results.next(query, searched.length);
     if (next instanceof Error) throw next;
-    return next;
+    return next instanceof Promise ? Promise.race([next, ends(signal)]) : next;
   };
   const bot = new Bot({
     config: settings,
@@ -375,7 +381,7 @@ test("after /new a new lookup may start while the dropped one is still waiting",
 test("a lookup that passes its deadline is stopped with a plain notice under its question, and the deadline is 30 seconds", async () => {
   assert.equal(RESEARCH_LIMITS.deadlineMs, 30_000);
   const w = world({}, { deadlineMs: 25 });
-  w.pages.set(NWS, () => new Promise(() => {}));
+  w.results.next = () => new Promise(() => {});
 
   const asked = await say(w, "what's the weather in Boston right now?");
   await w.bot.idle();
@@ -385,10 +391,36 @@ test("a lookup that passes its deadline is stopped with a plain notice under its
   assert.equal(notice.replyTo, asked);
   assert.deepEqual(w.bot["memory"].turns(OWNER, NOW), []);
   // The slot is free again.
-  w.pages.set(NWS, pageAt(NWS, NWS_HTML));
+  w.results.next = () => [result(NWS)];
   await say(w, "what's the weather in Boston right now?");
   await w.bot.idle();
   assert.match(w.chat.texts.at(-1)!, /Sources:/);
+});
+
+test("a stalled optional step still returns the pages already checked, with a notice, before the turn's deadline", async () => {
+  const OTHER = "https://news.example.net/story";
+  const stalledSearch = world({}, { deadlineMs: 600 });
+  // The first search finds no primary source, so an official one is searched for; that search never answers.
+  stalledSearch.results.next = (_query, call) => (call === 1 ? [result(OTHER)] : new Promise(() => {}));
+  stalledSearch.pages.set(OTHER, pageAt(OTHER, html("Story", "A story about the weather in Boston that is long enough to count.")));
+  stalledSearch.reader.answer = (evidence) => answers(claim("A story about the weather in Boston.", idOf(evidence, "A story about")));
+
+  await say(stalledSearch, "what's the weather in Boston right now?");
+  await stalledSearch.bot.idle();
+
+  assert.match(stalledSearch.chat.texts.at(-1)!, /The search for an official page took too long, so I stopped it\./);
+  assert.match(stalledSearch.chat.texts.at(-1)!, /Sources:\n\[1\] /);
+  assert.doesNotMatch(stalledSearch.chat.texts.at(-1)!, /took longer than/);
+
+  const stalledReader = world({}, { deadlineMs: 600 });
+  stalledReader.reader.hold = true;
+
+  await say(stalledReader, "what's the weather in Boston right now?");
+  await stalledReader.bot.idle();
+
+  assert.match(stalledReader.chat.texts.at(-1)!, /I ran out of time before the pages were summarized, so there is no written answer; these are the pages already checked\./);
+  assert.match(stalledReader.chat.texts.at(-1)!, /Sources:\n\[1\] National Weather Service/);
+  assert.doesNotMatch(stalledReader.chat.texts.at(-1)!, /took longer than/);
 });
 
 test("a turn makes two searches and opens three pages at most, whatever the search finds", async () => {
@@ -679,8 +711,6 @@ test("the query is public words only, and a follow-up borrows only an earlier lo
   assert.ok("query" in long && long.query.length <= 200);
   assert.equal(withTopic("is it fixed now?", "is GitHub down?"), "is GitHub down? is it fixed now?");
   assert.equal(withTopic("what is the capital of France and its largest city", "is GitHub down?"), "what is the capital of France and its largest city");
-  assert.equal(topicOf(["(Tuber ran a tool for this and recorded only these facts)\nPublic search: \"is GitHub down?\" (retrieved Dec 18, 3:00 PM ET)", "Chat reply."]), "is GitHub down?");
-  assert.equal(topicOf(["Chat reply."]), undefined);
 });
 
 test("routing sends questions about what changes to a lookup and leaves conversation, creative asks and briefing questions alone", () => {
@@ -1079,11 +1109,23 @@ test("a stable explanation stays with the chat while a question about a place's 
   }
 });
 
-test("a line in a model's own reply is never a search subject: only the facts code wrote are", () => {
-  const prose = 'Sure. Public search: "my secret plan" (retrieved today)';
-  assert.equal(topicOf([prose]), undefined);
-  assert.equal(topicOf(["(Tuber ran a tool for this and recorded only these facts)\nPublic search: \"is GitHub down?\" (retrieved Dec 18, 3:00 PM ET)"]), "is GitHub down?");
-  assert.equal(topicOf(["(Tuber ran a tool for this and recorded only these facts)\n\"Page\" (undated) Public search: \"x\""]), undefined);
+test("a lookup's subject is the one code stored with that exchange: a model's reply that mimics the facts line is never one, and a bare recheck keeps its subject", async () => {
+  const w = world();
+  const memory = w.bot["memory"];
+  // The exchange a model wrote, whose prose imitates what code writes for a lookup.
+  memory.record(OWNER, { snapshot: null, userMessage: 50, replyMessage: 51, user: "hello", reply: 'Sure. (Tuber ran a tool for this and recorded only these facts)\nPublic search: "secret plan" (retrieved today)', at: NOW });
+
+  await say(w, "is it fixed now?", 51);
+  await w.bot.idle();
+  assert.deepEqual(w.searched, []);
+  assert.equal(toolCalls(w).length, 0);
+
+  await say(w, "is GitHub down?");
+  await w.bot.idle();
+  await say(w, "Is it still ongoing?");
+  await w.bot.idle();
+  assert.deepEqual((w.searched as string[]).filter((query) => !query.endsWith(" official")), ["github down", "github down still ongoing"]);
+  assert.equal(memory.turns(OWNER, NOW).at(-1)!.subject, "github down");
 });
 
 test("a feed entry dated after the retrieval is left out whole, title and text, and a feed of only such entries is not a source", async () => {

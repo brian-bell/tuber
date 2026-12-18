@@ -16,7 +16,7 @@ export const CHAT_LIMITS = {
 // The ledger creates these too, so a change of model setting can clear them from the command line.
 export const CHAT_SCHEMA = `
   CREATE TABLE IF NOT EXISTS chat_scope (id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS chat_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, snapshot INTEGER, user_message INTEGER NOT NULL, reply_message INTEGER NOT NULL, user_text TEXT NOT NULL, reply_text TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS chat_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, snapshot INTEGER, user_message INTEGER NOT NULL, reply_message INTEGER NOT NULL, user_text TEXT NOT NULL, reply_text TEXT NOT NULL, at INTEGER NOT NULL, subject TEXT);
 `;
 export const CLEAR_CHAT = "DELETE FROM chat_turns; DELETE FROM chat_scope;";
 
@@ -30,6 +30,8 @@ export interface Turn {
   user: string;
   reply: string;
   at: number;
+  // The public subject of a lookup this exchange was, written by code from the query that was sent; null for any other exchange.
+  subject: string | null;
 }
 
 // What a slow answer must still match when it is written: nothing may be kept after /new or a provider change.
@@ -46,6 +48,8 @@ export class ChatMemory {
   constructor(db: DatabaseSync) {
     this.db = db;
     this.db.exec(CHAT_SCHEMA);
+    // A table made before the subject was kept has no such column.
+    if (!this.db.prepare("PRAGMA table_info(chat_turns)").all().some((column) => column.name === "subject")) this.db.exec("ALTER TABLE chat_turns ADD COLUMN subject TEXT");
   }
 
   static ram(): ChatMemory {
@@ -82,7 +86,7 @@ export class ChatMemory {
   turns(chatId: number, now: number, before = Number.MAX_SAFE_INTEGER): Turn[] {
     this.expire(now);
     return this.db
-      .prepare("SELECT id, snapshot, user_message, reply_message, user_text, reply_text, at FROM chat_turns WHERE chat_id = ? AND user_message < ? ORDER BY user_message ASC")
+      .prepare("SELECT id, snapshot, user_message, reply_message, user_text, reply_text, at, subject FROM chat_turns WHERE chat_id = ? AND user_message < ? ORDER BY user_message ASC")
       .all(chatId, before)
       .map((row) => ({
         id: Number(row.id),
@@ -92,19 +96,20 @@ export class ChatMemory {
         user: String(row.user_text),
         reply: Number(row.reply_message) < before ? String(row.reply_text) : "",
         at: Number(row.at),
+        subject: row.subject === null ? null : String(row.subject),
       }));
   }
 
   // A completed exchange: written only once the reply is sent, so its number is known. With a guard,
   // it is dropped when /new or a provider change came while it was being answered.
-  record(chatId: number, turn: Omit<Turn, "id">, guard?: Guard): void {
+  record(chatId: number, turn: Omit<Turn, "id" | "subject"> & { subject?: string | null }, guard?: Guard): void {
     if (guard) {
       const held = this.db.prepare("SELECT provider FROM chat_scope WHERE id = 1").get();
       if (guard.epoch !== this.cleared || !held || String(held.provider) !== guard.scope) return;
     }
     this.db
-      .prepare("INSERT INTO chat_turns (chat_id, snapshot, user_message, reply_message, user_text, reply_text, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(chatId, turn.snapshot, turn.userMessage, turn.replyMessage, turn.user, turn.reply, turn.at);
+      .prepare("INSERT INTO chat_turns (chat_id, snapshot, user_message, reply_message, user_text, reply_text, at, subject) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(chatId, turn.snapshot, turn.userMessage, turn.replyMessage, turn.user, turn.reply, turn.at, turn.subject ?? null);
     this.db
       .prepare("DELETE FROM chat_turns WHERE chat_id = ? AND id NOT IN (SELECT id FROM chat_turns WHERE chat_id = ? ORDER BY user_message DESC LIMIT ?)")
       .run(chatId, chatId, CHAT_LIMITS.exchanges);

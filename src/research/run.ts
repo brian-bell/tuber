@@ -23,6 +23,8 @@ export interface ResearchDeps {
   now: () => number;
   // How long one page may take; the limit unless a test sets it.
   pageMs?: number;
+  // The turn's own deadline, which optional steps are cut short before; the limit unless a test sets it.
+  deadlineMs?: number;
 }
 
 export interface Request {
@@ -35,6 +37,8 @@ export interface Request {
 
 export interface Outcome {
   text: string;
+  // The public subject this lookup was about, for a follow-up to search under; set only by code from a query that was sent.
+  subject?: string;
   // Titles, dates and links as code wrote them, kept in the conversation; never what a model said.
   facts: string[];
 }
@@ -121,6 +125,14 @@ function render(opened: OpenedPage[], failures: string[], read: Read | undefined
 
 export async function research(deps: ResearchDeps, request: Request, signal: AbortSignal): Promise<Outcome> {
   const now = deps.now();
+  const started = Date.now();
+  // Optional steps (the official-alternative search and the reader) stop at this point, leaving a tenth of the turn to
+  // render and send the pages already checked with a notice instead of losing them to the deadline.
+  const hardMs = deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs;
+  const softMs = hardMs - Math.floor(hardMs / 10);
+  const remaining = () => Math.max(0, softMs - (Date.now() - started));
+  const optionalSignal = () => AbortSignal.any([signal, AbortSignal.timeout(remaining())]);
+  const skipped: string[] = [];
   const follows = request.topic !== undefined && isFollowUp(request.text);
   // A replacement is looked for by the failed source's site, which was saved only as a public https address;
   // its label is whatever the owner chose to call it, so it is never sent.
@@ -133,15 +145,16 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   let searches = 0;
   const answerLimit = (freeAt: number | undefined) => `I have used all ${RESEARCH_LIMITS.searchesPerWindow} searches for this month, so I did not look that up${freeAt ? `; the next one is free after ${stamp(freeAt)}` : ""}.`;
 
-  const run = async (q: string): Promise<SearchResult[] | { stop: string }> => {
+  const run = async (q: string, via: AbortSignal = signal): Promise<SearchResult[] | { stop: string }> => {
     if (searches >= RESEARCH_LIMITS.searchesPerTurn) return { stop: "" };
     const taken = deps.reserve();
     if (!taken.ok) return { stop: answerLimit(taken.freeAt) };
     searches++;
     try {
-      return usable(await deps.search(q, signal));
+      return usable(await deps.search(q, via));
     } catch (err) {
       if (signal.aborted) throw err;
+      if (via !== signal && via.aborted) return { stop: "" };
       return { stop: `The search failed: ${err instanceof Error ? err.message : "it did not answer"}. I did not look anything up, and no other search is tried.` };
     }
   };
@@ -152,11 +165,13 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   let ranked = rank(found);
   // The second search goes for the source itself, only when the first found none or nothing at all.
   if (!ranked.some((result) => primaryScore(result.url, query, request.failed?.url) >= PRIMARY_AT)) {
-    const more = await run(`${query} official`);
+    const soft = optionalSignal();
+    const more = await run(`${query} official`, soft);
     if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
     else if (more.stop && ranked.length === 0) return { text: more.stop, facts: [] };
+    if (soft.aborted && !signal.aborted) skipped.push("The search for an official page took too long, so I stopped it.");
   }
-  if (ranked.length === 0) return { text: `The search found no public page for “${query}”, so I have no answer.`, facts: [`${TOPIC_MARK} "${subject}" (searched ${stamp(now)}; no result)`] };
+  if (ranked.length === 0) return { text: `The search found no public page for “${query}”, so I have no answer.`, subject, facts: [`${TOPIC_MARK} "${subject}" (searched ${stamp(now)}; no result)`] };
 
   // Two pages are opened first, together. The third is kept back: after a failure it goes to an official alternative the
   // second search finds, and with no failure it is the next-best page. A failure is reported and nothing is retried.
@@ -167,7 +182,8 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     for (const result of list) tried.add(result.url);
     const settled = await Promise.all(
       list.map(async (result): Promise<Awaited<ReturnType<typeof openPage>>> => {
-        const slow = AbortSignal.timeout(deps.pageMs ?? RESEARCH_LIMITS.pageMs);
+        // A page opened late in the turn gets only the time left before the optional steps are cut, never more than its own limit.
+        const slow = AbortSignal.timeout(Math.max(1, Math.min(deps.pageMs ?? RESEARCH_LIMITS.pageMs, remaining() + Math.floor(hardMs / 20))));
         try {
           return await openPage(deps.page, deps.resolve, result.url, deps.now, AbortSignal.any([signal, slow]));
         } catch (err) {
@@ -192,14 +208,17 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   };
   const failedFirst = await openBatch(ranked.slice(0, RESEARCH_LIMITS.fetchesPerTurn - 1));
   if (failedFirst > 0 && searches < RESEARCH_LIMITS.searchesPerTurn) {
-    const more = await run(`${query} official`);
+    const soft = optionalSignal();
+    const more = await run(`${query} official`, soft);
     if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
+    if (soft.aborted && !signal.aborted) skipped.push("The search for an official alternative took too long, so I stopped it.");
   }
   const rest = ranked.filter((result) => !tried.has(result.url)).slice(0, RESEARCH_LIMITS.fetchesPerTurn - tried.size);
-  if (rest.length > 0) await openBatch(rest);
+  if (rest.length > 0 && remaining() > 0) await openBatch(rest);
+  else if (rest.length > 0) skipped.push("I ran out of time before opening every page I had picked.");
 
   const done = deps.now();
-  const note: string[] = [];
+  const note: string[] = [...skipped];
   if (request.failed) note.push(`These are suggestions only: I changed nothing${request.failed.url ? ` about ${request.failed.label}` : ""}. To replace a saved source, say so plainly.`);
   const sameSite = request.failed?.url ? opened.filter((page) => siteOf(page.url) === siteOf(request.failed!.url!)) : [];
   if (request.failed?.url && opened.length > 0) note.push(sameSite.length > 0 ? `${sameSite.length} of these pages are on the same site as the source that failed.` : "None of these pages is on the same site as the source that failed.");
@@ -207,11 +226,13 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   let read: Read | undefined;
   if (deps.read && opened.length > 0) {
     const evidence = buildEvidence(query, opened, done);
+    const soft = optionalSignal();
     try {
-      read = verifyReading(parseReaderOutput(await deps.read(evidence.text, signal)), evidence);
+      read = verifyReading(parseReaderOutput(await deps.read(evidence.text, soft)), evidence);
     } catch (err) {
       if (signal.aborted) throw err;
-      note.push(`The reader could not be used (${err instanceof Error ? err.message : "it failed"}), so there is no written answer.`);
+      if (soft.aborted) note.push("I ran out of time before the pages were summarized, so there is no written answer; these are the pages already checked.");
+      else note.push(`The reader could not be used (${err instanceof Error ? err.message : "it failed"}), so there is no written answer.`);
     }
   }
   // The freshness note is about the pages the answer stands on: those it cites, or all that opened when it states nothing.
@@ -222,5 +243,5 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
 
   const facts = [`${TOPIC_MARK} "${subject}" (retrieved ${stamp(done)})`, ...opened.map((page) => `"${page.title || new URL(page.url).hostname}" (${page.published ? `published ${dayOf(page.published)}` : "undated"}) ${page.url}`)];
   const mode = deps.read ? "excerpts" : "metadata";
-  return { text: render(opened, failures, read, mode, note, done), facts };
+  return { text: render(opened, failures, read, mode, note, done), subject, facts };
 }

@@ -36,7 +36,6 @@ import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
 import { trialFetch } from "./trial.js";
 import { braveSearch, type Search } from "./research/brave.js";
 import { RESEARCH_LIMITS } from "./research/limits.js";
-import { topicOf } from "./research/query.js";
 import { modelReader } from "./research/reader.js";
 import { research } from "./research/run.js";
 
@@ -482,7 +481,8 @@ export class Bot {
     // A follow-up is about the answer replied to, or else the exchange just before it; never one further back.
     const turns = this.memory.turns(chatId, this.now, message.message_id);
     const basis = replying ? turns.find((turn) => turn.replyMessage === message.reply_to_message!.message_id) : turns.at(-1);
-    const topic = basis ? topicOf([basis.reply]) : undefined;
+    // The subject was written by code when that exchange was a lookup, and is selected by Telegram's number for the exchange; the text of a reply is never read for one.
+    const topic = basis?.subject ?? undefined;
     if (!asksForLookup(text, replying, topic)) return undefined;
     if (this.lookup) return { text: "I am still looking something up for you. Ask again once it answers." };
     // A reply to a briefing whose source failed is a question about replacing that source.
@@ -520,6 +520,7 @@ export class Bot {
     const done = (async () => {
       let reply: string;
       let facts: string[] = [];
+      let subject: string | undefined;
       try {
         const out = await research(
           {
@@ -530,12 +531,14 @@ export class Bot {
             read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec)) : undefined,
             now: () => this.now,
             ...(this.deps.pageMs === undefined ? {} : { pageMs: this.deps.pageMs }),
+            deadlineMs: this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs,
           },
           { text, topic, failed },
           signal,
         );
         reply = out.text;
         facts = out.facts;
+        subject = out.subject;
       } catch (err) {
         // Stopped by /new, a provider change or the service stopping: nothing is said.
         if (!deadline.aborted && signal.aborted) return;
@@ -546,7 +549,7 @@ export class Bot {
       const sent = await this.deps.chat.sendMessage(chatId, reply, { plain: true, replyTo: message.message_id });
       if (facts.length > 0) {
         try {
-          this.memory.record(chatId, { snapshot: null, userMessage: message.message_id, replyMessage: sent, user: text, reply: factsReply(facts), at: this.now }, guard);
+          this.memory.record(chatId, { snapshot: null, userMessage: message.message_id, replyMessage: sent, user: text, reply: factsReply(facts), at: this.now, subject: subject ?? null }, guard);
         } catch (err) {
           log(`could not keep the lookup in the conversation: ${errorText(err)}`);
         }

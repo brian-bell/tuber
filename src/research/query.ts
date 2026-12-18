@@ -2,8 +2,6 @@
 // owner's one message and, for a follow-up, the topic of an earlier lookup (itself a query that
 // was public when it was sent). Never a transcript, a briefing, a link, an id or a secret.
 import { terms } from "../chat/context.js";
-import { FACTS_HEADER } from "../chat/facts.js";
-import { TOPIC_MARK } from "./limits.js";
 
 export const MAX_QUERY_CHARS = 200;
 
@@ -42,22 +40,12 @@ export function publicQuery(text: string, extra: string[] = []): Query {
 const FOLLOW = /\b(?:still|yet|now|fixed|resolved|update|updated|anymore|tomorrow|tonight|today|latest|newer|changed)\b/i;
 
 // It is one only when it names nothing else: "weather in Paris tomorrow?" has its own subject and is searched as it stands.
-const STATE = /\b(?:down|up|back|working|broken|open|closed|available|happening|again|ok|okay)\b/i;
+const STATE = /\b(?:down|up|back|working|broken|open|closed|available|happening|again|ok|okay|ongoing|continuing|persisting|affected|active)\b/i;
 export const isFollowUp = (text: string): boolean => FOLLOW.test(text) && terms(text.replace(new RegExp(`${FOLLOW.source}|${STATE.source}`, "gi"), " ")).length === 0;
 
 export function withTopic(text: string, topic: string | undefined): string {
   return topic && isFollowUp(text) ? `${topic} ${text}` : text;
 }
 
-// The subject a lookup left, read only from the first fact line of an exchange that code wrote as facts; a line in a
-// model's own reply is prose, never a subject.
-export function topicOf(replies: string[]): string | undefined {
-  for (const reply of [...replies].reverse()) {
-    const found = new RegExp(`^${FACTS_HEADER.replace(/[()]/g, "\\$&")}\n${TOPIC_MARK} "([^"\n]+)"`).exec(reply);
-    if (found) return found[1];
-  }
-  return undefined;
-}
-
 // Part of the check set's version: the words that decide what may be sent and what a follow-up is, with the code that applies them.
-export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(MAX_QUERY_TERMS), String(CONTEXT), String(publicQuery), String(isFollowUp), String(withTopic), String(topicOf)].join("\n");
+export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(MAX_QUERY_TERMS), String(CONTEXT), String(publicQuery), String(isFollowUp), String(withTopic)].join("\n");
