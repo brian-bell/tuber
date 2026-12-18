@@ -162,7 +162,7 @@ test("a question about the weather is searched with its own public words, the pa
   const asked = await say(w, "what's the weather forecast in Boston?");
   await w.bot.idle();
 
-  assert.deepEqual(w.searched, ["what's the weather forecast in Boston?"]);
+  assert.deepEqual(w.searched, ["weather forecast boston"]);
   assert.deepEqual(w.opened, [NWS]);
   const [ack, answer] = w.chat.sent;
   assert.match(ack!.text, /Looking that up/);
@@ -187,7 +187,7 @@ test("the reader is sent at most 8 KiB of public passages and none of the owner'
   assert.equal(w.readers.length, 1);
   assert.ok(Buffer.byteLength(w.readers[0]!) <= RESEARCH_LIMITS.evidenceBytes, `${Buffer.byteLength(w.readers[0]!)} bytes`);
   assert.doesNotMatch(w.readers[0]!, /Ottoline/);
-  assert.match(w.readers[0]!, /^Question: what's the weather in Boston right now\?\nRetrieved: Dec 18, 3:00 PM ET\n\[S1\]/);
+  assert.match(w.readers[0]!, /^Question: weather boston right\nRetrieved: Dec 18, 3:00 PM ET\n\[S1\]/);
 });
 
 test("a claim whose figure is not in its passage is left out, and with none left no answer is stated", async () => {
@@ -219,7 +219,7 @@ test("a changing fact is searched again on a follow-up, from the topic the looku
   await say(w, "is it fixed now?");
   await w.bot.idle();
 
-  assert.deepEqual(w.searched, ["is GitHub down?", "is GitHub down? is it fixed now?"]);
+  assert.deepEqual(w.searched, ["github down", "github down fixed"]);
   assert.equal(w.readers.length, 2);
   // What the first lookup concluded is never given to a model again.
   assert.doesNotMatch(w.readers[1]!, /degraded performance|investigating/);
@@ -265,7 +265,7 @@ test("a briefing's failed source is looked up by name and the same-site page com
   await say(w, "find the official link for the Rust blog feed", 20);
   await w.bot.idle();
 
-  assert.deepEqual(w.searched, ["find the official link for the Rust blog feed rust-lang.org"]);
+  assert.deepEqual(w.searched, ["rust-lang.org find official link rust blog feed"]);
   const text = w.chat.texts.at(-1)!;
   assert.ok(text.indexOf("blog.rust-lang.org/feed/atom.xml") < text.indexOf("reddit.com"), text);
   assert.match(text, /These are suggestions only: I changed nothing about Rust Blog\. To replace a saved source, say so plainly\./);
@@ -320,7 +320,7 @@ test("a slow lookup does not hold up the chat: a later message is answered in it
   const kept = w.bot["memory"].turns(OWNER, NOW);
   const mine = kept.find((turn) => turn.userMessage === asked)!;
   assert.equal(mine.snapshot, null);
-  assert.match(mine.reply, /Public search: "what's the weather in Boston right now\?"/);
+  assert.match(mine.reply, /Public search: "weather boston right"/);
   assert.doesNotMatch(mine.reply, /increasing clouds with a high near 40/);
   assert.deepEqual(kept.map((turn) => turn.userMessage), [asked, asked + 2]);
 });
@@ -397,11 +397,11 @@ test("a turn makes two searches and opens three pages at most, whatever the sear
   for (const url of urls) w.pages.set(url, pageAt(url, html("Story", "Boston weather today is a long enough sentence to be kept as a passage.")));
   w.results.next = () => urls.map((url) => result(url));
 
-  await say(w, "search the web for Boston weather");
+  await say(w, "search web boston weather");
   await w.bot.idle();
 
   assert.equal(w.searched.length, 2);
-  assert.deepEqual(w.searched, ["search the web for Boston weather", "search the web for Boston weather official"]);
+  assert.deepEqual(w.searched, ["search web boston weather", "search web boston weather official"]);
   assert.equal(w.opened.length, 3);
   assert.equal(new Set(w.opened).size, 3);
 });
@@ -555,7 +555,7 @@ test("a page that fails, answers an error, or lies behind a private address is s
   w.pages.set(PRIVATE, pageAt("http://10.0.0.5/boston", html("x", "A page on a private network that must not be read.")));
   w.pages.set(GONE, pageAt(GONE, "not here", 404));
 
-  await say(w, "search the web for Boston weather");
+  await say(w, "search web boston weather");
   await w.bot.idle();
 
   const text = w.chat.texts.at(-1)!;
@@ -570,7 +570,7 @@ test("an address that a search returns for this machine's own network is never o
   const w = world();
   w.results.next = () => [result("https://localhost/admin"), result("https://127.0.0.1/"), result("http://example.com/plain"), result(NWS)];
 
-  await say(w, "search the web for Boston weather");
+  await say(w, "search web boston weather");
   await w.bot.idle();
 
   assert.deepEqual(w.opened, [NWS]);
@@ -637,7 +637,7 @@ test("the search finding nothing public is said so and leaves a topic for a foll
   await say(w, "what's the weather in Boston right now?");
   await w.bot.idle();
 
-  assert.equal(w.chat.texts.at(-1), "The search found no public page for “what's the weather in Boston right now?”, so I have no answer.");
+  assert.equal(w.chat.texts.at(-1), "The search found no public page for “weather boston right”, so I have no answer.");
   assert.equal(w.searched.length, 2);
 });
 
@@ -671,7 +671,7 @@ test("the Brave adapter sends the query and key as the provider asks, and report
 });
 
 test("the query is public words only, and a follow-up borrows only an earlier lookup's own query", () => {
-  assert.deepEqual(publicQuery("who won the Celtics game last night?"), { query: "who won the Celtics game last night?" });
+  assert.deepEqual(publicQuery("who won the Celtics game last night?"), { query: "won celtics game last night" });
   assert.equal("refused" in publicQuery("see https://example.com/a for the weather"), true);
   assert.equal("refused" in publicQuery("?! ..."), true);
   assert.match(JSON.stringify(publicQuery("is rd_4F8K2M7Q1Z down?")), /reading or inbox id/);
@@ -905,6 +905,23 @@ test("a feed served as a feed is read with the briefings' parser, and a body tha
   assert.deepEqual(await opened("application/rss+xml", "<rss><channel><title>x</title></channel></rss>"), { failed: "it is not a feed or a web page" });
 });
 
+test("what reaches the search adapter is only the public subject's content words, and a question with more than that is refused with nothing sent", async () => {
+  const w = world();
+
+  await say(w, "Is GitHub down?");
+  await w.bot.idle();
+  assert.deepEqual(w.searched.filter((query) => !query.endsWith(" official")), ["github down"]);
+
+  for (const text of ["is GitHub down? Dana Whitfield at Initech needs it for the quarterly launch", "what's the weather in Boston because the Hendersons are visiting"]) {
+    const before = w.searched.length;
+    await say(w, text);
+    await w.bot.idle();
+    assert.equal(w.searched.length, before, text);
+    assert.match(w.chat.texts.at(-1)!, /did not send it\. Ask again with only the public subject in a few words/, text);
+    assert.equal(w.searched.some((query) => /dana|whitfield|initech|hendersons/.test(query)), false);
+  }
+});
+
 test("a short follow-up is about the answer replied to or the exchange just before; a question with its own subject stands alone; the subject is never stacked", async () => {
   const w = world();
   w.results.next = () => [result(GITHUB_STATUS)];
@@ -920,7 +937,7 @@ test("a short follow-up is about the answer replied to or the exchange just befo
   await say(w, "weather in Paris tomorrow?");
   await w.bot.idle();
 
-  assert.deepEqual(w.searched.filter((query) => !query.endsWith(" official")), ["is GitHub down?", "is GitHub down? is it fixed now?", "is GitHub down? still down?", "weather in Paris tomorrow?"]);
+  assert.deepEqual(w.searched.filter((query) => !query.endsWith(" official")), ["github down", "github down fixed", "github down still", "weather paris tomorrow"]);
 
   // After a chat turn on another subject, a bare "is it fixed now?" has no lookup behind it, but a reply to the answer does.
   await say(w, "tell me a joke");
@@ -930,7 +947,7 @@ test("a short follow-up is about the answer replied to or the exchange just befo
   assert.equal(w.searched.length, before);
   await say(w, "is it fixed now?", first);
   await w.bot.idle();
-  assert.equal(w.searched.at(-1), "is GitHub down? is it fixed now?");
+  assert.equal(w.searched.at(-1), "github down fixed");
   // Every one of these was read-only: none went to the model that has tools, so none could call an acting tool.
   assert.equal(toolCalls(w).length, 0);
 });
@@ -951,14 +968,14 @@ test("when more than one failed source fits the question, Tuber asks which and l
   w.results.next = () => [];
   await say(w, "the news one");
   await w.bot.idle();
-  assert.equal(w.searched[0], "find the official link for the Rust feed example.com");
+  assert.equal(w.searched[0], "example.com find official link rust feed");
   // A question that is not a replacement never looks at the failed sources.
   const other = world();
   other.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: chatScope(other.settings, other.store, OWNER, "anthropic"), name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [failed("rustblog", "Rust Blog"), failed("rustnews", "Rust News")] });
   other.results.next = () => [];
   await say(other, "is GitHub down?", 20);
   await other.bot.idle();
-  assert.deepEqual(other.searched.slice(0, 1), ["is GitHub down?"]);
+  assert.deepEqual(other.searched.slice(0, 1), ["github down"]);
 });
 
 test("the owner's own label for a source is never sent to the search, only the public site of its address", async () => {
@@ -970,7 +987,7 @@ test("the owner's own label for a source is never sent to the search, only the p
   await say(w, "find the official link for the blog feed", 20);
   await w.bot.idle();
 
-  assert.deepEqual(w.searched.slice(0, 1), ["find the official link for the blog feed rust-lang.org"]);
+  assert.deepEqual(w.searched.slice(0, 1), ["rust-lang.org find official link blog feed"]);
   for (const query of w.searched) assert.doesNotMatch(query, /medical|4417/);
   for (const private_ of ["is 10.0.0.5 down?", "what is at localhost today?", "weather near /home/me/notes/plan.txt", "is nas.local down?", "is my token sk_live_abcdef down?"]) assert.equal("refused" in publicQuery(private_), true, private_);
 });

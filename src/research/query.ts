@@ -21,13 +21,21 @@ const PRIVATE: [RegExp, string][] = [
 
 export type Query = { query: string } | { refused: string };
 
-export function publicQuery(text: string): Query {
+// Words that give the reason for a question or who it is for: context about the owner that no search needs.
+const CONTEXT = /\b(?:because|since|so that|in case|asking for|on behalf of|for a friend|for someone|for a client)\b/i;
+// A public question is a subject and a few search words; more than this carries context that cannot be told from the subject.
+export const MAX_QUERY_TERMS = 6;
+const ASK_AGAIN = "Ask again with only the public subject in a few words, such as a place, a team or a service's name.";
+
+// What is sent is never the owner's wording: it is the content words of the one question (and of the topic it follows up or the
+// site a replacement is for), at most MAX_QUERY_TERMS of the owner's own. A question that holds more is refused, not trimmed.
+export function publicQuery(text: string, extra: string[] = []): Query {
   const said = text.replace(/\s+/g, " ").trim();
   for (const [pattern, what] of PRIVATE) if (pattern.test(said)) return { refused: `Your message has ${what} in it, so I did not send it to a search. Ask again with only public words, such as a place, a team or a service's name.` };
-  if (terms(said).length === 0) return { refused: "There is nothing there I can look up." };
-  if (said.length <= MAX_QUERY_CHARS) return { query: said };
-  const cut = said.slice(0, MAX_QUERY_CHARS);
-  return { query: cut.slice(0, Math.max(cut.lastIndexOf(" "), 1)).trim() };
+  const own = terms(said);
+  if (own.length === 0) return { refused: "There is nothing there I can look up." };
+  if (own.length > MAX_QUERY_TERMS || CONTEXT.test(said)) return { refused: `That has more in it than a search needs, and I cannot tell the subject from the rest, so I did not send it. ${ASK_AGAIN}` };
+  return { query: [...new Set([...extra.flatMap(terms), ...own])].join(" ").slice(0, MAX_QUERY_CHARS).trim() };
 }
 
 // "is it fixed now?" names nothing by itself: after a lookup it is about that lookup's topic.
@@ -52,4 +60,4 @@ export function topicOf(replies: string[]): string | undefined {
 }
 
 // Part of the check set's version: the words that decide what may be sent and what a follow-up is, with the code that applies them.
-export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(publicQuery), String(isFollowUp), String(withTopic), String(topicOf)].join("\n");
+export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(MAX_QUERY_TERMS), String(CONTEXT), String(publicQuery), String(isFollowUp), String(withTopic), String(topicOf)].join("\n");

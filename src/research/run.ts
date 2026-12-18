@@ -9,7 +9,7 @@ import type { Search, SearchResult } from "./brave.js";
 import { RESEARCH_LIMITS, TOPIC_MARK } from "./limits.js";
 import { openPage, type OpenedPage } from "./pages.js";
 import { buildEvidence, parseReaderOutput, verifyReading, type Read, type Read1 } from "./reader.js";
-import { publicQuery, withTopic } from "./query.js";
+import { isFollowUp, publicQuery } from "./query.js";
 
 export type Reserve = () => { ok: true } | { ok: false; freeAt: number | undefined };
 
@@ -121,15 +121,15 @@ function render(opened: OpenedPage[], failures: string[], read: Read | undefined
 
 export async function research(deps: ResearchDeps, request: Request, signal: AbortSignal): Promise<Outcome> {
   const now = deps.now();
-  const named = withTopic(request.text, request.topic);
+  const follows = request.topic !== undefined && isFollowUp(request.text);
   // A replacement is looked for by the failed source's site, which was saved only as a public https address;
   // its label is whatever the owner chose to call it, so it is never sent.
   const host = request.failed?.url ? siteOf(request.failed.url) : undefined;
-  const asked = publicQuery(host && !named.toLowerCase().includes(host) ? `${named} ${host}` : named);
+  const asked = publicQuery(request.text, [...(follows ? [request.topic!] : []), ...(host ? [host] : [])]);
   if ("refused" in asked) return { text: asked.refused, facts: [] };
   const query = asked.query;
   // What a later follow-up is about: the subject as first asked, never a question stacked on it.
-  const subject = named === request.text ? query : (request.topic ?? query);
+  const subject = follows ? request.topic! : query;
   let searches = 0;
   const answerLimit = (freeAt: number | undefined) => `I have used all ${RESEARCH_LIMITS.searchesPerWindow} searches for this month, so I did not look that up${freeAt ? `; the next one is free after ${stamp(freeAt)}` : ""}.`;
 
