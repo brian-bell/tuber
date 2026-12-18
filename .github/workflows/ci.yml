@@ -116,4 +116,4 @@ jobs:
 
       - name: Summarize failures
         if: failure()
-        run: grep -n -E '^not ok|^    (error|code|message|stack)|failureType|AssertionError|Error:' "$RUNNER_TEMP/test.log" | head -120
+        run: grep -n -E '^not ok|^    (error|code|message|stack)|failureType|AssertionError|Error:' "$RUNNER_TEMP/test.log" | head -120; sudo dmesg | grep -i 'DENIED' | tail -25 || true
