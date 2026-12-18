@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { SERVICE_HOLD_MS } from "../src/build/limits.js";
 import { exchange, TeardownHold } from "../src/build/wire.js";
-import { claudeArgs, claudeEnv, overageMark, REQUEST, runClaude, StreamJudge, type LauncherReply } from "../src/build/claude.js";
+import { claudeArgs, claudeEnv, OVERAGE_LONG_MS, OVERAGE_VALID_MS, overageMark, REQUEST, runClaude, StreamJudge, type LauncherReply } from "../src/build/claude.js";
 import { editsDigest } from "../src/build/check.js";
 import { socketChecker, socketLauncher } from "../src/build/clients.js";
 import { EDITS_JSON_SCHEMA } from "../src/build/edits.js";
@@ -48,6 +48,9 @@ process.stdin.on("end", () => {
   const init = (source) => out({ type: "system", subtype: "init", apiKeySource: source });
   const ok = { type: "result", subtype: "success", is_error: false, result: "done", structured_output: { slug: "x", files: [] } };
   if (scenario === "ok") { init("oauth"); out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", isUsingOverage: false } }); out(ok); }
+  else if (scenario === "proven") { init("oauth"); out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", isUsingOverage: false, overageStatus: "rejected", overageDisabledReason: "org_level_disabled" } }); out(ok); }
+  else if (scenario === "allowed") { init("oauth"); out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", isUsingOverage: false, overageStatus: "allowed" } }); setTimeout(() => out(ok), 30000); }
+  else if (scenario === "noreason") { init("oauth"); out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", isUsingOverage: false, overageStatus: "rejected" } }); out(ok); }
   else if (scenario === "key") { init("user"); out(ok); setTimeout(() => {}, 30000); }
   else if (scenario === "overage") { init("oauth"); out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", isUsingOverage: true } }); setTimeout(() => out(ok), 30000); }
   else if (scenario === "rejected") { init("oauth"); out({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } }); setTimeout(() => out(ok), 30000); }
@@ -69,7 +72,7 @@ const request = (scenario: string, timeoutMs = 10_000) => ({ prompt: `SCENARIO: 
 // The default token of these runs, and the file where the rollout has verified
 // paid overage off for the pinned version and that token.
 const TOKEN = "sub-token-for-claude-only";
-const markFor = (token: string, text = overageMark(token, Date.now() + 60_000)) => {
+const markFor = (token: string, text = overageMark(token, Date.now(), Date.now() + 60_000)) => {
   const file = join(mkdtempSync(join(tmpdir(), "overage-mark-")), "no-overage");
   writeFileSync(file, `${text}\n`);
   return file;
@@ -259,11 +262,13 @@ test("the launcher request is bounded and the call is given a minimal environmen
 test("no call is made until paid overage is verified off for this version and this token, and a result needs a stated sign-in", async () => {
   const cases: [string, string, string | undefined][] = [
     ["no file", join(tmpdir(), "no-such-overage-mark"), TOKEN],
-    ["another version", markFor(TOKEN, overageMark(TOKEN, Date.now() + 60_000).replace(CLAUDE_VERSION, "2.1.350")), TOKEN],
+    ["another version", markFor(TOKEN, overageMark(TOKEN, Date.now(), Date.now() + 60_000).replace(CLAUDE_VERSION, "2.1.350")), TOKEN],
     ["another token", markFor(TOKEN), "a-replaced-token"],
     ["empty file", markFor(TOKEN, ""), TOKEN],
-    ["lapsed", markFor(TOKEN, overageMark(TOKEN, Date.now() - 1)), TOKEN],
-    ["valid for longer than the limit", markFor(TOKEN, overageMark(TOKEN, Date.now() + 30 * 86_400_000)), TOKEN],
+    ["lapsed", markFor(TOKEN, overageMark(TOKEN, Date.now() - 60_000, Date.now() - 1)), TOKEN],
+    ["valid for longer than 30 days", markFor(TOKEN, overageMark(TOKEN, Date.now(), Date.now() + OVERAGE_LONG_MS + 60_000)), TOKEN],
+    ["confirmed in the future", markFor(TOKEN, overageMark(TOKEN, Date.now() + 3_600_000, Date.now() + 7_200_000)), TOKEN],
+    ["an old three-field mark", markFor(TOKEN, overageMark(TOKEN, 0, 0).split(" ").slice(0, 2).join(" ") + ` ${Date.now() + 60_000}`), TOKEN],
     ["no token to name", markFor(TOKEN), undefined],
   ];
   for (const [name, markFile, token] of cases) {
@@ -274,9 +279,33 @@ test("no call is made until paid overage is verified off for this version and th
     assert.equal((outcome as { stop: string }).stop, "overage", name);
     assert.equal(fake.record(), undefined, `${name}: Claude Code was not started`);
   }
-  const judge = new StreamJudge();
+  const judge = new StreamJudge({ unprovenUntil: Number.MAX_SAFE_INTEGER });
   judge.push('{"type":"result","subtype":"success","is_error":false,"structured_output":{"slug":"x"}}');
   assert.equal((judge.verdict as { stop: string }).stop, "apikey");
+});
+
+// Intent: the captain's answer that one no-overage confirmation lasts 30 days with every Claude reply checked,
+// the 24-hour life staying wherever a reply does not show paid use off.
+test("a 30-day confirmation holds only while each reply shows paid use off; a reply with neither field falls back to the first 24 hours", async () => {
+  const day = 86_400_000;
+  const confirmedDaysAgo = (days: number) => markFor(TOKEN, overageMark(TOKEN, Date.now() - days * day, Date.now() - days * day + OVERAGE_LONG_MS));
+  const call = (scenario: string, markFile: string) => {
+    const fake = fakeClaude();
+    return runClaude(request(scenario), { bin: fake.bin, home: home(), markFile, token: TOKEN, environment: clean, signal: new AbortController().signal });
+  };
+
+  assert.deepEqual(await call("proven", confirmedDaysAgo(20)), { ok: true, output: { slug: "x", files: [] } });
+  assert.equal(((await call("ok", confirmedDaysAgo(20))) as { stop: string }).stop, "overage", "no field on day 20");
+  assert.equal(((await call("noreason", confirmedDaysAgo(20))) as { stop: string }).stop, "overage", "a refusal with no reason on day 20");
+  assert.equal((await call("ok", confirmedDaysAgo(0)) as { ok: boolean }).ok, true, "no field within the first 24 hours");
+  assert.equal((await call("ok", markFor(TOKEN, overageMark(TOKEN, Date.now() - OVERAGE_VALID_MS + 60_000, Date.now() + day))) as { ok: boolean }).ok, true, "a minute before the 24 hours end");
+  assert.equal(((await call("ok", markFor(TOKEN, overageMark(TOKEN, Date.now() - OVERAGE_VALID_MS - 1, Date.now() + day)))) as { stop: string }).stop, "overage", "just after the 24 hours");
+  for (const markFile of [confirmedDaysAgo(0), confirmedDaysAgo(20)]) {
+    const started = Date.now();
+    assert.equal(((await call("allowed", markFile)) as { stop: string }).stop, "overage", "paid use allowed");
+    assert.ok(Date.now() - started < 8_000, "the call was ended at once");
+  }
+  assert.equal((await call("proven", confirmedDaysAgo(31)) as { ok: boolean }).ok, false, "past its 30 days");
 });
 
 // A stand-in for qemu: it records how it was started, reads the edits through

@@ -1,0 +1,6 @@
+[Unit]
+Description=Renew the addresses Tuber's Claude launcher may reach
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/tuber/claude-hosts.sh api.anthropic.com

@@ -1,0 +1,9 @@
+#cloud-config
+bootcmd:
+  - [systemctl, mask, --now, serial-getty@ttyS0.service]
+runcmd:
+  - [mkdir, -p, /mnt/seed]
+  - [mount, -o, ro, /dev/disk/by-label/cidata, /mnt/seed]
+  - [bash, /mnt/seed/build-in-guest.sh]
+  - [sync]
+  - [systemctl, --no-block, poweroff]
