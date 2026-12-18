@@ -25,7 +25,8 @@ export interface AgentDeps {
   status: () => Promise<string>;
   briefings: BriefingChat;
   // False when the message was forwarded or composed by an inline bot: it may be
-  // looked up from, but it cannot propose a change or send a briefing.
+  // looked up from, but it cannot propose a change, send a briefing or ask to
+  // delete a reading.
   typed?: boolean;
 }
 
@@ -129,11 +130,12 @@ export function liveHandlers(deps: AgentDeps, outputs: string[], failures: strin
         if (asked) return { asked: true };
         // Taken before the reading is fetched: calls in one step run together.
         asked = true;
-        const question = await deps.gate.ask(reading_id).catch((err: unknown) => {
+        const question = await deps.gate.ask(reading_id, typed).catch((err: unknown) => {
           asked = false;
           throw err;
         });
         outputs.push(question);
+        if (!typed) return { error: question };
         return { asked: true, note: "The person has been asked. Nothing is deleted yet." };
       }),
     status: () => guard(async () => ({ status: await deps.status() })),

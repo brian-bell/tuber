@@ -6,7 +6,8 @@ import { extractUrls } from "./links.js";
 
 export type Command =
   | { kind: "import"; urls: string[] }
-  | { kind: "delete"; id: string }
+  // typed is false for a forwarded or inline-bot message, whose words are not the owner's.
+  | { kind: "delete"; id: string; typed?: false }
   // A reading's id (rd_) or an inbox item's (in_).
   | { kind: "repair"; id: string }
   | { kind: "status" }
@@ -24,7 +25,7 @@ export type Command =
   // Only the explicit /brief form is fixed; plain words about briefings go to the model.
   | { kind: "brief"; brief: BriefCommand }
   | { kind: "help" }
-  // typed is false for a forwarded or inline-bot message, whose words are not the owner's.
+  // typed as for delete.
   | { kind: "free"; text: string; typed?: false };
 
 // One reading, by its id or its whole link. A host holds no "/" or ",", so no
