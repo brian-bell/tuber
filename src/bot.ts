@@ -18,7 +18,7 @@ import { factsReply, savedFacts } from "./chat/facts.js";
 import { pickOffered, render, select, terms } from "./chat/context.js";
 import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
-import { asksForLookup, asksForReplacement, isOperational } from "./chat/route.js";
+import { asksForLookup, asksForReplacement, isOperational, mayAct } from "./chat/route.js";
 import { runTurn, type AgentDeps } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
@@ -445,7 +445,7 @@ export class Bot {
     if (resumed) return resumed;
     if (isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
       const facts: string[] = [];
-      const done = await runTurn(this.model(spec), this.agentDeps(typed), text, facts);
+      const done = await runTurn(this.model(spec), this.agentDeps(typed), text, facts, !mayAct(text, this.briefings.defs().map((def) => def.name)));
       if (done !== undefined) return { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) };
     }
     const lookup = this.planLookup(message, text, spec, scope, typed, guard);

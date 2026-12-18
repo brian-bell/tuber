@@ -10,7 +10,7 @@ import { advisoryFacts, diagnosisFacts, inboxFacts, inboxItemFacts, notesFacts, 
 import { errorText } from "../log.js";
 import type { ReadingLite } from "../readinglite.js";
 import type { Model } from "./providers.js";
-import { buildTools, INSTRUCTIONS, type ToolHandlers } from "./tools.js";
+import { buildTools, INSTRUCTIONS, READING_TOOLS, type ToolHandlers } from "./tools.js";
 
 // A turn is at most this many requests, none retried, each with at most this much
 // output. What goes in, tool results included, is not limited, so neither is what
@@ -161,7 +161,7 @@ export function liveHandlers(deps: AgentDeps, outputs: string[], failures: strin
 // turn, no briefing text, no question it put to the owner. When it calls no tool the
 // message was not a request for one, and the answer is undefined: the caller hands the
 // same message to the chat. `facts` collects what the tools looked up or saved.
-export async function runTurn(model: Model, deps: AgentDeps, text: string, facts: string[] = []): Promise<string | undefined> {
+export async function runTurn(model: Model, deps: AgentDeps, text: string, facts: string[] = [], readOnly = false): Promise<string | undefined> {
   // What tools produced is sent as code wrote it, not as the model retells it.
   const outputs: string[] = [];
   const failures: string[] = [];
@@ -171,7 +171,7 @@ export async function runTurn(model: Model, deps: AgentDeps, text: string, facts
       model: model.model,
       instructions: INSTRUCTIONS,
       messages,
-      tools: buildTools(liveHandlers(deps, outputs, failures, text, facts)),
+      tools: buildTools(liveHandlers(deps, outputs, failures, text, facts), readOnly ? READING_TOOLS : undefined),
       stopWhen: isStepCount(MAX_STEPS),
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       maxRetries: 0,

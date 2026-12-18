@@ -102,6 +102,9 @@ const DEFINITIONS = {
 
 export type ToolName = keyof typeof DEFINITIONS;
 
+// The tools that only read. A request that looks something up is given these and no others.
+export const READING_TOOLS: ToolName[] = ["get_reading", "list_inbox", "get_inbox_item", "get_diagnostics", "status", "latest_version", "release_notes", "advisories"];
+
 export function toolDescriptions(): { name: string; description: string; schema: unknown }[] {
   return Object.entries(DEFINITIONS).map(([name, { description, schema }]) => ({
     name,
@@ -110,9 +113,10 @@ export function toolDescriptions(): { name: string; description: string; schema:
   }));
 }
 
-export function buildTools(handlers: ToolHandlers): ToolSet {
+export function buildTools(handlers: ToolHandlers, only?: ToolName[]): ToolSet {
   const tools: ToolSet = {};
   for (const [name, { description, schema }] of Object.entries(DEFINITIONS)) {
+    if (only && !only.includes(name as ToolName)) continue;
     const run = handlers[name as ToolName] as (input: unknown) => Promise<unknown>;
     tools[name] = tool({ description, inputSchema: schema as z.ZodType, execute: (input) => run(input) });
   }

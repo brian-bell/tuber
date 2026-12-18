@@ -22,7 +22,7 @@ import { buildEvidence, parseReaderOutput, verifyReading } from "../src/research
 import { primaryScore, siteOf } from "../src/research/run.js";
 import { browserFetch, type Page } from "../src/repair/browser.js";
 import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
-import { says } from "./models.js";
+import { calls, says } from "./models.js";
 import { fixture } from "./recorded.js";
 
 // Intent: the approved plan's part "Answer current questions from public sources", from the owner's ask that
@@ -62,6 +62,8 @@ interface World {
   pages: Map<string, Page | (() => Promise<Page>)>;
   // Answers the reader from the evidence it was sent.
   reader: { answer: (evidence: string) => string; hold?: boolean };
+  // A tool the stand-in tool-route model calls whether or not it was offered, to show what the route does with it.
+  attempt: { tool?: string; input?: object };
   library: Library;
 }
 
@@ -78,6 +80,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
   const readers: string[] = [];
   const results: World["results"] = { next: () => [result(NWS)] };
   const pages: World["pages"] = new Map([[NWS, pageAt(NWS, NWS_HTML)]]);
+  const attempt: World["attempt"] = {};
   const reader: World["reader"] = { answer: () => JSON.stringify({ claims: [], conflicts: [] }) };
   const model = new MockLanguageModelV4({
     doGenerate: async ({ prompt, abortSignal }) => {
@@ -89,6 +92,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
         return says(reader.answer(sent));
       }
       if (system.includes("chatting with one person")) return says("Chat reply.");
+      if (attempt.tool && prompt.at(-1)!.role !== "tool") return calls(attempt.tool, attempt.input ?? {});
       return prompt.at(-1)!.role === "tool" ? says("Done.") : says("Tool route reply");
     },
   });
@@ -126,7 +130,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
     ...(extra.deadlineMs === undefined ? {} : { deadlineMs: extra.deadlineMs }),
     ...(extra.pageMs === undefined ? {} : { pageMs: extra.pageMs }),
   });
-  return { bot, chat, store, settings, model, clock, searched, opened, readers, results, pages, reader, library };
+  return { bot, chat, store, settings, model, clock, searched, opened, readers, results, pages, reader, attempt, library };
 }
 
 // Counts every write to a briefing's saved definition, so a test can show a lookup made none.
@@ -1125,6 +1129,26 @@ test("a stable explanation stays with the chat while a question about a place's 
     const chatted = w.model.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("chatting with one person")).length;
     assert.equal(chatted, searched ? 0 : 1, text);
   }
+});
+
+test("a request that only looks something up is not given a tool that changes anything, and a model that tries one saves nothing", async () => {
+  const url = "https://example.com/some-article";
+  const read = world();
+  read.attempt.tool = "import_url";
+  read.attempt.input = { url };
+
+  await say(read, "what's the latest iPhone?");
+  await read.bot.idle();
+
+  const offered = toolCalls(read)[0]!.tools!.map((tool) => tool.name);
+  assert.deepEqual(offered, ["get_reading", "list_inbox", "get_inbox_item", "get_diagnostics", "status", "latest_version", "release_notes", "advisories"]);
+  assert.deepEqual(read.library.submitted, []);
+
+  // A request to save something is still offered the saving tool.
+  const act = world();
+  await say(act, `save ${url} to my library`);
+  await act.bot.idle();
+  assert.ok(toolCalls(act)[0]!.tools!.some((tool) => tool.name === "import_url"));
 });
 
 test("a lookup's subject is the one code stored with that exchange: a model's reply that mimics the facts line is never one, and a bare recheck keeps its subject", async () => {

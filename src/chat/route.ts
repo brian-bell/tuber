@@ -144,10 +144,18 @@ export function isOperational(raw: string, names: string[] = [], replying = fals
   return READING_OR_LINK.test(text) || /\binbox\b/i.test(text) || asksToLookUp(text);
 }
 
+// Whether the tool route may be given the tools that change something. A message that only looks something up (a
+// version, notes, advisories, a public question) gets the tools that read, so a model that is led astray has no
+// saving, deleting, briefing or running tool to call.
+export function mayAct(raw: string, names: string[] = []): boolean {
+  const text = plain(raw);
+  return asksToAct(text, names) || READING_OR_LINK.test(text) || /\binbox\b/i.test(text);
+}
+
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
   ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
   String(terms), [...STOP].sort().join(" "),
-  ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, asksForCurrent, asksForLookup, isFollowUp].map(String),
+  ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
 ].join("\n");
