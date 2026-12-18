@@ -343,14 +343,18 @@ cmd_prove() {
   local allow deny
   allow="$(systemctl show tuber-claude@proof.service -p IPAddressAllow --value | tr -s ' \n' ' ' | sed 's/ $//')"
   deny="$(systemctl show tuber-claude@proof.service -p IPAddressDeny --value | tr -s ' \n' ' ' | sed 's/ $//')"
-  case "$deny" in
-    "0.0.0.0/0 ::/0"*) check "network list" ok "everything denied but ${allow:0:200}" ;;
+  # systemd lists the denied ranges in no fixed order.
+  case "$(printf '%s\n' $deny | LC_ALL=C sort | tr '\n' ' ')" in
+    "0.0.0.0/0 ::/0 ") check "network list" ok "everything denied but ${allow:0:200}" ;;
     *) check "network list" fail "the launcher's unit does not deny everything by default (denies: ${deny:0:120})"; all=fail ;;
   esac
   local probe_ok=ok probe_text="" target
   # A public address that is not one of Claude's: refused. One of Claude's: reached.
   if as_claude_probe 9.9.9.9; then probe_ok=fail; probe_text="reached 9.9.9.9, which is not Claude's"; fi
-  target="$(resolve_hosts | head -n 1)"
+  # Claude's names answer with different addresses from one lookup to the next, so the target
+  # comes from the list the unit was installed with, not from a fresh lookup.
+  target="$(printf '%s\n' $allow | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/32$' | grep -v '^127\.' | head -n 1 | sed 's#/32$##' || true)"
+  [ -n "$target" ] || target="$(resolve_hosts | head -n 1)"
   if [ -n "$target" ] && ! as_claude_probe "$target"; then probe_ok=fail; probe_text="$probe_text; could not reach $target, which is Claude's"; fi
   [ "$probe_ok" = ok ] && check "network probe" ok "the launcher's account reaches Claude's address and not 9.9.9.9" || { check "network probe" fail "$probe_text"; all=fail; }
 

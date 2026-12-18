@@ -211,7 +211,7 @@ echo "tokenok $(sudo cat /etc/tuber-claude/claude-token | grep -c '^${TOKEN}$')"
 echo "image $(cat /var/lib/tuber-build-vm/base.commit) $(stat -c '%U %a' /var/lib/tuber-build-vm/base.qcow2)"
 echo "kvm $(sudo -u tuber-check sh -c 'id -nG' | tr ' ' ,)"
 for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl is-enabled $s.socket 2>&1) $(systemctl is-active $s.socket 2>&1)"; done
-echo "settings [$(grep -c '^TUBER_BUILD\\|^TUBER_PUBLISH' /etc/tuber/tuber.env || true)]"
+echo "settings [$(sudo grep -c '^TUBER_BUILD\\|^TUBER_PUBLISH' /etc/tuber/tuber.env || true)]"
 echo "overage-file [$(ls /etc/tuber-claude/no-overage 2>&1 | grep -c 'No such')]"
 echo "dropin $(grep -c '^IPAddressAllow=' /etc/systemd/system/tuber-claude@.service.d/10-claude-hosts.conf)"
 echo "accounts $(id -nu tuber-claude tuber-check tuber-publish | tr '\\n' ' ')"
@@ -232,7 +232,7 @@ echo "accounts $(id -nu tuber-claude tuber-check tuber-publish | tr '\\n' ' ')"
   assert.match(reply.out, /no passing proof/, "no confirmation without a proof");
   reply = rollout("prove", b, { timeoutMs: 600 * SECOND });
   assert.equal(reply.status, 0, reply.out.slice(-3000));
-  assert.match(reply.out, /ok\s+offline check of a skill: ok \d+s, \d+ passed, 0 failed, \d+ skipped, image [0-9a-f]{12}/);
+  assert.match(reply.out, /ok\s+offline check of a skill: \d+s, \d+ passed, 0 failed, \d+ skipped, image [0-9a-f]{12}/);
   assert.match(reply.out, /ok\s+network probe/);
   assert.match(reply.out, /ok\s+launcher refuses without a confirmation: answered stop overage/);
   const proof = JSON.parse(ssh("cat /var/lib/tuber-rollout/proof.json").out) as { ok: boolean; commit: string; expiresAt: number; at: number };
@@ -258,13 +258,13 @@ echo "accounts $(id -nu tuber-claude tuber-check tuber-publish | tr '\\n' ' ')"
   reply = rollout("on", b);
   assert.notEqual(reply.status, 0);
   assert.match(reply.out, /has expired; run prove again/, "an expired proof");
-  assert.doesNotMatch(ssh("cat /etc/tuber/tuber.env").out, /TUBER_BUILD/, "an expired proof leaves the route off");
+  assert.doesNotMatch(ssh("sudo cat /etc/tuber/tuber.env").out, /TUBER_BUILD/, "an expired proof leaves the route off");
   reply = rollout("prove", b, { timeoutMs: 600 * SECOND });
   assert.equal(reply.status, 0, reply.out.slice(-3000));
   reply = rollout("on", b);
   assert.equal(reply.status, 0, reply.out);
   const on = ssh(`
-cat /etc/tuber/tuber.env
+sudo cat /etc/tuber/tuber.env
 for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl is-active $s.socket 2>&1)"; done`).out;
   assert.match(on, /^TUBER_BUILD=on$/m);
   assert.match(on, new RegExp(`^TUBER_BUILD_BASE=${b}$`, "m"));
@@ -287,7 +287,7 @@ for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl i
   // 7. Off removes the settings and closes every socket.
   reply = rollout("off", "");
   assert.equal(reply.status, 0, reply.out);
-  const off = ssh(`cat /etc/tuber/tuber.env; for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl is-enabled $s.socket 2>&1) $(systemctl is-active $s.socket 2>&1)"; done`).out;
+  const off = ssh(`sudo cat /etc/tuber/tuber.env; for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl is-enabled $s.socket 2>&1) $(systemctl is-active $s.socket 2>&1)"; done`).out;
   assert.doesNotMatch(off, /TUBER_BUILD|TUBER_PUBLISH/);
   for (const socket of ["tuber-claude", "tuber-build-check", "tuber-publish"]) assert.match(off, new RegExp(`^${socket} disabled inactive$`, "m"));
   assert.equal(ssh(`sudo -u tuber test -S /run/tuber-claude.sock; echo $?`).out.trim(), "1", "the launcher's socket is gone");
@@ -305,7 +305,7 @@ true`).out;
   const again = rollout("install", b, { input: TOKEN, timeoutMs: 1500 * SECOND });
   assert.equal(again.status, 0, again.out.slice(-3000));
   assert.match(rollout("prove", b, { timeoutMs: 600 * SECOND }).out, /Proved\./, "the reinstalled route proves again");
-  assert.equal(ssh("grep -c '^TUBER_BUILD\\|^TUBER_PUBLISH' /etc/tuber/tuber.env || true").out.trim(), "0", "a reinstall leaves the route off");
+  assert.equal(ssh("sudo grep -c '^TUBER_BUILD\\|^TUBER_PUBLISH' /etc/tuber/tuber.env || true").out.trim(), "0", "a reinstall leaves the route off");
 
   // The token is in no output, and in no file the crew can read.
   assert.equal(seen.some((text) => text.includes(TOKEN)), false, "the token appeared in a command's output");
