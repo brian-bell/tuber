@@ -5,7 +5,7 @@ import { Bot } from "./bot.js";
 import { DEFAULT_BRIEFINGS } from "./briefings/defaults.js";
 import { plan, runDue, runNow, compose, type BriefDeps } from "./briefings/run.js";
 import { etParts, WEEKDAYS } from "./briefings/time.js";
-import { briefingWriter, writerProvider } from "./briefings/model.js";
+import { briefingWriter, briefingScope } from "./briefings/model.js";
 import { setupBuild } from "./build/setup.js";
 import { loadConfig, type Config } from "./config.js";
 import { DeleteGate } from "./gate.js";
@@ -177,7 +177,7 @@ async function brief(config: Config, ledger: Ledger, args: string[]): Promise<nu
     read,
     writer: briefingWriter(config, ledger, (spec) => createModel(config, spec, trialFetch(ledger, config.trial, spec.id))),
     now,
-    provider: writerProvider(config, ledger),
+    scope: (chatId) => briefingScope(config, ledger, chatId),
   });
   const needChat = () => {
     if (!chat) throw new SetupFault("TUBER_TELEGRAM_TOKEN and TUBER_TELEGRAM_OWNER_ID must both be set");

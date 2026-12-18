@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { CHAT_INSTRUCTIONS } from "../src/chat/answer.js";
-import { select, terms } from "../src/chat/context.js";
+import { render, select } from "../src/chat/context.js";
+import { chatScope } from "../src/chat/scope.js";
 import { ChatMemory, CHAT_LIMITS } from "../src/chat/memory.js";
 import { isOperational } from "../src/chat/route.js";
 import { loadConfig } from "../src/config.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
-import { SNAPSHOT_KEEP, type Ledger } from "../src/ledger.js";
+import { Ledger, SNAPSHOT_KEEP } from "../src/ledger.js";
+import { renderBriefing, renderList } from "../src/briefings/render.js";
 import { CHECK_CASES, suiteVersion } from "../src/model/checks.js";
 import type { ModelSpec } from "../src/model/providers.js";
 import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
@@ -45,6 +50,8 @@ const SOURCES = [
 
 interface World {
   store: Ledger;
+  // Where the ledger's file is, so a restart can open it again.
+  dir: string;
   chat: FakeChat;
   library: Library;
   model: MockLanguageModelV4;
@@ -55,7 +62,8 @@ interface World {
 }
 
 function world(): World {
-  const store = ledger();
+  const dir = mkdtempSync(join(tmpdir(), "tuber-chat-"));
+  const store = Ledger.open(dir);
   for (const spec of ["anthropic:claude-opus-5-5", "anthropic:claude-sonnet-5-5", "openai:gpt-5.6-terra"]) store.recordCheck(spec, suiteVersion(), true, "2026-12-15T00:00:00Z");
   store.setSetting("briefings_seeded", "2026-12-23");
   for (const [name, title] of [["rustblog", "Rust blog"], ["langnews", "Language news"]] as const) {
@@ -73,7 +81,15 @@ function world(): World {
       return prompt.at(-1)!.role === "tool" ? says("Done.") : says("Tool route reply");
     },
   });
-  return { store, chat: new FakeChat(), library: new Library(), model, clock: { at: WEDNESDAY }, specs: [], script };
+  return { store, dir, chat: new FakeChat(), library: new Library(), model, clock: { at: WEDNESDAY }, specs: [], script };
+}
+
+const scopeOf = (w: World, provider: string) => chatScope(config(), w.store, OWNER, provider);
+
+// The process is gone and the files are not: the ledger is opened again from its file.
+function restart(w: World): void {
+  w.store.close();
+  w.store = Ledger.open(w.dir);
 }
 
 // A bot over the world; a second one over the same world is a restart.
@@ -123,11 +139,15 @@ test("a briefing is indexed by its Telegram message with what it claimed and wha
 
   const id = await brief(w, bot);
 
-  const [snapshot] = w.store.snapshots(OWNER, "anthropic", "2026-12-01T00:00:00Z");
+  const [snapshot] = w.store.snapshots(OWNER, scopeOf(w, "anthropic"), "2026-12-01T00:00:00Z");
   assert.equal(snapshot!.messageId, id);
   assert.equal(snapshot!.chatId, OWNER);
   assert.equal(snapshot!.sentAt, "2026-12-23T12:05:00.000Z");
-  assert.deepEqual(snapshot!.claims, [{ text: "Rustup 1.29.4 is out.", from: ["Rust Blog"] }]);
+  assert.deepEqual(snapshot!.claims[0], {
+    text: "Rustup 1.29.4 is out.",
+    from: ["Rust Blog"],
+    cited: [{ title: "Announcing rustup 1.29.4", date: "2026-12-17T12:00:00.000Z" }],
+  });
   assert.deepEqual(
     snapshot!.sources.map(({ id: source, status }) => [source, status]),
     [["blog", "read"], ["reddit", "refused"]],
@@ -143,8 +163,8 @@ test("a reply to a briefing carries that briefing's claims and recorded source o
 
   const sent = lastChat(w);
   assert.match(sent, /Briefing "Rust blog", sent Dec 23, 7:05 AM ET as Telegram message \d+/);
-  assert.match(sent, /Claim 1 \(from Rust Blog\): Rustup 1\.29\.4 is out\./);
-  assert.match(sent, /Source reddit \(Reddit r\/rust\): refused this machine.*recorded when the briefing was made.*not a new check/);
+  assert.match(sent, /Claim 1 \(from Rust Blog; cites "Announcing rustup 1\.29\.4" \(2026-12-17\)\): Rustup 1\.29\.4 is out\./);
+  assert.match(sent, /Source reddit \(Reddit r\/rust, https:\/\/www\.reddit\.com\/r\/rust\/new\.json\): refused by this machine: HTTP 403; recorded when this machine tried it.*not a new check/);
   assert.match(sent, /The person's message:\nwhy did reddit fail\?$/);
   assert.equal(chatCalls(w).at(-1)!.tools?.length ?? 0, 0);
 });
@@ -320,7 +340,7 @@ test("after a restart the turns are still there on disk, and gone with the proce
   await say(ram, first, "my sister is called Ottoline");
   await say(ram, first, "what did I tell you?");
   assert.match(lastChat(ram), /Ottoline/);
-  assert.equal(ram.store.database.prepare("SELECT name FROM sqlite_master WHERE name = 'chat_turns'").all().length, 0);
+  assert.equal(ram.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
   await say(ram, boot(ram, { TUBER_CHAT_MEMORY: "ram" }), "what did I tell you?");
   assert.doesNotMatch(lastChat(ram), /Ottoline/);
 });
@@ -347,7 +367,12 @@ test("nothing said under one provider reaches another, not even by switching bac
   bot = boot(w);
   await say(w, bot, "what did I tell you?");
   assert.doesNotMatch(lastChat(w), /Ottoline/);
+  // Switching back does not bring the old briefing's index back either, kept under the earlier setting...
   await say(w, bot, "why did reddit fail?", id);
+  assert.match(lastChat(w), /no longer remembered/);
+  // ...but a briefing delivered now is indexed under the provider in use.
+  const fresh = await brief(w, bot);
+  await say(w, bot, "why did reddit fail?", fresh);
   assert.match(lastChat(w), /Claim 1/);
 });
 
@@ -488,15 +513,17 @@ test("the memory setting is disk or ram, and a mistyped one is refused", () => {
   assert.throws(() => loadConfig({ TUBER_CHAT_MEMORY: "cloud" }), /TUBER_CHAT_MEMORY must be disk or ram/);
 });
 
-test("select reads only turns sent before the message, in Telegram's order", () => {
+test("select reads only exchanges the owner had already read when the message was sent, in Telegram's order", () => {
   const store = ledger();
   const memory = new ChatMemory(store.database);
-  memory.scope("anthropic");
-  const topic = memory.openTopic(OWNER, "chat", null, [], WEDNESDAY);
-  memory.record(OWNER, topic, { userMessage: 10, replyMessage: 11, user: "about otters", reply: "ok", at: WEDNESDAY }, terms("about otters"), WEDNESDAY);
-  memory.record(OWNER, topic, { userMessage: 20, replyMessage: 21, user: "more otters", reply: "ok", at: WEDNESDAY }, terms("more otters"), WEDNESDAY);
+  memory.scope("k");
+  const topic = memory.openTopic(OWNER, "chat", null, WEDNESDAY);
+  memory.record(OWNER, topic, { userMessage: 10, replyMessage: 11, user: "about otters", reply: "ok", at: WEDNESDAY }, WEDNESDAY);
+  // Its reply landed after the question below was sent, so the owner had not seen it.
+  memory.record(OWNER, topic, { userMessage: 13, replyMessage: 17, user: "more otters", reply: "ok", at: WEDNESDAY }, WEDNESDAY);
+  memory.record(OWNER, topic, { userMessage: 20, replyMessage: 21, user: "otters again", reply: "ok", at: WEDNESDAY }, WEDNESDAY);
 
-  const chosen = select(memory, store, "anthropic", { chatId: OWNER, messageId: 15, replyTo: undefined, text: "and otters pups?", now: WEDNESDAY });
+  const chosen = select(memory, store, "k", { chatId: OWNER, messageId: 15, replyTo: undefined, text: "and otters pups?", now: WEDNESDAY });
 
   assert.ok(!("ask" in chosen));
   assert.deepEqual("turns" in chosen ? chosen.turns.map((turn) => turn.userMessage) : [], [10]);
@@ -530,4 +557,47 @@ test("the check set is versioned by the chat instructions and the cases, so ever
   assert.match(without, /^[0-9a-f]{16}$/);
   assert.ok(CHAT_INSTRUCTIONS.includes("no tools"));
   assert.ok(CHECK_CASES.length > 0);
+});
+
+// Intent: the plan's "32 snapshots for seven days": the count cap must not be what
+// removes an old one, so age is judged with far fewer than 32 held.
+test("a snapshot older than seven days goes with no other delivery to push it out", () => {
+  const store = ledger();
+  const snap = (messageId: number, sentAt: string) => ({ chatId: OWNER, messageId, provider: "k", name: "x", title: "X", kind: "briefing" as const, sentAt, claims: [], sources: [] });
+  store.addSnapshot(snap(1, new Date(WEDNESDAY - 6 * 24 * HOUR).toISOString()));
+  store.addSnapshot(snap(2, new Date(WEDNESDAY - 5 * 24 * HOUR).toISOString()));
+
+  store.pruneSnapshots(WEDNESDAY + 2 * 24 * HOUR);
+
+  assert.deepEqual(store.snapshots(OWNER, "k", "2000-01-01T00:00:00Z").map((s) => s.messageId), [2]);
+});
+
+// Intent: the plan's 24 hours, "expire stale rows even when the owner stops chatting".
+test("exchanges and their topics are deleted at 24 hours by the sweep, with no message to read them", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  const topic = memory.openTopic(OWNER, "chat", null, WEDNESDAY);
+  memory.record(OWNER, topic, { userMessage: 1, replyMessage: 2, user: "my sister is called Ottoline", reply: "Hello", at: WEDNESDAY }, WEDNESDAY);
+
+  memory.expire(WEDNESDAY + 23 * HOUR);
+  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 1);
+  memory.expire(WEDNESDAY + 25 * HOUR);
+
+  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
+  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_topics").get()!.n, 0);
+});
+
+// Intent: the plan forbids a resend because the index failed: Telegram confirmed delivery.
+test("a failure to index a delivered briefing is neither a failed send nor a reason to send it again", async () => {
+  const w = world();
+  const bot = boot(w);
+  w.store.addSnapshot = () => {
+    throw new Error("disk full");
+  };
+
+  const answer = await say(w, bot, "/brief run rustblog");
+
+  assert.doesNotMatch(answer, /disk full|could not|not sent/i);
+  assert.equal(w.chat.sent.filter((message) => message.html).length, 1);
 });

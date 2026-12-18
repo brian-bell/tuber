@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { BuildService } from "./build/service.js";
 import { BriefingChat, NOT_TYPED } from "./briefings/chat.js";
-import { briefingWriter, writerProvider } from "./briefings/model.js";
+import { briefingScope, briefingWriter } from "./briefings/model.js";
 import type { ProbeDeps } from "./briefings/probe.js";
 import { ChangeGate } from "./briefings/gate.js";
 import { parseCommand, type Command } from "./command.js";
@@ -14,8 +14,9 @@ import { formatImport, type Importer } from "./importer.js";
 import type { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { chatTurn } from "./chat/answer.js";
-import { render, select, terms } from "./chat/context.js";
+import { render, select } from "./chat/context.js";
 import { ChatMemory } from "./chat/memory.js";
+import { chatScope } from "./chat/scope.js";
 import { isOperational } from "./chat/route.js";
 import { runTurn, type AgentDeps } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
@@ -117,7 +118,7 @@ export class Bot {
       ...(web?.resolve ? { resolve: web.resolve } : {}),
       now: () => new Date(this.now),
       gate: this.changes,
-      provider: () => writerProvider(config, ledger),
+      scope: (chatId) => briefingScope(config, ledger, chatId),
     });
   }
 
@@ -256,7 +257,12 @@ export class Bot {
         // A tool in this reply may have asked the delete question or a briefing one.
         this.deps.gate.asked(sent);
         this.changes.asked(sent);
-        answer.remember?.(sent);
+        // The reply is out: a failure to keep it is not a failure to answer.
+        try {
+          answer.remember?.(sent);
+        } catch (err) {
+          log(`could not keep the exchange in the conversation: ${errorText(err)}`);
+        }
         return;
       }
     }
@@ -384,19 +390,20 @@ export class Bot {
       return { text: `Model unavailable: ${modelLine(config, ledger)}. Links still import.` };
     }
     log(`answering with ${spec.id}`);
-    // Nothing said under another provider is carried to this one, even after a restart.
-    this.memory.scope(spec.provider);
+    // Nothing said under another provider is carried to this one, even after a restart or a switch back.
+    const scope = chatScope(config, ledger, message.chat.id, spec.provider);
+    this.memory.scope(scope);
     // A request to act goes to the model that has tools, with that one message.
-    if (isOperational(text, this.briefings.defs().map((def) => def.name))) return { text: await runTurn(this.model(spec), this.agentDeps(typed), text) };
-    return this.converse(message, text, spec);
+    if (isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) return { text: await runTurn(this.model(spec), this.agentDeps(typed), text) };
+    return this.converse(message, text, spec, scope, typed);
   }
 
   // The conversation: no tools, and only the context chosen for this message.
-  private async converse(message: TelegramMessage, text: string, spec: ModelSpec): Promise<Answer> {
+  private async converse(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean): Promise<Answer> {
     const { ledger } = this.deps;
     const now = this.now;
     const chatId = message.chat.id;
-    const chosen = select(this.memory, ledger, spec.provider, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text, now });
+    const chosen = select(this.memory, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text, now });
     if ("ask" in chosen) return { text: chosen.ask };
     let reply: string;
     try {
@@ -409,10 +416,11 @@ export class Bot {
     return {
       text: reply,
       remember: (replyMessage) => {
-        // A yes or no that no question was waiting for is not part of the conversation.
-        if (CONFIRMATION.test(text.trim())) return;
-        const topic = chosen.topic ?? this.memory.openTopic(chatId, chosen.kind, chosen.snapshot?.messageId ?? null, [], now);
-        this.memory.record(chatId, topic, { userMessage: message.message_id, replyMessage, user: text, reply, at: now }, terms(text), now);
+        // A yes or no that no question was waiting for is not part of the conversation, and
+        // neither is what was forwarded or composed by an inline bot: it is not their typing.
+        if (!typed || CONFIRMATION.test(text.trim())) return;
+        const topic = chosen.topic ?? this.memory.openTopic(chatId, chosen.kind, chosen.snapshot?.messageId ?? null, now);
+        this.memory.record(chatId, topic, { userMessage: message.message_id, replyMessage, user: text, reply, at: now }, now);
       },
     };
   }
@@ -486,6 +494,16 @@ export class Bot {
     this.deps.ledger.setSetting("expiry_warned", today);
   }
 
+  // What is kept is forgotten on schedule, not only when the next message happens to read it.
+  private sweepMemory(): void {
+    try {
+      this.memory.expire(this.now);
+      this.deps.ledger.pruneSnapshots(this.now);
+    } catch (err) {
+      log(`could not expire the conversation: ${errorText(err)}`);
+    }
+  }
+
   async listen(signal: AbortSignal): Promise<void> {
     this.stopping = signal;
     // Not awaited: a slow or unreachable provider must not hold up links.
@@ -500,6 +518,7 @@ export class Bot {
       try {
         // A warning that cannot be sent must not stop the reading of messages.
         await this.warnAboutExpiry().catch((err) => log(`expiry warning failed: ${errorText(err)}`));
+        this.sweepMemory();
         // The first read does not wait for a message: the update that started this
         // version is waiting to hear that it can read.
         const updates = await this.deps.chat.getUpdates(offset, signal, ready ? undefined : 0);

@@ -14,13 +14,20 @@ export const CHAT_LIMITS = {
   carryBytes: 8 * 1024,
 } as const;
 
+// The ledger creates these too, so a change of model setting can clear them from the command line.
+export const CHAT_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS chat_scope (id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS chat_topics (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, kind TEXT NOT NULL, snapshot INTEGER, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS chat_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, topic INTEGER NOT NULL, user_message INTEGER NOT NULL, reply_message INTEGER NOT NULL, user_text TEXT NOT NULL, reply_text TEXT NOT NULL, at INTEGER NOT NULL);
+`;
+export const CLEAR_CHAT = "DELETE FROM chat_turns; DELETE FROM chat_topics; DELETE FROM chat_scope;";
+
 export interface Topic {
   id: number;
   chatId: number;
   kind: "chat" | "briefing";
   // The Telegram message number of the briefing this topic is about.
   snapshot: number | null;
-  terms: string[];
   at: number;
 }
 
@@ -40,24 +47,21 @@ export class ChatMemory {
 
   constructor(db: DatabaseSync) {
     this.db = db;
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS chat_scope (id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS chat_topics (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, kind TEXT NOT NULL, snapshot INTEGER, terms TEXT NOT NULL, at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS chat_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, topic INTEGER NOT NULL, user_message INTEGER NOT NULL, reply_message INTEGER NOT NULL, user_text TEXT NOT NULL, reply_text TEXT NOT NULL, at INTEGER NOT NULL);
-    `);
+    this.db.exec(CHAT_SCHEMA);
   }
 
   static ram(): ChatMemory {
     return new ChatMemory(new DatabaseSync(":memory:"));
   }
 
-  // Everything kept belongs to one provider. Asked for another, the old one's
-  // turns are gone for good: switching back does not bring them back.
-  scope(provider: string): void {
+  // Everything kept belongs to one bot, chat and provider, named by `key`. Asked
+  // for another, the old one's turns are gone for good: switching back does not
+  // bring them back.
+  scope(key: string): void {
     const held = this.db.prepare("SELECT provider FROM chat_scope WHERE id = 1").get();
-    if (held && String(held.provider) === provider) return;
+    if (held && String(held.provider) === key) return;
     this.clear();
-    this.db.prepare("INSERT INTO chat_scope (id, provider) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET provider = excluded.provider").run(provider);
+    this.db.prepare("INSERT INTO chat_scope (id, provider) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET provider = excluded.provider").run(key);
   }
 
   // /new, and a provider change: no turn and no topic survives.
@@ -65,33 +69,35 @@ export class ChatMemory {
     this.db.exec("DELETE FROM chat_turns; DELETE FROM chat_topics;");
   }
 
-  private expire(now: number): void {
+  // Run on every read and on a timer, so nothing outlives its day because the owner went quiet.
+  expire(now: number): void {
     this.db.prepare("DELETE FROM chat_turns WHERE at < ?").run(now - CHAT_LIMITS.ttlMs);
     this.db.prepare("DELETE FROM chat_topics WHERE at < ?").run(now - CHAT_LIMITS.ttlMs);
+    this.db.exec("DELETE FROM chat_topics WHERE snapshot IS NULL AND id NOT IN (SELECT topic FROM chat_turns)");
   }
 
   // Newest topic first, and only the ones still holding turns or a briefing.
   topics(chatId: number, now: number): Topic[] {
     this.expire(now);
     return this.db
-      .prepare("SELECT id, chat_id, kind, snapshot, terms, at FROM chat_topics WHERE chat_id = ? ORDER BY at DESC, id DESC")
+      .prepare("SELECT id, chat_id, kind, snapshot, at FROM chat_topics WHERE chat_id = ? ORDER BY at DESC, id DESC")
       .all(chatId)
       .map((row) => ({
         id: Number(row.id),
         chatId: Number(row.chat_id),
         kind: String(row.kind) as Topic["kind"],
         snapshot: row.snapshot === null ? null : Number(row.snapshot),
-        terms: JSON.parse(String(row.terms)) as string[],
         at: Number(row.at),
       }));
   }
 
-  // Oldest first; only turns sent before `before`, which is Telegram's own order.
+  // Oldest first; only exchanges the owner had already read when `before` was sent,
+  // which is Telegram's own order: the question and its reply both come earlier.
   turns(chatId: number, now: number, before = Number.MAX_SAFE_INTEGER): Turn[] {
     this.expire(now);
     return this.db
-      .prepare("SELECT id, topic, user_message, reply_message, user_text, reply_text, at FROM chat_turns WHERE chat_id = ? AND user_message < ? ORDER BY user_message ASC")
-      .all(chatId, before)
+      .prepare("SELECT id, topic, user_message, reply_message, user_text, reply_text, at FROM chat_turns WHERE chat_id = ? AND user_message < ? AND reply_message < ? ORDER BY user_message ASC")
+      .all(chatId, before, before)
       .map((row) => ({
         id: Number(row.id),
         topic: Number(row.topic),
@@ -103,17 +109,15 @@ export class ChatMemory {
       }));
   }
 
-  openTopic(chatId: number, kind: Topic["kind"], snapshot: number | null, terms: string[], now: number): number {
-    const run = this.db.prepare("INSERT INTO chat_topics (chat_id, kind, snapshot, terms, at) VALUES (?, ?, ?, ?, ?)").run(chatId, kind, snapshot, JSON.stringify(terms), now);
+  openTopic(chatId: number, kind: Topic["kind"], snapshot: number | null, now: number): number {
+    const run = this.db.prepare("INSERT INTO chat_topics (chat_id, kind, snapshot, at) VALUES (?, ?, ?, ?)").run(chatId, kind, snapshot, now);
     return Number(run.lastInsertRowid);
   }
 
   // A completed exchange: written only once the reply is sent, so its number is known.
-  record(chatId: number, topic: number, turn: Omit<Turn, "id" | "topic">, terms: string[], now: number): void {
-    const held = this.db.prepare("SELECT terms FROM chat_topics WHERE id = ?").get(topic);
-    if (!held) return;
-    const merged = [...new Set([...(JSON.parse(String(held.terms)) as string[]), ...terms])].slice(-40);
-    this.db.prepare("UPDATE chat_topics SET terms = ?, at = ? WHERE id = ?").run(JSON.stringify(merged), now, topic);
+  record(chatId: number, topic: number, turn: Omit<Turn, "id" | "topic">, now: number): void {
+    if (!this.db.prepare("SELECT 1 FROM chat_topics WHERE id = ?").get(topic)) return;
+    this.db.prepare("UPDATE chat_topics SET at = ? WHERE id = ?").run(now, topic);
     this.db
       .prepare("INSERT INTO chat_turns (chat_id, topic, user_message, reply_message, user_text, reply_text, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
       .run(chatId, topic, turn.userMessage, turn.replyMessage, turn.user, turn.reply, turn.at);

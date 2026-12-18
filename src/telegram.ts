@@ -29,7 +29,8 @@ export interface Chat {
   // The sent message's number, which orders it against the owner's messages.
   // plain sends the text exactly as given: no link is made from its markdown.
   // html sends Telegram HTML as made, which the caller has already escaped.
-  sendMessage(chatId: number, markdown: string, options?: { plain?: boolean; html?: boolean }): Promise<number>;
+  // ids, when given, collects the number of every part sent, in order.
+  sendMessage(chatId: number, markdown: string, options?: { plain?: boolean; html?: boolean; ids?: number[] }): Promise<number>;
   sendTyping(chatId: number): Promise<void>;
 }
 
@@ -92,7 +93,7 @@ export class TelegramClient implements Chat {
     );
   }
 
-  async sendMessage(chatId: number, markdown: string, options: { plain?: boolean; html?: boolean } = {}): Promise<number> {
+  async sendMessage(chatId: number, markdown: string, options: { plain?: boolean; html?: boolean; ids?: number[] } = {}): Promise<number> {
     let messageId = 0;
     for (const part of splitMessage(markdown)) {
       const sent = await this.call<{ message_id: number }>(
@@ -105,6 +106,7 @@ export class TelegramClient implements Chat {
         AbortSignal.timeout(30_000),
       );
       messageId = sent.message_id;
+      options.ids?.push(messageId);
     }
     return messageId;
   }

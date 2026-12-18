@@ -29,18 +29,27 @@ export function footerLines(footer: Footer): string[] {
 
 const withLinks = (claim: Claim) => `${escapeHtml(claim.text)} (${claim.links.map((l) => link(l.label, l.url)).join(" · ")})`;
 
-function fit(head: string[], body: string[], footer: string[]): string {
+// Rows are dropped from the end until the message fits; `kept` says how many stayed,
+// so what is remembered of the message is only what was sent.
+function fit(head: string[], body: string[], footer: string[]): { html: string; kept: number } {
   const rows = [...body];
   const build = () => [...head, ...rows, ...(footer.length ? ["", ...footer] : [])].join("\n");
   while (build().length > LIMIT && rows.length > 0) rows.pop();
-  return build();
+  return { html: build(), kept: rows.length };
+}
+
+// What a claim cites, from the items it cited.
+export interface Cited {
+  source: string;
+  title: string;
+  date?: string;
 }
 
 export interface Rendered {
   html: string;
   entry: BriefingLogEntry;
   // What the message says, as plain text with where each claim came from.
-  claims: { text: string; from: string[] }[];
+  claims: { text: string; from: string[]; cited?: { title: string; date?: string }[] }[];
 }
 
 const entryOf = (lead: string, urls: string[], text: string, footer: Footer): BriefingLogEntry => ({
@@ -50,29 +59,54 @@ const entryOf = (lead: string, urls: string[], text: string, footer: Footer): Br
   ids: advisoryIds(text),
 });
 
+// The footer's facts as sent, for what is remembered of the message.
+const footerClaims = (footer: Footer) => [
+  ...footer.versions.map((v) => ({ text: `Latest ${v.label} ${v.value}${v.date ? ` (${etShort(v.date)})` : ""}`, from: [] as string[] })),
+  ...(footer.notReached.length ? [{ text: `Not reached: ${footer.notReached.join("; ")}`, from: [] as string[] }] : []),
+];
+
+const claimOf = (claim: Claim, citing: (claim: Claim) => Cited[]) => {
+  const cited = citing(claim);
+  return {
+    text: claim.text,
+    from: [...new Set(cited.map((c) => c.source))],
+    cited: cited.map((c) => ({ title: c.title, ...(c.date ? { date: c.date } : {}) })),
+  };
+};
+
 function title(def: BriefingDef, now: Date): string {
   return `<b>${escapeHtml(def.title)} — ${escapeHtml(etLong(etParts(now).date))}</b>`;
 }
 
-export function renderBriefing(def: BriefingDef, verified: Verified, since: Date, footer: Footer, now: Date, sourcesOf: (claim: Claim) => string[] = () => []): Rendered {
+export function renderBriefing(def: BriefingDef, verified: Verified, since: Date, footer: Footer, now: Date, citing: (claim: Claim) => Cited[] = () => []): Rendered {
   const head = [title(def, now)];
   const body: string[] = [];
+  // The claim each body row carries, so the rows that were cut take their claims with them.
+  const rowClaims: (Claim | undefined)[] = [];
   const quiet = verified.sections.length === 0;
   const leadText = verified.lead?.text ?? (quiet ? `Quiet — nothing new in ${def.title} since ${etShort(since)}.` : "");
   if (verified.lead) head.push("", withLinks(verified.lead));
   else if (leadText) head.push("", escapeHtml(leadText));
   for (const section of verified.sections) {
     body.push("", `<b>${escapeHtml(section.heading)}</b>`);
-    for (const item of section.items) body.push(`• ${withLinks(item)}`);
+    rowClaims.push(undefined, undefined);
+    for (const item of section.items) {
+      body.push(`• ${withLinks(item)}`);
+      rowClaims.push(item);
+    }
   }
-  const claims = [...(verified.lead ? [verified.lead] : []), ...verified.sections.flatMap((s) => s.items)];
-  const text = claims.map((c) => c.text).join("\n");
-  const urls = claims.flatMap((c) => c.links.map((l) => l.url));
+  const fitted = fit(head, body, footerLines(footer));
+  const sent = rowClaims.slice(0, fitted.kept).filter((claim): claim is Claim => claim !== undefined);
+  const claims = [...(verified.lead ? [verified.lead] : []), ...sent];
+  // The log of what was covered keeps what it always did: every verified claim, cut or not.
+  const every = [...(verified.lead ? [verified.lead] : []), ...verified.sections.flatMap((s) => s.items)];
+  const text = every.map((c) => c.text).join("\n");
+  const urls = every.flatMap((c) => c.links.map((l) => l.url));
   const said = leadText && !verified.lead ? [{ text: leadText, from: [] as string[] }] : [];
   return {
-    html: fit(head, body, footerLines(footer)),
+    html: fitted.html,
     entry: entryOf(leadText, urls, text, footer),
-    claims: [...said, ...claims.map((claim) => ({ text: claim.text, from: sourcesOf(claim) }))],
+    claims: [...said, ...claims.map((claim) => claimOf(claim, citing)), ...footerClaims(footer)],
   };
 }
 
@@ -85,10 +119,15 @@ export function renderList(def: BriefingDef, items: Item[], reason: string, foot
     .slice(0, 15);
   const head = [title(def, now), "", dated.length ? `I could not write this one up (${escapeHtml(reason)}), so here is what the sources listed:` : `Nothing new turned up in the sources I could read (${escapeHtml(reason)}).`];
   const body = dated.map((item) => `• ${escapeHtml(etShort(item.date!))} — ${link(item.title.length > 90 ? `${item.title.slice(0, 89)}…` : item.title, item.url)} (${escapeHtml(item.source)})`);
+  const fitted = fit(head, body, footerLines(footer));
+  const sent = dated.slice(0, fitted.kept);
   const lead = dated.length ? "The newest items from the sources." : "Nothing new.";
   return {
-    html: fit(head, body, footerLines(footer)),
+    html: fitted.html,
     entry: entryOf(lead, dated.map((i) => i.url), dated.map((i) => i.title).join("\n"), footer),
-    claims: dated.map((item) => ({ text: `${etShort(item.date!)}: ${item.title}`, from: [item.source] })),
+    claims: [
+      ...sent.map((item) => ({ text: `${etShort(item.date!)}: ${item.title}`, from: [item.source], cited: [{ title: item.title, date: item.date! }] })),
+      ...footerClaims(footer),
+    ],
   };
 }

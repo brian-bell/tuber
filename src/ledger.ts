@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BriefingDef } from "./briefings/types.js";
+import { CHAT_SCHEMA, CLEAR_CHAT } from "./chat/memory.js";
 
 export interface CheckRecord {
   suite: string;
@@ -32,6 +33,9 @@ export interface SourceStatus {
   label: string;
   status: "read" | "failed" | "refused";
   reason?: string;
+  // The address without its query, and when this machine tried it.
+  url: string;
+  at: string;
 }
 
 // What a delivered briefing said, indexed by the Telegram message that carried it,
@@ -40,13 +44,13 @@ export interface SourceStatus {
 export interface BriefingSnapshot {
   chatId: number;
   messageId: number;
-  // The provider whose model wrote the prose; empty when code wrote the list.
+  // The bot, chat, provider and settings epoch the briefing was made under (chat/scope.ts).
   provider: string;
   name: string;
   title: string;
   kind: "briefing" | "list";
   sentAt: string;
-  claims: { text: string; from: string[] }[];
+  claims: { text: string; from: string[]; cited?: { title: string; date?: string }[] }[];
   sources: SourceStatus[];
   // Why a list was sent instead of a write-up.
   note?: string;
@@ -76,6 +80,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, outcome TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS briefings (name TEXT PRIMARY KEY, position INTEGER NOT NULL, definition TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS briefing_slots (name TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (name, day));
+      ${CHAT_SCHEMA}
       CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (chat_id, message_id));
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
@@ -116,6 +121,17 @@ export class Ledger {
   }
 
   setSetting(name: string, value: string): void {
+    // A conversation does not outlive the provider it was held with, whoever changes the
+    // setting: the epoch moves, so nothing kept under the old one is found again.
+    // With no earlier setting the old provider is the configured default, which this class
+    // does not know; leaving the new one later is a change from a set value and does clear.
+    const before = this.setting("model");
+    if (name === "model" && before !== undefined && before.split(":")[0] !== value.split(":")[0]) {
+      this.db.exec(CLEAR_CHAT);
+      this.db
+        .prepare("INSERT INTO settings (name, value) VALUES ('chat_epoch', '1') ON CONFLICT(name) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)")
+        .run();
+    }
     this.db
       .prepare("INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value")
       .run(name, value);
@@ -215,18 +231,22 @@ export class Ledger {
     this.db
       .prepare("INSERT OR REPLACE INTO briefing_snapshots (chat_id, message_id, provider, name, sent_at, snapshot) VALUES (?, ?, ?, ?, ?, ?)")
       .run(snapshot.chatId, snapshot.messageId, snapshot.provider, snapshot.name, snapshot.sentAt, JSON.stringify(snapshot));
-    const oldest = new Date(Date.parse(snapshot.sentAt) - SNAPSHOT_DAYS * 86_400_000).toISOString();
-    this.db.prepare("DELETE FROM briefing_snapshots WHERE sent_at < ?").run(oldest);
+    this.pruneSnapshots(Date.parse(snapshot.sentAt));
+  }
+
+  // Also run on a timer: a briefing is forgotten after its week though no new one comes.
+  pruneSnapshots(now: number): void {
+    this.db.prepare("DELETE FROM briefing_snapshots WHERE sent_at < ?").run(new Date(now - SNAPSHOT_DAYS * 86_400_000).toISOString());
     this.db
       .prepare("DELETE FROM briefing_snapshots WHERE rowid NOT IN (SELECT rowid FROM briefing_snapshots ORDER BY sent_at DESC, message_id DESC LIMIT ?)")
       .run(SNAPSHOT_KEEP);
   }
 
-  // Newest first. A provider sees its own snapshots and the ones code wrote.
-  snapshots(chatId: number, provider: string, since: string): BriefingSnapshot[] {
+  // Newest first, of one scope only.
+  snapshots(chatId: number, scope: string, since: string): BriefingSnapshot[] {
     return this.db
-      .prepare("SELECT snapshot FROM briefing_snapshots WHERE chat_id = ? AND (provider = ? OR provider = '') AND sent_at >= ? ORDER BY sent_at DESC, message_id DESC")
-      .all(chatId, provider, since)
+      .prepare("SELECT snapshot FROM briefing_snapshots WHERE chat_id = ? AND provider = ? AND sent_at >= ? ORDER BY sent_at DESC, message_id DESC")
+      .all(chatId, scope, since)
       .map((row) => JSON.parse(String(row.snapshot)) as BriefingSnapshot);
   }
 

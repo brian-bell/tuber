@@ -3,7 +3,9 @@
 import type { Config } from "../config.js";
 import type { Ledger } from "../ledger.js";
 import type { Model, ModelSpec } from "../model/providers.js";
-import { usableModel } from "../status.js";
+import { chatScope } from "../chat/scope.js";
+import { parseSpec } from "../model/providers.js";
+import { activeModel, usableModel } from "../status.js";
 import type { BriefDeps } from "./run.js";
 import { modelWriter } from "./writer.js";
 
@@ -14,7 +16,8 @@ export function briefingWriter(config: Config, ledger: Ledger, make: (spec: Mode
   return { write: modelWriter(make(spec)) };
 }
 
-// The provider whose model would write a briefing now, empty when none would.
-export function writerProvider(config: Config, ledger: Ledger): string {
-  return config.trial ? "" : (usableModel(config, ledger)?.provider ?? "");
+// The key a briefing sent to this chat is kept under: the provider the chat talks to now,
+// whether or not a model is usable, so a list sent while none was still answers a question later.
+export function briefingScope(config: Config, ledger: Ledger, chatId: number): string {
+  return chatScope(config, ledger, chatId, parseSpec(activeModel(config, ledger))?.provider ?? "");
 }

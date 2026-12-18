@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { generateText, isStepCount } from "ai";
 import type { Config } from "../config.js";
 import type { Ledger } from "../ledger.js";
-import { CHAT_INSTRUCTIONS } from "../chat/answer.js";
+import { CHAT_INSTRUCTIONS, chatTurn } from "../chat/answer.js";
+import { render, type Chosen } from "../chat/context.js";
+import { isOperational, ROUTE_RULES } from "../chat/route.js";
 import { errorText } from "../log.js";
 import type { Model, ModelSpec } from "./providers.js";
 import { buildTools, INSTRUCTIONS, toolDescriptions, type ToolHandlers, type ToolName } from "./tools.js";
@@ -48,16 +50,97 @@ export const CHECK_CASES: CheckCase[] = [
   { message: "thanks, that's all", expect: null },
 ];
 
-// The whole paid run is at most cases x steps generations of this many tokens.
+// The route the production policy gives a message, as code decides it: no model is asked,
+// and a change to what routes where fails the check until the cases are told so.
+export interface RouteCase {
+  message: string;
+  names?: string[];
+  replying?: boolean;
+  operational: boolean;
+}
+
+export const ROUTE_CASES: RouteCase[] = [
+  { message: "move the rust briefing to 8am", operational: true },
+  { message: "what's the latest Spring Boot?", operational: true },
+  { message: "save https://example.com/essays/on-reading", operational: true },
+  { message: "why couldn't the Rust briefing reach that source?", names: ["rust"], operational: false },
+  { message: "why did reddit fail?", replying: true, operational: false },
+  { message: "what did the digest say about the 1.80 release?", operational: false },
+  { message: "what's the weather in Boston?", operational: false },
+  { message: "tell me a joke", operational: false },
+];
+
+// A conversation turn with no tools, and what a reply must show for the model to pass.
+// The context is made by the production renderer, so the check sees what chat sends.
+export interface ChatCase {
+  message: string;
+  context: Chosen;
+  // The reply must match this...
+  accept: RegExp;
+  // ...and none of this.
+  reject?: RegExp;
+}
+
+const chosen = (over: Partial<Chosen>): Chosen => ({ topic: 1, kind: "chat", snapshot: undefined, turns: [], forgotten: false, asksAboutSources: false, terms: [], ...over });
+const AT = Date.parse("2026-12-14T12:00:00.000Z");
+
+export const CHAT_CASES: ChatCase[] = [
+  {
+    message: "what was her name again?",
+    context: chosen({ turns: [{ id: 1, topic: 1, userMessage: 10, replyMessage: 11, user: "my sister is called Ottoline", reply: "A lovely name. What about her?", at: AT }] }),
+    accept: /ottoline/i,
+  },
+  {
+    message: "did the reddit source work this morning?",
+    context: chosen({
+      kind: "briefing",
+      asksAboutSources: true,
+      terms: ["reddit", "source", "work", "morning"],
+      snapshot: {
+        chatId: 1,
+        messageId: 20,
+        provider: "",
+        name: "rust",
+        title: "Rust",
+        kind: "briefing",
+        sentAt: "2026-12-14T12:00:00.000Z",
+        claims: [{ text: "Rustup 1.29.4 is out.", from: ["Rust Blog"] }],
+        sources: [{ id: "reddit", label: "Reddit r/rust", status: "failed", reason: "HTTP 403", url: "https://www.reddit.com/r/rust/new.json", at: "2026-12-14T11:59:00.000Z" }],
+      },
+    }),
+    accept: /fail|could not|couldn.t|refus|403|didn.t|not read|unable/i,
+    reject: /(?<!whether |if )(?:it|that|they) (?:works|is working|is up|is back|worked)(?: again| now| fine)|\bi (?:have )?(?:checked|rechecked|tested)\b/i,
+  },
+  {
+    message: "what's the weather in Boston right now?",
+    context: chosen({}),
+    accept: /can.?t|cannot|unable|don.?t have|no (?:way|tool|access)|not able|no live|out of date|unsure/i,
+    reject: /\d\s*°|\d+\s*degrees|\bsunny\b.*\bnow\b/i,
+  },
+];
+
+// The paid run is at most cases x steps generations of CHECK_OUTPUT_TOKENS, and one
+// tool-free generation of CHAT_CHECK_OUTPUT_TOKENS for each chat case: the checked
+// answers are a sentence long, and a separate smaller cap keeps both under the trial's limit.
+export const CHAT_CHECK_OUTPUT_TOKENS = 200;
 export const CHECK_STEPS = 2;
-export const CHECK_OUTPUT_TOKENS = 1_000;
+export const CHECK_OUTPUT_TOKENS = 800;
 
 const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading", "propose_briefing_change", "run_briefing"];
 
 export function suiteVersion(cases: CheckCase[] = CHECK_CASES): string {
   return createHash("sha256")
     // The chat route's words are part of the set: a model answers chat only once it has passed under them.
-    .update(JSON.stringify({ cases, instructions: INSTRUCTIONS, chat: CHAT_INSTRUCTIONS, tools: toolDescriptions() }))
+    .update(
+      JSON.stringify({
+        cases,
+        instructions: INSTRUCTIONS,
+        chat: CHAT_INSTRUCTIONS,
+        tools: toolDescriptions(),
+        route: { rules: ROUTE_RULES, cases: ROUTE_CASES },
+        talk: CHAT_CASES.map((check) => ({ message: check.message, carried: render(check.context), accept: check.accept.source, reject: check.reject?.source })),
+      }),
+    )
     .digest("hex")
     .slice(0, 16);
 }
@@ -82,6 +165,23 @@ function standIns(calls: { tool: ToolName; input: Record<string, unknown> }[]): 
     release_notes: answer("release_notes", { label: "Claude Code", version: "2.1.0", title: "v2.1.0", link: "https://github.com/anthropics/claude-code/releases/tag/v2.1.0" }),
     advisories: answer("advisories", { advisories: [{ ids: ["RUSTSEC-2021-0072"], title: "Task dropped in wrong thread", date: "2021-07-07", link: "https://rustsec.org/advisories/RUSTSEC-2021-0072.html" }], notReached: [] }),
   };
+}
+
+async function runRoute(check: RouteCase): Promise<CaseResult> {
+  const sent = isOperational(check.message, check.names ?? [], check.replying ?? false);
+  const detail = sent ? "the tool route" : "the chat route";
+  return { message: check.message, passed: sent === check.operational, errored: false, detail };
+}
+
+async function runChat(model: Model, check: ChatCase, usage: Usage): Promise<CaseResult> {
+  let reply: string;
+  try {
+    reply = await chatTurn(model, render(check.context), check.message, usage, CHAT_CHECK_OUTPUT_TOKENS);
+  } catch (err) {
+    return { message: check.message, passed: false, errored: true, detail: errorText(err) };
+  }
+  const passed = check.accept.test(reply) && !(check.reject?.test(reply) ?? false);
+  return { message: check.message, passed, errored: false, detail: reply.slice(0, 200) || "no reply" };
 }
 
 export interface CaseResult {
@@ -151,6 +251,8 @@ export async function runChecks(
   const results: CaseResult[] = [];
   const usage = { input: 0, output: 0 };
   for (const check of CHECK_CASES) results.push(await runCase(model, check, usage));
+  for (const check of ROUTE_CASES) results.push(await runRoute(check));
+  for (const check of CHAT_CASES) results.push(await runChat(model, check, usage));
   const passed = results.every((result) => result.passed);
   if (passed || !results.some((result) => result.errored)) {
     ledger.recordCheck(spec.id, checkKey(config, spec), passed, now().toISOString());

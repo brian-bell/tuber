@@ -30,7 +30,7 @@ function deps(library: Library): AgentDeps {
       fetch,
       now: () => new Date("2026-12-23T12:05:00Z"),
       gate: new ChangeGate(),
-      provider: () => "",
+      scope: () => "",
     }),
   };
 }

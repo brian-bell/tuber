@@ -173,8 +173,12 @@ them (`TUBER_CHAT_MEMORY=ram` keeps them in memory only). A request carries at m
 8 KiB of it: the turns of its own topic and the briefing it concerns, each with
 the time it was said, and nothing from other topics. `/new` clears it and any
 question waiting for a yes. A provider change clears it for good: nothing carries
-to another provider, even back again. The model check includes the chat's
-instructions, so a change to them means each model passes its check again.
+to another provider, even back again, and a change of the model setting made
+outside the chat does the same. The model check runs the tool cases, the routing
+policy (code, no model) and three tool-free chat cases through the same renderer and
+instructions chat uses, with a smaller output cap for each kind so the whole run
+stays under the trial limit; a change to any of them means each model passes its
+check again.
 
 ## Skills
 

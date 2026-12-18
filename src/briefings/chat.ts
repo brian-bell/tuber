@@ -58,8 +58,8 @@ export interface ChatBriefingDeps {
   resolve?: ProbeDeps["resolve"];
   now: () => Date;
   gate: ChangeGate;
-  // The provider whose model writes a briefing now.
-  provider: () => string;
+  // The key a briefing is kept under for a chat (chat/scope.ts).
+  scope: (chatId: number) => string;
 }
 
 // What the chat model may name; code does the rest.
@@ -279,7 +279,7 @@ export class BriefingChat {
   // --- running --------------------------------------------------------------
 
   private briefDeps(): BriefDeps {
-    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), now: this.deps.now, provider: this.deps.provider() };
+    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), now: this.deps.now, scope: this.deps.scope };
   }
 
   // Sends one briefing now and leaves its record, as the timer's run does.

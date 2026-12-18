@@ -9,7 +9,7 @@ import { reasonOf, type SweepResult, type Tally } from "../record.js";
 import type { Chat } from "../telegram.js";
 import { assemble, collect, versionsOf, windowStart } from "./collect.js";
 import type { ReadDeps } from "./readers.js";
-import { renderBriefing, renderList, type Rendered } from "./render.js";
+import { renderBriefing, renderList, type Cited, type Rendered } from "./render.js";
 import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, weekdayOf } from "./time.js";
 import type { BriefingDef, BriefingSlot } from "./types.js";
 import { verify } from "./verify.js";
@@ -28,8 +28,8 @@ export interface BriefDeps {
   // The model that writes, or why there is none.
   writer: { write: Write } | { unavailable: string };
   now: () => Date;
-  // The provider whose model writes, for the snapshot that a later question reads.
-  provider?: string;
+  // The key a snapshot is kept under for a chat (chat/scope.ts), so a later question finds only its own.
+  scope?: (chatId: number) => string;
 }
 
 export interface Due {
@@ -79,6 +79,20 @@ export interface Composed extends Rendered {
 
 const REASON_CHARS = 120;
 
+// A source's address as it is recorded: without credentials, query or fragment, which can hold secrets.
+export function plainAddress(address: string): string {
+  try {
+    const url = new URL(address);
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return "";
+  }
+}
+
 export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
   const now = deps.now();
   const since = windowStart(deps.ledger.lastBriefingSent(def.name), now);
@@ -86,16 +100,23 @@ export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Compos
   const outcomes = await collect(def, { ...deps.read, since });
   const { items, notReached, failed } = assemble(outcomes, since, deps.ledger.briefingLog(def.name, logSince));
   const footer = { versions: versionsOf(items), notReached };
+  const attempted = deps.now().toISOString();
   const sources: SourceStatus[] = outcomes.map(({ source, error }) => ({
     id: source.id,
     label: source.label,
+    url: plainAddress(source.url),
+    at: attempted,
     status: error ? (error.refused ? "refused" : "failed") : "read",
     ...(error ? { reason: error.message.slice(0, REASON_CHARS) } : {}),
   }));
   const news = items.filter((item) => !item.version && !item.before);
   const done = (rendered: Rendered, kind: Composed["kind"], note?: string): Composed => ({ ...rendered, kind, notReached, failed, sources, ...(note ? { note } : {}) });
-  // The labels of the sources a claim cited, from the items it cited.
-  const sourcesOf = (claim: { cites: number[] }) => [...new Set(claim.cites.map((n) => items[n - 1]?.source).filter((label): label is string => Boolean(label)))];
+  // The items a claim cited: where each came from, its title and its date.
+  const sourcesOf = (claim: { cites: number[] }): Cited[] =>
+    claim.cites.flatMap((n) => {
+      const item = items[n - 1];
+      return item ? [{ source: item.source, title: item.title, ...(item.date ? { date: item.date } : {}) }] : [];
+    });
   // Nothing new to write about, so no model is asked.
   if (news.length === 0 && items.every((item) => item.version || item.before)) {
     return done(renderBriefing(def, { sections: [], quiet: true, dropped: 0 }, since, footer, now, sourcesOf), "briefing");
@@ -116,24 +137,31 @@ export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Compos
 async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Tally): Promise<void> {
   if (!deps.chat || deps.ownerId === undefined) throw new Error("the Telegram token and account are not set");
   const composed = await compose(deps, def);
-  const messageId = await deps.chat.sendMessage(deps.ownerId, composed.html, { html: true });
+  const ids: number[] = [];
+  const messageId = await deps.chat.sendMessage(deps.ownerId, composed.html, { html: true, ids });
   // Saved only after the send: a briefing that did not go out is not one to dedupe against.
   const sentAt = deps.now().toISOString();
   deps.ledger.addBriefingLog({ name: def.name, day, sentAt, kind: composed.kind, entry: composed.entry });
-  // Indexed by the number Telegram gave the message, so a reply to it finds it.
-  if (messageId > 0) {
-    deps.ledger.addSnapshot({
-      chatId: deps.ownerId,
-      messageId,
-      provider: composed.kind === "briefing" ? (deps.provider ?? "") : "",
-      name: def.name,
-      title: def.title,
-      kind: composed.kind,
-      sentAt,
-      claims: composed.claims,
-      sources: composed.sources,
-      ...(composed.note ? { note: composed.note } : {}),
-    });
+  // Indexed by every number Telegram gave the message, so a reply to any part finds it.
+  // The message is already out: a failure to index it is logged, never a reason to send it again.
+  try {
+    for (const id of ids.length ? ids : [messageId]) {
+      if (id <= 0) continue;
+      deps.ledger.addSnapshot({
+        chatId: deps.ownerId,
+        messageId: id,
+        provider: deps.scope?.(deps.ownerId) ?? "",
+        name: def.name,
+        title: def.title,
+        kind: composed.kind,
+        sentAt,
+        claims: composed.claims,
+        sources: composed.sources,
+        ...(composed.note ? { note: composed.note } : {}),
+      });
+    }
+  } catch (err) {
+    log(`could not index the ${def.name} briefing for questions about it: ${errorText(err)}`);
   }
   const quiet = composed.entry.links.length === 0 && composed.kind === "briefing";
   tally.add(composed.kind === "list" ? "list-sent" : quiet ? "quiet-sent" : "sent", `Sent the ${def.title} briefing for ${etShort(day)}${composed.kind === "list" ? " as a list" : ""}`);
