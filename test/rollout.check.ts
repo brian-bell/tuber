@@ -162,6 +162,14 @@ const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'
 const live = (commit: string): void => void ssh(`sudo ln -sfn /opt/tuber/releases/${commit} /opt/tuber/live/current && git -C ${REPO} checkout -q ${commit}`);
 const rollout = (command: string, commit: string, options: { input?: string; timeoutMs?: number } = {}): { status: number; out: string } =>
   ssh(`cd ${REPO} && ${options.input === undefined ? "" : `printf '%s\\n' ${shellQuote(options.input)} | `}sudo deploy/rollout.sh ${command} ${commit ? `--commit ${commit}` : ""} 2>&1`, { allowFailure: true, timeoutMs: options.timeoutMs ?? 120 * SECOND });
+// The proof's own answer for a guest that stopped badly is only that it did; the VM's memory and the check's journal say why.
+function prove(commit: string): { status: number; out: string } {
+  const result = rollout("prove", commit, { timeoutMs: 600 * SECOND });
+  if (result.status !== 0 && /did not stop cleanly/.test(result.out)) {
+    console.error(ssh("free -m; sudo dmesg | grep -i 'out of memory\\|killed process' | tail -5; sudo journalctl -u 'tuber-build-check@*' -n 30 --no-pager; ls -la /var/lib/tuber-build-vm", { allowFailure: true }).out);
+  }
+  return result;
+}
 const nothingInstalled = (): void => {
   const state = ssh("for p in /opt/tuber-claude/claude /etc/tuber-claude/claude-token /var/lib/tuber-build-vm/base.qcow2 /etc/tuber-claude/no-overage; do test -e $p && echo \"found $p\"; done; id tuber-claude >/dev/null 2>&1 && echo found account; true").out;
   assert.doesNotMatch(state, /found/, "a refused install changes nothing");
@@ -232,7 +240,7 @@ echo "accounts $(id -nu tuber-claude tuber-check tuber-publish | tr '\\n' ' ')"
   reply = rollout("confirm", b, { input: "yes" });
   assert.notEqual(reply.status, 0);
   assert.match(reply.out, /no passing proof/, "no confirmation without a proof");
-  reply = rollout("prove", b, { timeoutMs: 600 * SECOND });
+  reply = prove(b);
   assert.equal(reply.status, 0, reply.out.slice(-3000));
   assert.match(reply.out, /ok\s+offline check of a skill: \d+s, \d+ passed, 0 failed, \d+ skipped, image [0-9a-f]{12}/);
   assert.match(reply.out, /ok\s+network probe/);
@@ -261,7 +269,7 @@ echo "accounts $(id -nu tuber-claude tuber-check tuber-publish | tr '\\n' ' ')"
   assert.notEqual(reply.status, 0);
   assert.match(reply.out, /has expired; run prove again/, "an expired proof");
   assert.doesNotMatch(ssh("sudo cat /etc/tuber/tuber.env").out, /TUBER_BUILD/, "an expired proof leaves the route off");
-  reply = rollout("prove", b, { timeoutMs: 600 * SECOND });
+  reply = prove(b);
   assert.equal(reply.status, 0, reply.out.slice(-3000));
   reply = rollout("on", b);
   assert.equal(reply.status, 0, reply.out);
@@ -306,11 +314,7 @@ true`).out;
   assert.match(gone, /log kept/);
   const again = rollout("install", b, { input: TOKEN, timeoutMs: 1500 * SECOND });
   assert.equal(again.status, 0, again.out.slice(-3000));
-  const reproved = rollout("prove", b, { timeoutMs: 600 * SECOND });
-  if (!/Proved\./.test(reproved.out)) {
-    // The guest's own stop status is all the proof gives; the VM's memory and journal say why.
-    console.error(ssh("free -m; sudo dmesg | grep -i 'out of memory\\|killed process' | tail -5; sudo journalctl -u 'tuber-build-check@*' -n 30 --no-pager; ls -la /var/lib/tuber-build-vm").out);
-  }
+  const reproved = prove(b);
   assert.match(reproved.out, /Proved\./, "the reinstalled route proves again");
   assert.equal(ssh("sudo grep -c '^TUBER_BUILD\\|^TUBER_PUBLISH' /etc/tuber/tuber.env || true").out.trim(), "0", "a reinstall leaves the route off");
 
