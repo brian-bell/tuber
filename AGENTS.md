@@ -61,6 +61,9 @@ the tests; `npm run build` only builds.
   from the installed release, read as regular files without following links.
 - `/build` starts only from the owner's own typed command in the private chat,
   is off unless `TUBER_BUILD=on`, and a job is saved before it is acknowledged.
+  The one exception is a pilot (`src/build/pilot.ts`): a ticket that only
+  `deploy/rollout.sh pilot` writes, for one build, with the launcher's own request at
+  most six calls and 15 minutes, and never with publication.
   Claude Code runs only in the launcher's own account, pinned, restricted, with an
   environment that holds no API key, and never falls back to one or to another
   provider; quota, paid overage and sign-in errors stop the job. Tuber and the
@@ -111,10 +114,11 @@ sockets and entry points, sends a publication through the real publisher socket,
 taking out the publisher's group, its bind of the check's socket or the checker's guest changes the
 answer. GitHub (the tests' fake) and the guest below the checker (a container has no KVM) stand in.
 
-Change `deploy/rollout.sh`, `deploy/guest/`, `deploy/claude-hosts.sh`, `deploy/rollout-probe.mjs`,
-`deploy/systemd/tuber-claude*` or `deploy/systemd/tuber-build-check*`, or `src/build/claude.ts`'s paid-use rules,
-and also run `npm run check:rollout` on a disposable VM made by `test/rollout-vm.sh up <folder>` (source its `env`;
-`down` removes it). It installs and removes the real route with a stand-in Claude Code and no credential, under the
+Change `deploy/rollout.sh`, `deploy/rollout-*.mjs`, `deploy/guest/`, `deploy/claude-hosts.sh`,
+`deploy/systemd/tuber-claude*`, `deploy/systemd/tuber-build-check*`, `deploy/systemd/tuber-publish*`,
+`src/build/pilot.ts` or `src/build/claude.ts`'s paid-use rules, and also run `npm run check:rollout` on a
+disposable VM made by `test/rollout-vm.sh up <folder>` (source its `env`; `down` removes it). It installs,
+proves, pilots and removes the real route with a stand-in Claude Code, a stand-in Telegram and no credential, under the
 same VM rules as the checks above, and takes about twenty minutes. The same VM serves `npm run check:publish-unit`.
 The VM needs about 3 GB of memory because the offline check's own guest takes 2 GB inside it; a computer with
 less free memory should use the hosted rehearsal instead: push a branch named `tmp/rollout-<words>` (or run the

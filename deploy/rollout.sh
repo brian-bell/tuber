@@ -5,12 +5,13 @@
 #   sudo deploy/rollout.sh install --commit <40-character commit>
 #   sudo deploy/rollout.sh prove   --commit <commit>
 #   sudo deploy/rollout.sh confirm --commit <commit>
+#   sudo deploy/rollout.sh pilot   --commit <commit>
 #   sudo deploy/rollout.sh on      --commit <commit>
 #   sudo deploy/rollout.sh off
 #   sudo deploy/rollout.sh undo [--yes]
 #
 # Run from a checkout of that commit, after `deploy/setup.sh` from the same
-# checkout has built and started it. install, prove, confirm and on refuse unless
+# checkout has built and started it. install, prove, confirm, pilot and on refuse unless
 # the checkout is clean, its HEAD is exactly <commit>, <commit> is on origin/main
 # (fetched now) and the running release is <commit>. off and undo only take
 # capability away, so they need no checkout and work when everything else is broken.
@@ -24,19 +25,32 @@
 # /etc/tuber-claude/claude-token; installs the units, and limits tuber-claude's
 # network to Claude's own hosts. It leaves TUBER_BUILD and TUBER_PUBLISH unset and
 # every socket disabled: nothing can start a call.
-# prove spends nothing and calls no model. It runs a skill through the real offline
-# check and the real unit directives, and writes /var/lib/tuber-rollout/proof.json,
-# good for 24 hours and for this commit only.
+# prove spends nothing and calls no model. It starts each of the three installed units
+# with a probe in place of its program, which must be refused the others' credentials,
+# the bot's files and sockets and the networks it has no use for, all of which root
+# reaches outside the unit (deploy/rollout-denials.mjs). It runs a right skill through the
+# real offline check, which must pass, and a wrong one, which must not. It writes
+# /var/lib/tuber-rollout/proof.json, good for 24 hours and for this commit only.
 # confirm needs a proof, and asks you to type that extra paid usage is off in the
 # Claude account's own settings. Only then does it write /etc/tuber-claude/no-overage,
 # which lets the launcher make calls for 30 days if every reply shows paid use off,
 # and for 24 hours if a reply does not say.
+# pilot needs the same proof and confirmation as on, and turns nothing on that lasts. It
+# makes one small request through the launcher and, only if that is answered, gives the
+# running bot a ticket for one /build that you type in the private chat within 30
+# minutes: together at most 6 calls and 15 minutes, nothing published. The first
+# sign-in, limit or paid-use answer ends it. The ticket is a runtime drop-in of
+# tuber.service and the sockets are started, not enabled, so a restart of the machine
+# ends it too; tuber.env is not touched. However it ends, everything is switched off and
+# /var/lib/tuber-rollout/pilot.json says what came of it: the provider's own fields,
+# times, peak memory and no text. Anyone may judge that file again with
+# `node /usr/local/lib/tuber/rollout-pilot.mjs verify`.
 # on needs a proof that has not expired and a confirmation that has not lapsed. It
 # sets TUBER_BUILD=on and TUBER_BUILD_BASE=<commit> and enables the launcher's and
 # the check's sockets. The publisher stays off: TUBER_PUBLISH and its socket are
 # a separate step.
-# off removes both settings and disables all three sockets. undo is off, and then
-# removes everything install made, the token and the accounts included.
+# off removes both settings and a pilot's ticket, and disables all three sockets. undo is
+# off, and then removes everything install made, the token and the accounts included.
 #
 # Every step adds a redacted line to /var/lib/tuber-rollout/log, which anyone may
 # read: it holds no token, digest of one or other credential.
@@ -53,6 +67,11 @@ CLAUDE_HOSTS=(api.anthropic.com)
 PROOF_LIFE_S=86400
 CONFIRM_LIFE_MS=$((30 * 24 * 60 * 60 * 1000))
 CONFIRM_PHRASE='usage credits are off'
+PILOT_PHRASE='run one pilot'
+PILOT_AGAIN_PHRASE='run another pilot'
+# Longer than a pilot can take with both of its restarts of the bot; by then everything is switched off whatever became of it.
+PILOT_LIFE_S=4500
+PILOT_DROPIN=/run/systemd/system/tuber.service.d/50-tuber-pilot.conf
 # Where rollout.sh looks for these, for a rehearsal that is not on this machine.
 ETC=/etc/tuber
 OPT=/opt/tuber
@@ -85,8 +104,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$COMMAND" in
-  install | prove | confirm | on | off | undo) ;;
-  *) printf 'usage: rollout.sh install|prove|confirm|on --commit <40-character commit> | off | undo [--yes]\n' >&2; exit 2 ;;
+  install | prove | confirm | pilot | on | off | undo) ;;
+  *) printf 'usage: rollout.sh install|prove|confirm|pilot|on --commit <40-character commit> | off | undo [--yes]\n' >&2; exit 2 ;;
 esac
 
 [ "$(id -u)" = 0 ] || { printf 'rollout: run with sudo\n' >&2; exit 2; }
@@ -152,6 +171,21 @@ env_set() { # <NAME> <value|-> ...: "-" removes the setting
   chmod 0640 "$tmp"
   mv "$tmp" "$ETC/tuber.env"
 }
+# What the steps run on the installed machine, from this checkout's commit.
+install_tools() {
+  install -d -o root -g root -m 0755 "$LIB"
+  install -o root -g root -m 0755 "$HERE/deploy/rollout-probe.mjs" "$HERE/deploy/rollout-denials.mjs" "$HERE/deploy/rollout-pilot.mjs" "$LIB/"
+}
+# Stopping a socket unit leaves its AF_UNIX file behind (RemoveOnStop defaults to off).
+close_socket() { systemctl stop "$1" 2>/dev/null || true; rm -f "/run/${1%.socket}.sock"; }
+# The sockets a proof opened for itself are closed again however it ends.
+OPENED=()
+open_socket() { systemctl is-active --quiet "$1" || { OPENED+=("$1"); systemctl start "$1"; }; }
+close_opened() {
+  local socket
+  for socket in "${OPENED[@]}"; do close_socket "$socket"; done
+  OPENED=()
+}
 restart_bot() { systemctl is-enabled --quiet tuber.service 2>/dev/null && systemctl restart tuber.service || true; }
 
 kvm_ok() { setpriv --reuid=tuber-check --regid=tuber-check --groups="$(getent group kvm | cut -d: -f3)" --reset-env test -r /dev/kvm -a -w /dev/kvm; }
@@ -180,7 +214,6 @@ proof_valid() { # a passing proof for this commit that has not expired
 # The drop-in naming Claude's addresses is written by one script, run here and by a
 # timer; see deploy/claude-hosts.sh.
 write_hosts() { "$LIB/claude-hosts.sh" "${CLAUDE_HOSTS[@]}" || die "Claude's hosts did not resolve to public addresses"; }
-resolve_hosts() { "$LIB/claude-hosts.sh" --list "${CLAUDE_HOSTS[@]}"; }
 
 # ---------------------------------------------------------------- commands
 
@@ -254,9 +287,8 @@ cmd_install() {
 
   say "Units and network"
   for unit in "${UNITS[@]}"; do install -o root -g root -m 0644 "$HERE/deploy/systemd/$unit" "$UNIT_DIR/$unit"; done
-  install -d -o root -g root -m 0755 "$LIB"
+  install_tools
   install -o root -g root -m 0755 "$HERE/deploy/claude-hosts.sh" "$LIB/claude-hosts.sh"
-  install -o root -g root -m 0755 "$HERE/deploy/rollout-probe.mjs" "$LIB/rollout-probe.mjs"
   install -o root -g root -m 0644 "$HERE/deploy/systemd/tuber-claude-hosts.service" "$HERE/deploy/systemd/tuber-claude-hosts.timer" "$UNIT_DIR/"
   systemctl daemon-reload
   write_hosts
@@ -302,7 +334,8 @@ check() {
 cmd_prove() {
   pinned_checkout
   SECRET="$([ -f "$CLAUDE_ETC/claude-token" ] && stored_token || true)"
-  install -o root -g root -m 0755 "$HERE/deploy/rollout-probe.mjs" "$LIB/rollout-probe.mjs"
+  install_tools
+  trap close_opened EXIT
   say "Proving ${COMMIT:0:12} (no Claude call, nothing paid)"
   local all=ok
 
@@ -339,7 +372,7 @@ cmd_prove() {
 
   if [ "$(cat "$VM_DIR/base.commit" 2>/dev/null || true)" = "$COMMIT" ] && [ -f "$VM_DIR/base.qcow2" ]; then check "guest image" ok "built from ${COMMIT:0:12}"; else check "guest image" fail "missing, or built from another commit"; all=fail; fi
 
-  # The network limit: the unit's own list, then a connection from the account under it.
+  # The network limit: the unit's own list here, and connections from inside it below.
   local allow deny
   allow="$(systemctl show tuber-claude@proof.service -p IPAddressAllow --value | tr -s ' \n' ' ' | sed 's/ $//')"
   deny="$(systemctl show tuber-claude@proof.service -p IPAddressDeny --value | tr -s ' \n' ' ' | sed 's/ $//')"
@@ -348,42 +381,50 @@ cmd_prove() {
     "0.0.0.0/0 ::/0 ") check "network list" ok "everything denied but ${allow:0:200}" ;;
     *) check "network list" fail "the launcher's unit does not deny everything by default (denies: ${deny:0:120})"; all=fail ;;
   esac
-  local probe_ok=ok probe_text="" target
-  # A public address that is not one of Claude's: refused. One of Claude's: reached.
-  if as_claude_probe 9.9.9.9; then probe_ok=fail; probe_text="reached 9.9.9.9, which is not Claude's"; fi
   # Claude's names answer with different addresses from one lookup to the next, so the target
   # comes from the list the unit was installed with, not from a fresh lookup.
-  target="$(printf '%s\n' $allow | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/32$' | grep -v '^127\.' | head -n 1 | sed 's#/32$##' || true)"
-  [ -n "$target" ] || target="$(resolve_hosts | head -n 1)"
-  if [ -n "$target" ] && ! as_claude_probe "$target"; then probe_ok=fail; probe_text="$probe_text; could not reach $target, which is Claude's"; fi
-  [ "$probe_ok" = ok ] && check "network probe" ok "the launcher's account reaches Claude's address and not 9.9.9.9" || { check "network probe" fail "$probe_text"; all=fail; }
+  local target
+  target="$(sed -n 's/^# Claude: //p' "$UNIT_DIR/tuber-claude@.service.d/10-claude-hosts.conf" 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -n 1 || true)"
+
+  # From inside each installed unit. The launcher's and the check's sockets are opened so that there is something to refuse.
+  open_socket tuber-claude.socket
+  open_socket tuber-build-check.socket
+  local denials tried verdict tried_unit detail units_tried=0
+  denials="$(mktemp "$RESULTS/.denials.XXXXXX")"
+  tried="$("$NODE" "$LIB/rollout-denials.mjs" prove "${target:-none}" "$denials" 2>&1 || true)"
+  while read -r verdict tried_unit detail; do
+    case "$verdict" in ok | fail) ;; *) continue ;; esac
+    check "inside $tried_unit" "$verdict" "$detail"
+    [ "$verdict" = ok ] || all=fail
+    units_tried=$((units_tried + 1))
+  done <<<"$tried"
+  [ "$units_tried" = 3 ] || { check "inside the units" fail "the probe did not finish: $(tail -n 1 <<<"$tried")"; all=fail; }
 
   # The real launcher, with no confirmation yet, must refuse before any call; with one, it would make one, so this is skipped.
   if [ -e "$CLAUDE_ETC/no-overage" ]; then
     check "launcher refuses without a confirmation" ok "skipped: a confirmation exists, and a probe would be a real call"
   else
-    systemctl start tuber-claude.socket
     local reply
-    reply="$(sudo -u tuber "$NODE" "$LIB/rollout-probe.mjs" launcher /run/tuber-claude.sock 2>&1 | tail -n 1 || true)"
-    systemctl stop tuber-claude.socket
-    case "$reply" in *'"stop":"overage"'*) check "launcher refuses without a confirmation" ok "answered stop overage, no call made" ;; *) check "launcher refuses without a confirmation" fail "$reply"; all=fail ;; esac
+    reply="$(sudo -u tuber "$NODE" "$LIB/rollout-probe.mjs" launcher /run/tuber-claude.sock "$OPT/live/current" 2>&1 | tail -n 1 || true)"
+    case "$reply" in *'"stop":"overage"'*'"sent":false'*) check "launcher refuses without a confirmation" ok "answered stop overage, no call made" ;; *) check "launcher refuses without a confirmation" fail "$reply"; all=fail ;; esac
   fi
 
-  # A skill through the real check unit and guest: must pass, name this commit's image, and the sandbox tests must have run.
-  local already
-  already="$(systemctl is-active tuber-build-check.socket || true)"
-  systemctl start tuber-build-check.socket
-  local reply
-  reply="$(sudo -u tuber "$NODE" "$LIB/rollout-probe.mjs" check /run/tuber-build-check.sock "$COMMIT" "$OPT/live/current" 2>&1 | tail -n 1 || true)"
-  [ "$already" = active ] || systemctl stop tuber-build-check.socket
-  case "$reply" in "ok "*) check "offline check of a skill" ok "${reply#ok }" ;; *) check "offline check of a skill" fail "$reply"; all=fail ;; esac
+  # Through the real check unit and guest, on this commit's image: a right skill passes, with the sandbox
+  # tests run and not skipped, and the same skill with one wrong example is refused for that example.
+  local kind name reply
+  for kind in good wrong; do
+    [ "$kind" = good ] && name="offline check of a skill" || name="offline check of a wrong skill"
+    reply="$(sudo -u tuber "$NODE" "$LIB/rollout-probe.mjs" check "$kind" /run/tuber-build-check.sock "$COMMIT" "$OPT/live/current" 2>&1 | tail -n 1 || true)"
+    case "$reply" in "ok "*) check "$name" ok "${reply#ok }" ;; *) check "$name" fail "$reply"; all=fail ;; esac
+  done
 
   local at expires
   at="$(now_ms)"
   expires=$((at + PROOF_LIFE_S * 1000))
   local list
   list="$(IFS=,; printf '%s' "${CHECKS[*]}")"
-  printf '{"commit":"%s","at":%s,"expiresAt":%s,"ok":%s,"checks":[%s]}\n' "$COMMIT" "$at" "$expires" "$([ "$all" = ok ] && echo true || echo false)" "$list" >"$RESULTS/proof.json.tmp"
+  printf '{"commit":"%s","at":%s,"expiresAt":%s,"ok":%s,"checks":[%s],"denials":%s}\n' "$COMMIT" "$at" "$expires" "$([ "$all" = ok ] && echo true || echo false)" "$list" "$([ -s "$denials" ] && cat "$denials" || echo '[]')" >"$RESULTS/proof.json.tmp"
+  rm -f "$denials"
   chmod 0644 "$RESULTS/proof.json.tmp"
   mv "$RESULTS/proof.json.tmp" "$RESULTS/proof.json"
   if [ "$all" = ok ]; then
@@ -392,15 +433,6 @@ cmd_prove() {
   else
     die "the proof failed; /var/lib/tuber-rollout/proof.json says which check"
   fi
-}
-
-# Whether the launcher's account can open a TCP connection to <address>:443 under the
-# addresses the real unit allows; it sends nothing.
-as_claude_probe() {
-  local allow
-  allow="$(systemctl show tuber-claude@proof.service -p IPAddressAllow --value | tr -s ' \n' ' ')"
-  systemd-run --quiet --wait --pipe --collect -p User=tuber-claude -p IPAddressDeny=any -p "IPAddressAllow=$allow" \
-    -p PrivateTmp=yes timeout 6 bash -c 'exec 3<>"/dev/tcp/$0/443"' "$1" >/dev/null 2>&1
 }
 
 cmd_confirm() {
@@ -427,7 +459,89 @@ EOF
   chmod 0644 "$tmp"
   mv "$tmp" "$CLAUDE_ETC/no-overage"
   record ok "confirmed paid overage off for 30 days from the time written in this line's at"
-  echo "Confirmed for 30 days. Next: sudo deploy/rollout.sh on --commit $COMMIT"
+  echo "Confirmed for 30 days. Next: sudo deploy/rollout.sh pilot --commit $COMMIT"
+}
+
+# Takes the ticket from the bot and closes what the pilot opened. The sockets go first, so no new call or check starts meanwhile.
+pilot_off() {
+  local socket
+  for socket in "${SOCKETS[@]}"; do close_socket "$socket"; done
+  if [ -e "$PILOT_DROPIN" ]; then
+    rm -f "$PILOT_DROPIN"
+    systemctl daemon-reload
+    restart_bot
+  fi
+  systemctl stop 'tuber-claude@*.service' 'tuber-build-check@*.service' 2>/dev/null || true
+}
+
+pilot_end() {
+  # From here a second Ctrl-C or a lost terminal must not leave anything on.
+  trap '' INT TERM HUP PIPE
+  set +e
+  pilot_off >/dev/null 2>&1
+  systemctl stop tuber-pilot-end.timer >/dev/null 2>&1
+  if "$NODE" "$LIB/rollout-pilot.mjs" finish; then
+    record ok "the pilot for ${COMMIT:0:12} passed; pilot.json holds its result, and everything is off again"
+    printf '\nThe pilot passed and everything is off again. To turn the route on: sudo deploy/rollout.sh on --commit %s\n' "$COMMIT"
+    exit 0
+  fi
+  record fail "the pilot for ${COMMIT:0:12} did not pass; pilot.json says why"
+  printf '\nThe pilot did not pass; %s/pilot.json holds what is listed above.\n' "$RESULTS"
+  exit 1
+}
+
+cmd_pilot() {
+  # Held to the end, so that the updater cannot change the release or restart the bot meanwhile.
+  [ -e "$OPT/activate.lock" ] || die "$OPT/activate.lock is missing; run deploy/setup.sh first"
+  exec 9<"$OPT/activate.lock"
+  flock -w 60 9 || die "a new version is being installed; try again when that is done"
+  pinned_checkout
+  proof_valid || die "the proof for ${COMMIT:0:12} is missing, failed or has expired; run prove again"
+  mark_valid || die "paid overage is not confirmed off for the kept token (missing, another token, or lapsed); run confirm"
+  [ "$(cat "$VM_DIR/base.commit" 2>/dev/null || true)" = "$COMMIT" ] || die "the guest image was not built from ${COMMIT:0:12}"
+  [ -z "$(current TUBER_BUILD)$(current TUBER_PUBLISH)" ] || die "TUBER_BUILD or TUBER_PUBLISH is set; a pilot is for before the route is on, so run off first"
+  [ ! -e "$PILOT_DROPIN" ] || die "an earlier pilot's ticket is still there; run off first"
+  local socket
+  for socket in "${SOCKETS[@]}"; do
+    if systemctl is-active --quiet "$socket" || systemctl is-enabled --quiet "$socket" 2>/dev/null; then die "$socket is on; run off first"; fi
+  done
+  systemctl is-active --quiet tuber.service || die "the bot is not running, so nobody could ask it for a build"
+  local ledger
+  ledger="$(sudo -u tuber "$NODE" "$LIB/rollout-probe.mjs" ledger /var/lib/tuber "$OPT/live/current" 2>/dev/null || true)"
+  case "$ledger" in
+    '{"startsLeft":'[1-9]*'"held":false}') ;;
+    '{"startsLeft":'*'"held":true}') die "a build service lost earlier may still be running; wait twenty minutes and try again" ;;
+    '{"startsLeft":'*) die "the bot's two builds in 24 hours are used; try again tomorrow" ;;
+    *) die "the bot's ledger could not be read" ;;
+  esac
+
+  cat <<EOF
+
+This makes real calls to Claude on the subscription whose token is kept: one small request
+now, then one /build that you type yourself in your private chat with Tuber. Together they
+are at most 6 calls and 15 minutes, from the plan's included allowance only. The first
+sign-in, limit or paid-use answer ends it. Nothing is published, and everything is switched
+off again when it ends, when you press Ctrl-C and when this machine restarts.
+EOF
+  local typed="" phrase="$PILOT_PHRASE"
+  if [ -e "$RESULTS/pilot.json" ]; then
+    "$NODE" "$LIB/rollout-pilot.mjs" verify || true
+    printf '\nThat pilot was already run. Another one makes new calls, up to the same limits again.\n'
+    phrase="$PILOT_AGAIN_PHRASE"
+  fi
+  read -rp "Type exactly '$phrase' to go on, anything else stops: " typed || true
+  [ "$typed" = "$phrase" ] || die "no pilot was run; no call was made"
+  write_hosts
+  # The copy the timer runs, should this script be killed: the checkout may be gone by then.
+  install -o root -g root -m 0755 "$HERE/deploy/rollout.sh" "$LIB/rollout.sh"
+  "$NODE" "$LIB/rollout-pilot.mjs" begin "$COMMIT" || die "the pilot could not be started; no call was made"
+  trap pilot_end EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  systemctl stop tuber-pilot-end.timer 2>/dev/null || true
+  systemd-run --quiet --collect --unit=tuber-pilot-end --on-active="${PILOT_LIFE_S}s" "$LIB/rollout.sh" off || die "the timer that ends a lost pilot could not be set, so no call was made"
+  record note "the pilot for ${COMMIT:0:12} started"
+  "$NODE" "$LIB/rollout-pilot.mjs" run || true
 }
 
 cmd_on() {
@@ -445,11 +559,18 @@ cmd_on() {
 
 cmd_off() {
   if [ -f "$ETC/tuber.env" ]; then env_set TUBER_BUILD - TUBER_BUILD_BASE - TUBER_PUBLISH -; fi
-  for socket in "${SOCKETS[@]}"; do systemctl disable --quiet --now "$socket" 2>/dev/null || true; done
-  # Stopping a socket unit leaves its AF_UNIX file behind (RemoveOnStop defaults to off).
-  for socket in "${SOCKETS[@]}"; do rm -f "/run/${socket%.socket}.sock"; done
+  local socket
+  for socket in "${SOCKETS[@]}"; do
+    systemctl disable --quiet "$socket" 2>/dev/null || true
+    close_socket "$socket"
+  done
+  if [ -e "$PILOT_DROPIN" ]; then
+    rm -f "$PILOT_DROPIN"
+    systemctl daemon-reload
+  fi
+  systemctl stop tuber-pilot-end.timer 2>/dev/null || true
   restart_bot
-  record ok "off: settings removed, sockets disabled"
+  record ok "off: settings and any pilot's ticket removed, sockets disabled"
   echo "Off: TUBER_BUILD and TUBER_PUBLISH are removed and the three sockets are disabled."
 }
 
@@ -465,7 +586,7 @@ cmd_undo() {
   rm -f "$UNIT_DIR/tuber-claude-hosts.service" "$UNIT_DIR/tuber-claude-hosts.timer"
   rm -rf "$UNIT_DIR/tuber-claude@.service.d"
   for unit in "${UNITS[@]}"; do rm -f "$UNIT_DIR/$unit"; done
-  rm -f "$LIB/claude-hosts.sh" "$LIB/rollout-probe.mjs"
+  rm -f "$LIB/claude-hosts.sh" "$LIB/rollout-probe.mjs" "$LIB/rollout-denials.mjs" "$LIB/rollout-pilot.mjs" "$LIB/rollout.sh"
   systemctl daemon-reload
   rm -rf "$CLAUDE_DIR" "$CLAUDE_ETC" "$CLAUDE_HOME" "$VM_DIR" "$RESULTS/proof.json"
   rm -rf "$PUBLISH_HOME"
@@ -476,13 +597,21 @@ cmd_undo() {
     ! id "$account" >/dev/null 2>&1 || userdel "$account" 2>/dev/null || echo "$account could not be removed (is a process still running as it?)"
   done
   record ok "undone: units, token, image and accounts removed"
-  echo "Undone. $RESULTS keeps the log."
+  echo "Undone. $RESULTS keeps the log and any pilot's result."
 }
 
+# One step at a time; off and undo wait for nothing.
+case "$COMMAND" in
+  install | prove | confirm | pilot | on)
+    exec 8>/run/tuber-rollout.lock
+    flock -n 8 || die "another step of the rollout is running"
+    ;;
+esac
 case "$COMMAND" in
   install) cmd_install ;;
   prove) cmd_prove ;;
   confirm) cmd_confirm ;;
+  pilot) cmd_pilot ;;
   on) cmd_on ;;
   off) cmd_off ;;
   undo) cmd_undo ;;

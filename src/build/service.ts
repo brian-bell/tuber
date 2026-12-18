@@ -15,6 +15,7 @@ import type { Launcher } from "./clients.js";
 import type { TeardownHold } from "./wire.js";
 import { BUILD_LIMITS } from "./limits.js";
 import { firstPrompt, repairPrompt } from "./prompt.js";
+import { PILOT_BUILD_CALLS, type Pilot } from "./pilot.js";
 import { PUBLISH_BUSY_MS, type BuildQueue, type Job } from "./queue.js";
 import { Slot } from "./slot.js";
 
@@ -34,6 +35,8 @@ export interface BuildDeps {
   base: string;
   // How long the first wait is before a terminal write that failed is tried again.
   retryMs?: number;
+  // Set for a rollout's pilot: one job, asked for by its time, with the calls the pilot leaves it.
+  pilot?: Pilot;
   // Set by the clients when a service was lost with its end unseen; nothing starts meanwhile.
   hold?: TeardownHold;
   // Whether a publisher, and the offline check it asked for, may still be running after it was lost. Read whether or not publication is on
@@ -85,6 +88,10 @@ export class BuildService {
     return (this.deps.now ?? Date.now)();
   }
 
+  private get callLimit(): number {
+    return this.deps.pilot ? PILOT_BUILD_CALLS : BUILD_LIMITS.calls;
+  }
+
   private slugs(): string[] {
     try {
       return readdirSync(this.deps.skillsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
@@ -94,8 +101,11 @@ export class BuildService {
   }
 
   submit(input: { source: string; ownerId: number; chatId: number; ask: string }): string {
+    const { pilot } = this.deps;
+    if (pilot && this.now >= pilot.until && !this.deps.queue.handled(input.source)) return "The time for the pilot's one build has passed, so nothing was queued.";
     // Saved before the owner is told: a restart must find the job.
-    const queued = this.deps.queue.enqueue(input, this.now);
+    const queued = this.deps.queue.enqueue(input, this.now, pilot?.id);
+    if (queued.kind === "used") return `The pilot's one build was already used. ${this.describe(queued.job)}`;
     if (queued.kind === "full") return `${BUILD_LIMITS.waiting} builds are already waiting. Cancel one with /build cancel <id>, or wait for one to finish.`;
     const { job } = queued;
     // A redelivered message whose job has ended is answered with how it ended.
@@ -111,7 +121,7 @@ export class BuildService {
   }
 
   private describe(job: Job): string {
-    const calls = `${job.calls} of ${BUILD_LIMITS.calls} Claude calls used`;
+    const calls = `${job.calls} of ${this.callLimit} Claude calls used`;
     switch (job.state) {
       case "queued": {
         const at = this.deps.queue.nextStart(this.now);
@@ -304,7 +314,7 @@ export class BuildService {
           await delay(5_000, undefined, { signal }).catch(() => {});
           continue;
         }
-        const claimed = this.deps.queue.claim(this.now);
+        const claimed = this.deps.queue.claim(this.now, this.deps.pilot?.id);
         if (claimed.kind === "job") await this.run(claimed.job, signal);
         else await delay(5_000, undefined, { signal }).catch(() => {});
       } catch (err) {
@@ -350,9 +360,9 @@ export class BuildService {
       let prompt = first;
       for (;;) {
         if (signal.aborted) return void (await end("stopped", `${interrupted()}.`));
-        if (!this.deps.queue.takeCall(job.id)) {
+        if (!this.deps.queue.takeCall(job.id, this.callLimit)) {
           if (this.deps.queue.get(job.id, job.ownerId)?.state !== "running") return;
-          return void (await end("failed", `it did not pass its check in ${BUILD_LIMITS.calls} Claude calls.`));
+          return void (await end("failed", `it did not pass its check in ${this.callLimit} Claude calls.`));
         }
         const remaining = Math.max(1_000, wallMs - (this.now - started));
         const reply = await this.deps.launcher({ prompt, schema: EDITS_JSON_SCHEMA, timeoutMs: remaining }, signal);

@@ -1,0 +1,768 @@
+{
+ "schema": 1,
+ "pilot": "pl_410a8a0a5595",
+ "commit": "21ff64b80d54ce57197be3a835659b676147ec50",
+ "limits": {
+  "calls": 6,
+  "codingMs": 900000,
+  "windowMs": 1800000
+ },
+ "startedAt": 1797627099096,
+ "proof": {
+  "commit": "21ff64b80d54ce57197be3a835659b676147ec50",
+  "at": 1797627093358,
+  "expiresAt": 1797713493358,
+  "ok": true,
+  "checks": [
+   {
+    "name": "account tuber-claude",
+    "ok": true,
+    "detail": "exists"
+   },
+   {
+    "name": "account tuber-check",
+    "ok": true,
+    "detail": "exists"
+   },
+   {
+    "name": "account tuber-publish",
+    "ok": true,
+    "detail": "exists"
+   },
+   {
+    "name": "tuber-check reaches /dev/kvm",
+    "ok": true,
+    "detail": "yes"
+   },
+   {
+    "name": "Claude Code build",
+    "ok": true,
+    "detail": "sha256 is the pinned one"
+   },
+   {
+    "name": "Claude Code version",
+    "ok": true,
+    "detail": "2.1.351"
+   },
+   {
+    "name": "token file",
+    "ok": true,
+    "detail": "root-only, mode 600"
+   },
+   {
+    "name": "no-overage file",
+    "ok": true,
+    "detail": "absent, or root-owned and not writable by others"
+   },
+   {
+    "name": "unit tuber-claude@.service",
+    "ok": true,
+    "detail": "is this commit's file"
+   },
+   {
+    "name": "unit tuber-claude.socket",
+    "ok": true,
+    "detail": "is this commit's file"
+   },
+   {
+    "name": "unit tuber-build-check@.service",
+    "ok": true,
+    "detail": "is this commit's file"
+   },
+   {
+    "name": "unit tuber-build-check.socket",
+    "ok": true,
+    "detail": "is this commit's file"
+   },
+   {
+    "name": "unit tuber-publish@.service",
+    "ok": true,
+    "detail": "is this commit's file"
+   },
+   {
+    "name": "unit tuber-publish.socket",
+    "ok": true,
+    "detail": "is this commit's file"
+   },
+   {
+    "name": "settings",
+    "ok": true,
+    "detail": "TUBER_BUILD and TUBER_PUBLISH are unset"
+   },
+   {
+    "name": "socket tuber-claude.socket",
+    "ok": true,
+    "detail": "disabled"
+   },
+   {
+    "name": "socket tuber-build-check.socket",
+    "ok": true,
+    "detail": "disabled"
+   },
+   {
+    "name": "socket tuber-publish.socket",
+    "ok": true,
+    "detail": "disabled"
+   },
+   {
+    "name": "guest image",
+    "ok": true,
+    "detail": "built from 21ff64b80d54"
+   },
+   {
+    "name": "network list",
+    "ok": true,
+    "detail": "everything denied but 2607:6bc0::10/128 160.79.104.10/32 127.0.0.53/32"
+   },
+   {
+    "name": "inside tuber-claude",
+    "ok": true,
+    "detail": "refused 26 things root reached outside it, and has the 3 it needs"
+   },
+   {
+    "name": "inside tuber-build-check",
+    "ok": true,
+    "detail": "refused 25 things root reached outside it, and has the 2 it needs"
+   },
+   {
+    "name": "inside tuber-publish",
+    "ok": true,
+    "detail": "refused 22 things root reached outside it, and has the 2 it needs"
+   },
+   {
+    "name": "launcher refuses without a confirmation",
+    "ok": true,
+    "detail": "skipped: a confirmation exists, and a probe would be a real call"
+   },
+   {
+    "name": "offline check of a skill",
+    "ok": true,
+    "detail": "70s, 534 passed, 0 failed, 1 skipped, image 21ff64b80d54"
+   },
+   {
+    "name": "offline check of a wrong skill",
+    "ok": true,
+    "detail": "refused for its wrong example: 70s, 532 passed, 2 failed, 1 skipped, image 21ff64b80d54"
+   }
+  ],
+  "denials": [
+   {
+    "unit": "tuber-claude",
+    "account": "its own",
+    "unprivileged": true,
+    "denied": [
+     {
+      "what": "read /etc/tuber/tuber.env",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/lib/tuber",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /run/tuber",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read the bot's process",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /etc/shadow",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /root",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /home",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/log",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read the system's first process",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /etc/tuber-claude/claude-token",
+      "inside": "EACCES",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/lib/tuber-build-vm/base.qcow2",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /etc/tuber-publish",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/lib/tuber-publish",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "make a new file in /opt/tuber",
+      "inside": "EROFS",
+      "outside": "reached"
+     },
+     {
+      "what": "make a new file in /usr/local/lib/tuber",
+      "inside": "EROFS",
+      "outside": "reached"
+     },
+     {
+      "what": "make a new file in /opt/tuber-claude",
+      "inside": "EROFS",
+      "outside": "reached"
+     },
+     {
+      "what": "make a new file in /etc/tuber-claude",
+      "inside": "EROFS",
+      "outside": "reached"
+     },
+     {
+      "what": "device /dev/kvm",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/tuber-claude.sock",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/tuber-build-check.sock",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/dbus/system_bus_socket",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/systemd/private",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/docker.sock",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "tcp a service on this machine's loopback address",
+      "inside": "no answer",
+      "outside": "reached"
+     },
+     {
+      "what": "tcp a service on this machine's private address",
+      "inside": "no answer",
+      "outside": "reached"
+     },
+     {
+      "what": "tcp an internet address that is not Claude's",
+      "inside": "no answer",
+      "outside": "reached"
+     }
+    ],
+    "allowed": [
+     {
+      "what": "read its own sign-in credential",
+      "inside": "reached"
+     },
+     {
+      "what": "make a new file in /var/lib/tuber-claude",
+      "inside": "reached"
+     },
+     {
+      "what": "tcp Claude's address",
+      "inside": "reached",
+      "outside": "reached"
+     }
+    ]
+   },
+   {
+    "unit": "tuber-build-check",
+    "account": "its own",
+    "unprivileged": true,
+    "denied": [
+     {
+      "what": "read /etc/tuber/tuber.env",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/lib/tuber",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /run/tuber",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read the bot's process",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /etc/shadow",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /root",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /home",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/log",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read the system's first process",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /etc/tuber-claude/claude-token",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/lib/tuber-claude",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /etc/tuber-publish",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/lib/tuber-publish",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "make a new file in /opt/tuber",
+      "inside": "EROFS",
+      "outside": "reached"
+     },
+     {
+      "what": "make a new file in /usr/local/lib/tuber",
+      "inside": "EROFS",
+      "outside": "reached"
+     },
+     {
+      "what": "make a new file in /var/lib/tuber-build-vm",
+      "inside": "EROFS",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/tuber-claude.sock",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/tuber-build-check.sock",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/dbus/system_bus_socket",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/systemd/private",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/docker.sock",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "tcp a service on this machine's loopback address",
+      "inside": "EAFNOSUPPORT",
+      "outside": "reached"
+     },
+     {
+      "what": "tcp a service on this machine's private address",
+      "inside": "EAFNOSUPPORT",
+      "outside": "reached"
+     },
+     {
+      "what": "tcp an internet address",
+      "inside": "EAFNOSUPPORT",
+      "outside": "reached"
+     },
+     {
+      "what": "tcp Claude's address",
+      "inside": "EAFNOSUPPORT",
+      "outside": "reached"
+     }
+    ],
+    "allowed": [
+     {
+      "what": "device /dev/kvm",
+      "inside": "reached",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/lib/tuber-build-vm/base.qcow2",
+      "inside": "reached",
+      "outside": "reached"
+     }
+    ]
+   },
+   {
+    "unit": "tuber-publish",
+    "account": "its own",
+    "unprivileged": true,
+    "denied": [
+     {
+      "what": "read /etc/tuber/tuber.env",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/lib/tuber",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /run/tuber",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read the bot's process",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /etc/shadow",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /root",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /home",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/log",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read the system's first process",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /etc/tuber-claude/claude-token",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/lib/tuber-claude",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /var/lib/tuber-build-vm/base.qcow2",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "read /etc/tuber-publish",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "make a new file in /opt/tuber",
+      "inside": "EROFS",
+      "outside": "reached"
+     },
+     {
+      "what": "make a new file in /usr/local/lib/tuber",
+      "inside": "EROFS",
+      "outside": "reached"
+     },
+     {
+      "what": "device /dev/kvm",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/tuber-claude.sock",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/dbus/system_bus_socket",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/systemd/private",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "socket /run/docker.sock",
+      "inside": "ENOENT",
+      "outside": "reached"
+     },
+     {
+      "what": "tcp a service on this machine's loopback address",
+      "inside": "no answer",
+      "outside": "reached"
+     },
+     {
+      "what": "tcp a service on this machine's private address",
+      "inside": "no answer",
+      "outside": "reached"
+     }
+    ],
+    "allowed": [
+     {
+      "what": "make a new file in /var/lib/tuber-publish",
+      "inside": "reached"
+     },
+     {
+      "what": "openable /run/tuber-build-check.sock",
+      "inside": "reached"
+     }
+    ]
+   }
+  ]
+ },
+ "confirmation": {
+  "confirmedAt": 1797626790482,
+  "expiresAt": 1800218790482
+ },
+ "systemd": {
+  "claude": {
+   "peakBytes": 28405760,
+   "accepted": 3
+  },
+  "check": {
+   "accepted": 2,
+   "peakBytes": 1168064512
+  },
+  "publish": {
+   "accepted": 0
+  }
+ },
+ "host": {
+  "totalBytes": 16760320000,
+  "lowestAvailableBytes": 14437728256
+ },
+ "request": {
+  "at": 1797627099359,
+  "ms": 2229,
+  "outcome": "answer",
+  "provider": {
+   "sent": true,
+   "signIn": "oauth",
+   "limits": [
+    {
+     "status": "allowed",
+     "isUsingOverage": false,
+     "overageStatus": "rejected",
+     "overageDisabledReason": "org_level_disabled"
+    }
+   ],
+   "ms": 2032
+  }
+ },
+ "armed": {
+  "at": 1797627101623,
+  "until": 1797628901623
+ },
+ "build": {
+  "job": {
+   "id": "bj_8c84068cef0f",
+   "state": "checked",
+   "reason": "checked offline.",
+   "calls": 2,
+   "base": "21ff64b80d54ce57197be3a835659b676147ec50",
+   "digest": "0dfd7ef943b81dd8e518ee50155e3eac343e224d89ca476d325964c6fb9059ce",
+   "createdAt": 1797627104667,
+   "startedAt": 1797627107531,
+   "finishedAt": 1797627250234,
+   "published": 0
+  },
+  "steps": [
+   {
+    "kind": "call",
+    "at": 1797627107534,
+    "ms": 2228,
+    "outcome": "answer",
+    "provider": {
+     "sent": true,
+     "signIn": "oauth",
+     "limits": [
+      {
+       "status": "allowed",
+       "isUsingOverage": false,
+       "overageStatus": "rejected",
+       "overageDisabledReason": "org_level_disabled"
+      }
+     ],
+     "ms": 2033
+    }
+   },
+   {
+    "kind": "check",
+    "at": 1797627109764,
+    "ms": 69199,
+    "outcome": "refused"
+   },
+   {
+    "kind": "call",
+    "at": 1797627178964,
+    "ms": 2212,
+    "outcome": "answer",
+    "provider": {
+     "sent": true,
+     "signIn": "oauth",
+     "limits": [
+      {
+       "status": "allowed",
+       "isUsingOverage": false,
+       "overageStatus": "rejected",
+       "overageDisabledReason": "org_level_disabled"
+      }
+     ],
+     "ms": 2028
+    }
+   },
+   {
+    "kind": "check",
+    "at": 1797627181177,
+    "ms": 69056,
+    "outcome": "passed"
+   }
+  ]
+ },
+ "ended": "finished",
+ "endedAt": 1797627250718,
+ "after": {
+  "at": 1797627251138,
+  "ticket": false,
+  "buildSettings": false,
+  "publishSettings": false,
+  "socketsOff": true,
+  "servicesRunning": 0,
+  "bot": "active",
+  "release": "21ff64b80d54ce57197be3a835659b676147ec50"
+ },
+ "ok": true,
+ "verdict": [
+  {
+   "what": "one commit throughout",
+   "ok": true,
+   "detail": "pilot 21ff64b80d54, proof 21ff64b80d54, the check's image 21ff64b80d54, the release left running 21ff64b80d54"
+  },
+  {
+   "what": "the installed units and the guest were proved",
+   "ok": true,
+   "detail": "each unit was refused what it must not reach; the guest passed a right skill and refused a wrong one"
+  },
+  {
+   "what": "paid use was confirmed off",
+   "ok": true,
+   "detail": "the confirmation held from start to end"
+  },
+  {
+   "what": "the launcher answered its request",
+   "ok": true,
+   "detail": "answer in 2.2s"
+  },
+  {
+   "what": "the one /build ended in a checked patch",
+   "ok": true,
+   "detail": "checked: checked offline."
+  },
+  {
+   "what": "no more than six calls, all accounted for",
+   "ok": true,
+   "detail": "3 made, 3 taken by the launcher's socket"
+  },
+  {
+   "what": "no more than 15 minutes",
+   "ok": true,
+   "detail": "144.9s of request, calls and checks"
+  },
+  {
+   "what": "every call was answered",
+   "ok": true,
+   "detail": "answer in 2.2s, answer in 2.2s"
+  },
+  {
+   "what": "the offline check ran and passed the patch",
+   "ok": true,
+   "detail": "refused in 69.2s, passed in 69.1s"
+  },
+  {
+   "what": "every reply came through the subscription, within its allowance and with no paid use",
+   "ok": true,
+   "detail": "3 of 3"
+  },
+  {
+   "what": "paid use was off by the reply itself, or within a day of the confirmation",
+   "ok": true,
+   "detail": "3 of 3 replies said it is off (overageStatus rejected, with a reason)"
+  },
+  {
+   "what": "nothing was published",
+   "ok": true,
+   "detail": "0 publications recorded, 0 requests taken by the publisher"
+  },
+  {
+   "what": "peak memory was measured",
+   "ok": true,
+   "detail": "launcher 27 MiB, offline check 1114 MiB, least memory left on the machine 13769 MiB"
+  },
+  {
+   "what": "everything is off again",
+   "ok": true,
+   "detail": "no ticket, setting, socket or service left, and the bot is running"
+  }
+ ]
+}
