@@ -30,10 +30,9 @@ import { fixture } from "./sources.js";
 // to be fluid and conversational ... after a digest, i might want to ask
 // questions ... basically it should work like any LLM chat with a running
 // context". Its terms: the chat route has no tools; a briefing is indexed by its
-// Telegram message and a reply to it, or the newest recent briefing, is what a
-// question is about; 12 exchanges, 24 hours and 8 KiB are carried at most, only
-// of the topic the message belongs to; /new, a provider change and a restart
-// behave as the plan says; the route that has tools never sees a transcript.
+// Telegram message; every message carries the recent exchanges and the newest
+// briefing, or the one an exchange last picked; 12 exchanges, 24 hours and 8 KiB
+// are carried at most; /new, a provider change and a restart clear them; the route that has tools never sees a transcript.
 
 // 7:05 AM on Wednesday 2026-12-23 in New York.
 const WEDNESDAY = Date.parse("2026-12-23T12:05:00.000Z");
@@ -44,6 +43,7 @@ const web: typeof fetch = async (input) => {
   const url = String(input);
   if (url.includes("blog.rust-lang.org")) return new Response(fixture("briefings/rust-blog-feed.xml"));
   if (url.includes("reddit.com")) return new Response("blocked", { status: 403 });
+  if (url.includes("api.github.com/repos/spring-projects/spring-boot/releases")) return new Response(fixture("briefings/spring-boot-releases.json"));
   return new Response("not found", { status: 404 });
 };
 
@@ -219,7 +219,7 @@ test("a reply to a briefing carries that briefing, and the recent conversation s
 test("a reply to an older answer names that answer whole, and the recent conversation travels with it", async () => {
   const w = world();
   const bot = boot(w);
-  w.script.answer = (prompt) => (JSON.stringify(prompt.at(-1)).includes("Ottoline") ? says("What a lovely name for a sister. Is she older or younger than you?") : undefined);
+  w.script.answer = (prompt) => (JSON.stringify(prompt.at(-1)).split("person's message")[1]?.includes("Ottoline") ? says("What a lovely name for a sister. Is she older or younger than you?") : undefined);
   await say(w, bot, "my sister is called Ottoline");
   const older = w.chat.sent.at(-1)!.messageId;
   await say(w, bot, "how do otters sleep?");
@@ -228,7 +228,7 @@ test("a reply to an older answer names that answer whole, and the recent convers
   await say(w, bot, "she is older", older);
 
   const sent = lastChat(w);
-  assert.match(sent, /They are replying to this earlier message of yours: What a lovely name for a sister\. Is she older or younger than you\?/);
+  assert.match(sent, /Tuber \(the message they are replying to\): What a lovely name for a sister\. Is she older or younger than you\?/);
   assert.match(sent, /You: how do otters sleep\?/);
   assert.match(sent, /You: what is a good name for a boat\?/);
 });
@@ -451,8 +451,8 @@ test("links, fixed commands and a delete yes use no chat model, and gates answer
 
   assert.deepEqual(w.library.deleted, ["rd_essay"]);
   assert.equal(w.model.doGenerateCalls.length, before);
-  // A yes that confirmed something is not conversation either.
-  assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 1);
+  // The link's saved facts are kept as an exchange; a yes that confirmed something is not conversation.
+  assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 2);
 });
 
 test("a yes forwarded after a delete question deletes nothing, and the chat model is not asked about it", async () => {
@@ -528,11 +528,10 @@ test("select reads only exchanges the owner had already read when the message wa
   const store = ledger();
   const memory = new ChatMemory(store.database);
   memory.scope("k");
-  const topic = memory.openTopic(OWNER, "chat", null, WEDNESDAY);
-  memory.record(OWNER, topic, { userMessage: 10, replyMessage: 11, user: "about otters", reply: "ok", at: WEDNESDAY }, WEDNESDAY);
+  memory.record(OWNER, { snapshot: null, userMessage: 10, replyMessage: 11, user: "about otters", reply: "ok", at: WEDNESDAY });
   // Its reply landed after the question below was sent: the question is carried, the reply not.
-  memory.record(OWNER, topic, { userMessage: 13, replyMessage: 17, user: "more otters", reply: "ok", at: WEDNESDAY }, WEDNESDAY);
-  memory.record(OWNER, topic, { userMessage: 20, replyMessage: 21, user: "otters again", reply: "ok", at: WEDNESDAY }, WEDNESDAY);
+  memory.record(OWNER, { snapshot: null, userMessage: 13, replyMessage: 17, user: "more otters", reply: "ok", at: WEDNESDAY });
+  memory.record(OWNER, { snapshot: null, userMessage: 20, replyMessage: 21, user: "otters again", reply: "ok", at: WEDNESDAY });
 
   const chosen = select(memory, store, "k", { chatId: OWNER, messageId: 15, replyTo: undefined, text: "and otters pups?", now: WEDNESDAY });
 
@@ -575,20 +574,18 @@ test("a snapshot older than seven days goes with no other delivery to push it ou
 });
 
 // Intent: the plan's 24 hours, "expire stale rows even when the owner stops chatting".
-test("exchanges and their topics are deleted at 24 hours by the sweep, with no message to read them", () => {
+test("exchanges are deleted at 24 hours by the sweep, with no message to read them", () => {
   const store = ledger();
   const memory = new ChatMemory(store.database);
   memory.scope("k");
-  const topic = memory.openTopic(OWNER, "chat", null, WEDNESDAY);
-  memory.record(OWNER, topic, { userMessage: 1, replyMessage: 2, user: "my sister is called Ottoline", reply: "Hello", at: WEDNESDAY }, WEDNESDAY);
+  memory.record(OWNER, { snapshot: null, userMessage: 1, replyMessage: 2, user: "my sister is called Ottoline", reply: "Hello", at: WEDNESDAY });
 
   memory.expire(WEDNESDAY + 23 * HOUR);
   assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 1);
   memory.expire(WEDNESDAY + 25 * HOUR);
 
   assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
-  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_topics").get()!.n, 0);
-});
+  });
 
 // Intent: the plan forbids a resend because the index failed: Telegram confirmed delivery.
 test("a failure to index a delivered briefing is neither a failed send nor a reason to send it again", async () => {
@@ -628,13 +625,13 @@ test("a delivery sent as three messages is one snapshot, found by any of them, a
   assert.equal(store.snapshots(OWNER, "k", "2000-01-01T00:00:00Z").length, 1);
   for (const part of [100, 101, 102]) {
     const chosen = select(memory, store, "k", { chatId: OWNER, messageId: 200, replyTo: part, text: "what was the first item?", now: WEDNESDAY });
-    assert.ok("snapshot" in chosen && chosen.snapshot?.messageId === 100, `reply to part ${part}`);
+    assert.ok(!("ask" in chosen) && chosen.picked?.messageId === 100, `reply to part ${part}`);
   }
   const unthreaded = select(memory, store, "k", { chatId: OWNER, messageId: 200, replyTo: undefined, text: "what did the digest say?", now: WEDNESDAY });
-  assert.ok("snapshot" in unthreaded && unthreaded.snapshot?.messageId === 100);
+  assert.ok(!("ask" in unthreaded) && unthreaded.snapshots.at(-1)?.messageId === 100);
   // A question typed between the first and last part is not about a delivery still being sent.
   const early = select(memory, store, "k", { chatId: OWNER, messageId: 101, replyTo: undefined, text: "what did the digest say?", now: WEDNESDAY });
-  assert.ok("snapshot" in early && early.snapshot === undefined);
+  assert.ok(!("ask" in early) && early.snapshots.length === 0);
 });
 
 test("a snapshot is kept per scope: another bot's entry with the same message number is not replaced", () => {
@@ -889,10 +886,9 @@ test("the previous answer travels whole when it fits in 8 KiB, and the latest ex
   const store = ledger();
   const memory = new ChatMemory(store.database);
   memory.scope("k");
-  const topic = memory.openTopic(OWNER, "chat", null, WEDNESDAY);
-  memory.record(OWNER, topic, { userMessage: 10, replyMessage: 11, user: "what is item three?", reply: "Item three is the third one.", at: WEDNESDAY }, WEDNESDAY);
+  memory.record(OWNER, { snapshot: null, userMessage: 10, replyMessage: 11, user: "what is item three?", reply: "Item three is the third one.", at: WEDNESDAY });
   const snapshot = { ...snapshotOf(), claims: Array.from({ length: 30 }, (_, i) => ({ text: `Claim text ${i} ${"padding ".repeat(80)}`, from: ["Rust Blog"] })) };
-  const rendered = render({ topic, kind: "briefing", snapshot, turns: memory.turns(OWNER, WEDNESDAY), forgotten: false, asksAboutSources: false, terms: [] });
+  const rendered = render({ snapshots: [snapshot], picked: undefined, turns: memory.turns(OWNER, WEDNESDAY), forgotten: false, asksAboutSources: false, terms: [] });
   assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
   assert.match(rendered, /You: what is item three\?[\s\S]*Tuber: Item three is the third one\./);
   // The first claims stay and the last go.
@@ -1000,19 +996,6 @@ test("the idle sweep drops a briefing older than seven days with no newer delive
   (bot as unknown as { sweepMemory(): void }).sweepMemory();
 
   assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM briefing_snapshots").get()!.n, 0);
-});
-
-test("a briefing topic with no turn left is swept at 24 hours though its briefing is kept", () => {
-  const store = ledger();
-  const memory = new ChatMemory(store.database);
-  memory.scope("k");
-  memory.openTopic(OWNER, "briefing", 100, WEDNESDAY);
-
-  memory.expire(WEDNESDAY + 23 * HOUR);
-  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_topics").get()!.n, 1);
-  memory.expire(WEDNESDAY + 25 * HOUR);
-
-  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_topics").get()!.n, 0);
 });
 
 test("what was forwarded or composed by an inline bot is answered but not kept", async () => {
@@ -1203,6 +1186,7 @@ test("requests to act and lookups reach the tools first, and talk about a digest
     "latest Spring Boot?", "current Go version?", "what\u2019s the current Spring Boot version?", "advisories for tokio", "latest cobol?", "what is in spring boot 4.1.3?",
     "what's the latest version of TypeScript?", "latest release of Kubernetes?", "is Spring Boot 4.2 out yet?", "what's the latest stable Java version?", "which version of Rust is the latest?",
     "what changed in go 1.25?", "any recent security advisories for the tokio crate?", "look up the current Spring Boot version",
+    "what's the latest TypeScript version?", "latest Kubernetes release?", "any advisories for tokio?",
   ]) assert.equal(isOperational(text, names), true, text);
   for (const text of [
     "what did the Rust briefing say about the borrow checker?", "what's the weather in Boston?", "why did reddit fail?", "tell me a joke", "write a Go function that reverses a string",
@@ -1212,10 +1196,10 @@ test("requests to act and lookups reach the tools first, and talk about a digest
     "what's the latest on the election?", "what's the latest version of it?", "is that vulnerability serious?",
   ]) assert.equal(isOperational(text, names), false, text);
   // In a reply only a lookup asked for in words is one; the rest is about what was replied to.
-  for (const text of ["what's the latest model?", "what's the current record?", "tell me about the 1.29.4 release", "what's the latest version?", "what changed in it?", "why couldn't it read https://reddit.com/r/rust?", "keep it under 30 minutes"]) {
+  for (const text of ["what's the latest model?", "what's the current record?", "tell me about the 1.29.4 release", "what's the latest version?", "what's the latest Arsenal score?", "what changed in it?", "why couldn't it read https://reddit.com/r/rust?", "keep it under 30 minutes"]) {
     assert.equal(isOperational(text, names, true), false, `${text} (reply)`);
   }
-  for (const text of ["look up the current Spring Boot version", "What\u2019s the current Spring Boot version?", "pause rust", "save https://example.com/a"]) assert.equal(isOperational(text, names, true), true, `${text} (reply)`);
+  for (const text of ["look up the current Spring Boot version", "What\u2019s the current Spring Boot version?", "latest TypeScript version?", "latest Spring Boot?", "is Spring Boot 4.2 out yet?", "any advisories for tokio?", "pause rust", "save https://example.com/a"]) assert.equal(isOperational(text, names, true), true, `${text} (reply)`);
 });
 
 // Intent: the captain's answer "Pass it to the chat; let more messages try tools first": a message the tool model finds no tool for is answered by the chat, with its context.
@@ -1255,4 +1239,102 @@ test("what a request saved is remembered as its title and link, and a question a
   assert.match(sent, /You: keep https:\/\/paulgraham\.com\/greatwork\.html for me/);
   assert.match(sent, /Saved "How to do great work" \(.+\) https:\/\/readinglite\.ai\/readings\/rd_new1/);
   assert.doesNotMatch(sent, /Pick work you are curious about/);
+});
+
+// Intent: "after a digest, i might want to ask questions": "the digest" is the one last asked about, unless a newer one was sent since, and a reply to an older one keeps it beside the newest.
+test("'the digest' is the one last asked about unless a newer one arrived, and a reply to an older digest carries it beside the newest", async () => {
+  const w = world();
+  const bot = boot(w);
+  const monday = await brief(w, bot, "rustblog");
+  await say(w, bot, "why did reddit fail?", monday);
+  await say(w, bot, "what is a good name for a boat?");
+  w.clock.at += HOUR;
+  const tuesday = await brief(w, bot, "langnews");
+
+  await say(w, bot, "what's in the digest?");
+  assert.match(lastChat(w), /Briefing "Language news"/);
+
+  w.clock.at += HOUR;
+  await say(w, bot, "and the first one?", monday);
+  const reply = w.chat.sent.at(-1)!.messageId;
+  assert.match(lastChat(w), /Briefing "Rust blog"/);
+
+  // The next question still has the older digest, and a reply to Tuber's own answer about it does too.
+  await say(w, bot, "and the second one?");
+  assert.match(lastChat(w), /Briefing "Rust blog"[\s\S]*Briefing "Language news"|Briefing "Language news"[\s\S]*Briefing "Rust blog"/);
+  await say(w, bot, "and the third one?", reply);
+  assert.match(lastChat(w), /Briefing "Rust blog"/);
+  assert.match(lastChat(w), /Briefing "Language news"/);
+  void tuesday;
+});
+
+// Intent: the same reply to an older, long answer: the answer is marked in the list, never copied apart or dropped, with the question kept.
+test("a reply to an older long answer marks it in the list with its question, and trimming never drops it", async () => {
+  const w = world();
+  const bot = boot(w);
+  const long = `Otters sleep in holts. ${"They float in rafts and hold paws. ".repeat(120)}The end.`;
+  w.script.answer = (prompt) => (JSON.stringify(prompt.at(-1)).split("person's message")[1]?.includes("how do otters sleep") ? says(long) : undefined);
+  await say(w, bot, "how do otters sleep?");
+  const older = w.chat.sent.at(-1)!.messageId;
+  for (let i = 0; i < 6; i++) await say(w, bot, `tell me about topic ${i}`);
+
+  await say(w, bot, "say that in one line", older);
+
+  const sent = lastChat(w);
+  assert.ok(Buffer.byteLength(sent) <= 9 * 1024);
+  assert.equal(sent.match(/Otters sleep in holts\./g)?.length, 1);
+  assert.match(sent, /You: how do otters sleep\?\n\[[^\]]+\] Tuber \(the message they are replying to\): Otters sleep in holts\./);
+});
+
+// Intent: "a question after a digest": a word like error must not push the conversation out; sources that read fine and were not named go first.
+test("sources that read fine are dropped before an exchange when a message asks about errors", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  for (let i = 0; i < 6; i++) memory.record(OWNER, { snapshot: null, userMessage: 10 + 2 * i, replyMessage: 11 + 2 * i, user: `question ${i}`, reply: `answer ${i} ${"x".repeat(900)}`, at: WEDNESDAY });
+  const base = snapshotOf();
+  const sources = Array.from({ length: 12 }, (_, i) => ({ ...base.sources[0]!, id: `ok${i}`, label: `Source ${i}`, status: "read" as const, detail: "read fine ".repeat(40) }));
+  const rendered = render({ snapshots: [{ ...base, sources: [...sources, ...base.sources] }], picked: undefined, turns: memory.turns(OWNER, WEDNESDAY), forgotten: false, asksAboutSources: true, terms: [] });
+
+  assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
+  for (let i = 0; i < 6; i++) assert.match(rendered, new RegExp(`You: question ${i}\\b`));
+});
+
+// Intent: "what happened to the link I sent": a link typed on its own is remembered as its title and link, and not when /new came while it loaded.
+test("a link typed on its own is remembered as its facts, and not after /new came while it loaded", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "https://paulgraham.com/greatwork.html");
+  await say(w, bot, "what was that about?");
+  assert.match(lastChat(w), /Saved "How to do great work"[\s\S]*readings\/rd_new1/);
+  assert.doesNotMatch(lastChat(w), /Pick work you are curious about/);
+
+  // A second link, still loading when /new arrives, leaves nothing behind.
+  let finish = () => {};
+  const submit = w.library.submitUrl.bind(w.library);
+  w.library.submitUrl = async (url) => {
+    await new Promise<void>((resolve) => (finish = resolve));
+    return submit(url);
+  };
+  const slow = bot.handle(w.chat.says("https://paulgraham.com/other.html"));
+  const reset = bot.handle(w.chat.says("/new"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  finish();
+  await Promise.all([slow, reset]);
+  assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
+});
+
+// Intent: remembering titles, versions and links for a day: a lookup answered by code is part of the conversation, so a follow-up leans on it.
+test("a version lookup is remembered, so 'is that a big jump from 3.5?' is answered with the version", async () => {
+  const w = world();
+  const bot = boot(w);
+  w.script.answer = (prompt) => {
+    if (!JSON.stringify(prompt).includes("latest Spring Boot?")) return undefined;
+    return (prompt.at(-1) as { role: string }).role === "tool" ? says("ok") : calls("latest_version", { subject: "spring-boot" });
+  };
+  await say(w, bot, "latest Spring Boot?");
+
+  await say(w, bot, "is that a big jump from 3.5?");
+
+  assert.match(lastChat(w), /You: latest Spring Boot\?[\s\S]*Spring Boot 4\.2\.0 \(2026-11-19\) https:\/\/github\.com\/spring-projects\/spring-boot\/releases\/tag\/v4\.2\.0/);
 });

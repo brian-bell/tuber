@@ -118,8 +118,7 @@ const RUST: BriefingSnapshot = {
 function selected(text: string, over: { replyTo?: number; snapshots?: BriefingSnapshot[]; turn?: { user: string; reply: string } }): Chosen {
   const memory = ChatMemory.ram();
   if (over.turn) {
-    const topic = memory.openTopic(1, "chat", null, AT);
-    memory.record(1, topic, { userMessage: 10, replyMessage: 11, ...over.turn, at: AT }, AT);
+    memory.record(1, { snapshot: null, userMessage: 10, replyMessage: 11, ...over.turn, at: AT });
   }
   const ledger = { snapshots: () => over.snapshots ?? [] } as unknown as Ledger;
   return select(memory, ledger, "check", { chatId: 1, messageId: 30, replyTo: over.replyTo, text, now: NOW }) as Chosen;

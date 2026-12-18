@@ -21,8 +21,18 @@ export function advisoryFacts(result: unknown): string[] {
   return list(field(result, "advisories")).slice(0, 5).map((entry) => `${list(field(entry, "ids")).map(text).filter(Boolean).join(", ")}: ${text(field(entry, "title"))}${day(field(entry, "date")) ? ` (${day(field(entry, "date"))})` : ""} ${text(field(entry, "link"))}`.trim());
 }
 
+// "Saved" only for what was kept: a link that failed, or that waits in the inbox, is not a saved reading.
 export function savedFacts(result: { title?: string | undefined; status: string; publicUrl: string }): string[] {
-  return [`Saved${result.title ? ` "${text(result.title)}"` : ""} (${result.status}) ${result.publicUrl}`];
+  const kept = result.status !== "failed" && result.status !== "staged";
+  return [`${kept ? "Saved" : "Link"}${result.title ? ` "${text(result.title)}"` : ""} (${result.status}) ${result.publicUrl}`];
+}
+
+export function inboxFacts(baseUrl: string, items: unknown): string[] {
+  return list(items).slice(0, 10).map((item) => `Inbox item "${text(field(item, "title")) || "untitled"}" ${baseUrl}/inbox/${text(field(item, "id"))}`);
+}
+
+export function diagnosisFacts(baseUrl: string, id: string, diagnosis: unknown): string[] {
+  return [`Reading ${id} import status: ${text(field(diagnosis, "status")) || "unknown"} ${publicReadingUrl(baseUrl, id)}`];
 }
 
 export function readingFacts(baseUrl: string, id: string, reading: unknown): string[] {

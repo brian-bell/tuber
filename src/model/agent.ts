@@ -6,7 +6,7 @@ import { ProbeError } from "../briefings/probe.js";
 import { deleteTarget } from "../command.js";
 import type { DeleteGate } from "../gate.js";
 import { formatImport, publicReadingUrl, type Importer } from "../importer.js";
-import { advisoryFacts, notesFacts, readingFacts, savedFacts, versionFacts } from "../chat/facts.js";
+import { advisoryFacts, diagnosisFacts, inboxFacts, notesFacts, readingFacts, savedFacts, versionFacts } from "../chat/facts.js";
 import { errorText } from "../log.js";
 import type { ReadingLite } from "../readinglite.js";
 import type { Model } from "./providers.js";
@@ -119,11 +119,18 @@ export function liveHandlers(deps: AgentDeps, outputs: string[], failures: strin
         return reading ? { ...reading, link: publicReadingUrl(deps.baseUrl, reading_id) } : { error: "no such reading" };
       }),
     list_inbox: () =>
-      guard(async () =>
-        (await deps.client.listInbox()).map((item) => ({ ...item, link: `${deps.baseUrl}/inbox/${item.id}` })),
-      ),
+      guard(async () => {
+        const items = await deps.client.listInbox();
+        facts.push(...inboxFacts(deps.baseUrl, items));
+        return items.map((item) => ({ ...item, link: `${deps.baseUrl}/inbox/${item.id}` }));
+      }),
     get_inbox_item: ({ item_id }) => guard(async () => withoutText(await deps.client.getInboxItem(item_id))),
-    get_diagnostics: ({ reading_id }) => guard(async () => diagnosis(await deps.client.getDiagnostics(reading_id))),
+    get_diagnostics: ({ reading_id }) =>
+      guard(async () => {
+        const found = diagnosis(await deps.client.getDiagnostics(reading_id));
+        facts.push(...diagnosisFacts(deps.baseUrl, reading_id, found));
+        return found;
+      }),
     ask_to_delete_reading: ({ reading_id }) =>
       guard(async () => {
         if (reading_id !== target) {

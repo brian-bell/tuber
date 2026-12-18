@@ -14,9 +14,9 @@ import { formatImport, type Importer } from "./importer.js";
 import type { BriefingSnapshot, Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { chatTurn } from "./chat/answer.js";
-import { factsReply } from "./chat/facts.js";
+import { factsReply, savedFacts } from "./chat/facts.js";
 import { pickOffered, render, select } from "./chat/context.js";
-import { ChatMemory } from "./chat/memory.js";
+import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
 import { isOperational } from "./chat/route.js";
 import { runTurn, type AgentDeps } from "./model/agent.js";
@@ -97,7 +97,7 @@ interface Waiting {
 }
 
 export class Bot {
-  // Recent turns and topic references; see chat/memory.ts.
+  // Recent exchanges; see chat/memory.ts.
   private readonly memory: ChatMemory;
   // The question back "Which briefing do you mean?" waits here for the very next message, which takes it.
   // Its scope is the conversation it was put in, so a provider change in between leaves it unanswered.
@@ -262,13 +262,20 @@ export class Bot {
         return;
       }
       case "import": {
+        // Imports run beside the queue, so what is kept is held to the conversation they began in.
+        const guard = this.begin(chatId);
+        const facts: string[] = [];
+        let last = 0;
         for (const url of command.urls) {
           try {
-            await send(formatImport(await this.deps.importer.import(url)));
+            const result = await this.deps.importer.import(url);
+            facts.push(...savedFacts(result));
+            last = await send(formatImport(result));
           } catch (err) {
-            await send(`Could not import ${url}: ${errorText(err)}`);
+            last = await send(`Could not import ${url}: ${errorText(err)}`);
           }
         }
+        if (guard && isTyped(message) && facts.length > 0) this.rememberFacts(message, textOf(message), facts, last, guard);
         return;
       }
       case "free": {
@@ -413,27 +420,35 @@ export class Bot {
     // Nothing said under another provider is carried to this one, even after a restart or a switch back.
     const scope = chatScope(config, ledger, message.chat.id, spec.provider);
     this.memory.scope(scope);
+    const guard: Guard = { epoch: this.memory.epoch, scope };
     // A request to act goes first to the model that has tools, with that one message. When it
     // calls no tool the message was not one, and the same message goes on to the chat.
     if (isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
       const facts: string[] = [];
       const done = await runTurn(this.model(spec), this.agentDeps(typed), text, facts);
-      if (done !== undefined) return { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage) } : {}) };
+      if (done !== undefined) return { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) };
     }
-    return this.converse(message, text, spec, scope, typed, waiting);
+    return this.converse(message, text, spec, scope, typed, waiting, guard);
   }
 
   // What Tuber saved or looked up, as the facts a later question may lean on: the person's own message
   // and titles, versions, dates, advisory numbers and links, never a summary or a question waiting for yes.
-  private rememberFacts(message: TelegramMessage, text: string, facts: string[], replyMessage: number): void {
-    const chatId = message.chat.id;
-    const now = this.now;
-    const topic = this.memory.topics(chatId, now)[0]?.id ?? this.memory.openTopic(chatId, "chat", null, now);
-    this.memory.record(chatId, topic, { userMessage: message.message_id, replyMessage, user: text, reply: factsReply(facts), at: now }, now);
+  private rememberFacts(message: TelegramMessage, text: string, facts: string[], replyMessage: number, guard: Guard): void {
+    this.memory.record(message.chat.id, { snapshot: null, userMessage: message.message_id, replyMessage, user: text, reply: factsReply(facts), at: this.now }, guard);
+  }
+
+  // The conversation a slow answer began in, or none when no model is set up to hold one.
+  private begin(chatId: number): Guard | undefined {
+    const { config, ledger } = this.deps;
+    const spec = parseSpec(activeModel(config, ledger));
+    if (!spec || !usableModel(config, ledger)) return undefined;
+    const scope = chatScope(config, ledger, chatId, spec.provider);
+    this.memory.scope(scope);
+    return { epoch: this.memory.epoch, scope };
   }
 
   // The conversation: no tools, and the recent conversation with the newest briefing.
-  private async converse(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean, waiting: Waiting | undefined): Promise<Answer> {
+  private async converse(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean, waiting: Waiting | undefined, guard: Guard): Promise<Answer> {
     const { ledger } = this.deps;
     const now = this.now;
     const chatId = message.chat.id;
@@ -458,9 +473,8 @@ export class Bot {
       remember: (replyMessage) => {
         // A yes or no that continues no conversation, with no question waiting for it, is not part
         // of one; neither is what was forwarded or composed by an inline bot: it is not their typing.
-        if (!typed || (chosen.topic === null && CONFIRMATION.test(said.trim()))) return;
-        const topic = chosen.topic ?? this.memory.openTopic(chatId, chosen.kind, chosen.kind === "briefing" ? chosen.snapshot?.messageId ?? null : null, now);
-        this.memory.record(chatId, topic, { userMessage: message.message_id, replyMessage, user: said, reply, at: now }, now);
+        if (!typed || (chosen.turns.length === 0 && CONFIRMATION.test(said.trim()))) return;
+        this.memory.record(chatId, { snapshot: chosen.picked?.messageId ?? null, userMessage: message.message_id, replyMessage, user: said, reply, at: now }, guard);
       },
     };
   }

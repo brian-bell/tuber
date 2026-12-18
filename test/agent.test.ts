@@ -7,7 +7,7 @@ import { BriefingChat } from "../src/briefings/chat.js";
 import { ChangeGate } from "../src/briefings/gate.js";
 import { ledger, Library } from "./fakes.js";
 import { MockLanguageModelV4 } from "ai/test";
-import { advisoryFacts, notesFacts, versionFacts } from "../src/chat/facts.js";
+import { advisoryFacts, diagnosisFacts, inboxFacts, notesFacts, savedFacts, versionFacts } from "../src/chat/facts.js";
 import { callsThenSays, says } from "./models.js";
 
 // Intent: the spec, the model gets "fixed tools only" (no shell, no
@@ -85,6 +85,16 @@ test("a saved link leaves its title, status and link as facts and none of its ex
   assert.equal(facts.length, 1);
   assert.match(facts[0]!, /^Saved "How to do great work" \(\w+\) https:\/\/readinglite\.ai\/readings\/rd_new1$/);
   assert.doesNotMatch(facts.join("\n"), /curious/);
+});
+
+// Intent: the same choice: a link that did not save is not remembered as saved, and inbox and diagnostic answers leave a title and a link.
+test("a link that failed or was only staged is not remembered as saved, and the inbox and diagnostics leave titles and links", () => {
+  const link = "https://readinglite.ai/readings/rd_1";
+  assert.deepEqual(savedFacts({ title: "An essay", status: "ready", publicUrl: link }), [`Saved "An essay" (ready) ${link}`]);
+  assert.deepEqual(savedFacts({ title: "An essay", status: "failed", publicUrl: link }), [`Link "An essay" (failed) ${link}`]);
+  assert.deepEqual(savedFacts({ status: "staged", publicUrl: link }), [`Link (staged) ${link}`]);
+  assert.deepEqual(inboxFacts("https://readinglite.ai", [{ id: "in_1", title: "A newsletter", text: "Body text that must not be kept." }]), ["Inbox item \"A newsletter\" https://readinglite.ai/inbox/in_1"]);
+  assert.deepEqual(diagnosisFacts("https://readinglite.ai", "rd_1", { status: "failed", error: "long detail" }), [`Reading rd_1 import status: failed ${link}`]);
 });
 
 test("lookup results become facts of version, date and link, or advisory numbers, never a summary", () => {
