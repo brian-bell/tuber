@@ -31,10 +31,18 @@ jobs:
         run: npm ci
 
       # Generated code runs under the skill unit's directives through a per-user systemd, and hosted CI fails
-      # rather than run it as a plain child, so the runner needs one that can make a mount namespace under its default policy; the step
-      # changes no kernel setting and fails if the default does not allow it.
+      # rather than run it as a plain child, so the runner needs one that can make a mount namespace. The runner's
+      # default policy refuses user namespaces to unprofiled programs (the unit's mount directives fail with status 226),
+      # so the profile below lets only systemd's manager and sandbox executor make them; the runner-wide setting is untouched.
       - name: Start a user systemd manager
         run: |
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile tuber-ci-systemd-sandbox /usr/lib/systemd/{systemd,systemd-executor} flags=(unconfined) {
+            userns,
+          }
+          PROFILE
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
