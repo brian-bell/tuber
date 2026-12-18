@@ -29,7 +29,7 @@ const WHOLE_OBJECT = /^(?:this|that|it)(?:\s+(?:one|please|now|too|again|for lat
 const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
 // The verb governs the briefing when only plain words stand between them ("add the rust feed at example.org to the rust briefing"),
 // not when a preposition or a second verb does: "start by explaining the Rust briefing".
-const NOT_OBJECT_WORD = /^(?:by|how|why|what|when|whether|if|about|from|so|and|then)$|ing$/i;
+const NOT_OBJECT_WORD = /^(?:by|how|why|what|when|whether|if|about|from|so|and|then|explain|summari[sz]e|describe|show|tell|read|list|review|understand|check|see|look|learn|compare|analy[sz]e|discuss|outline)$|ing$/i;
 function governsBriefing(said: string): boolean {
   const words = said.split(/\s+/).slice(1);
   const at = words.findIndex((word) => BRIEFING_WORD.test(word));

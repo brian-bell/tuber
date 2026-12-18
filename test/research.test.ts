@@ -1198,6 +1198,17 @@ test("a request for a forecast is answered by a forecast, even when it says curr
   assert.equal(kept("It is Fair at 44°F.", ["S1.2"], true, false), 1);
 });
 
+test("a dated forecast is not an observation, and a kickoff time answers a request for the kickoff", () => {
+  const evidence = buildEvidence("kickoff", [{ title: "t", url: "https://a.example.com/", retrievedAt: NOW, passages: ["Forecast updated 3:00 PM: tonight 39°F, mostly cloudy.", "The match starts at 8:00 PM.", "Current conditions: Fair 44°F."] }], NOW);
+  const kept = (text: string, span: string, now: boolean, forecast: boolean) => verifyReading({ claims: [{ text, spans: [span] }], conflicts: [] }, evidence, now, forecast).claims.length;
+
+  assert.equal(kept("It is 39°F.", "S1.1", true, false), 0);
+  assert.equal(kept("Tonight is 39°F.", "S1.1", false, true), 1);
+  assert.equal(kept("It starts at 8:00 PM.", "S1.2", true, false), 0);
+  assert.equal(kept("It starts at 8:00 PM.", "S1.2", false, true), 1);
+  assert.equal(kept("It is Fair at 44°F.", "S1.3", true, false), 1);
+});
+
 test("a short name that stands apart from the subject is asked again, and a two-word subject is sent", () => {
   for (const text of ["is github down dana", "Is GitHub down Dana?", "IS GITHUB DOWN DANA"]) assert.ok("refused" in publicQuery(text), text);
   assert.deepEqual(publicQuery("Manchester United score today?"), { query: "manchester united score today" });
@@ -1303,6 +1314,13 @@ test("a source choice and a bare link in one poll: the choice, which is queued f
 test("an explanation of a briefing is a conversation with no acting tool, and a briefing action still is an action", async () => {
   assert.equal(asksToAct("Start by explaining the Rust briefing", ["rust"]), false);
   assert.equal(asksToAct("Stop explaining how the digest works", ["rust"]), false);
+  for (const text of ["Start to summarize the Rust briefing", "Start by explaining the Rust briefing"]) {
+    const w = world();
+    await say(w, text);
+    await w.bot.idle();
+    assert.equal(toolCalls(w).length, 0, text);
+    assert.ok(w.model.doGenerateCalls.length > 0, text);
+  }
   assert.equal(asksToAct("pause the daily briefing", ["rust"]), true);
   assert.equal(asksToAct("move the briefing to 8am", ["rust"]), true);
   assert.equal(asksToAct("Start my rust briefing at 7am", ["rust"]), true);

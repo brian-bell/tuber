@@ -163,7 +163,10 @@ function check(raw: { text: string; spans: string[] }, evidence: Evidence, disti
 // A claim that reports a disagreement must stand on at least two pages.
 // What makes a passage an observation of now rather than a forecast or a schedule: a labelled update time, or a clock time with an "as of".
 const FORECAST = /\b(?:tonight|tomorrow|forecast|chance of|expected|likely|high near|low around|this (?:afternoon|evening|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|kick-?off|fixtures?|scheduled)\b/i;
-const OBSERVATION = /\b(?:last\s+updated?|updated|as\s+of|observed|observations?|current conditions|currently|reported)\b/i;
+// What a passage reports is told by its facts, not by a timestamp: "Forecast updated 3:00 PM" is a forecast with a time on it, and "the match starts at 3:00 PM" is a schedule with no forecast word in it.
+const OBSERVATION = /\b(?:observed|observations?|current conditions|currently|reported|final score|full[- ]time)\b/i;
+const SCHEDULE = /\b(?:starts?|kicks? off|begins?|opens?|closes?)\s+(?:at|on)\b|\bstarting (?:at|on)\b/i;
+const planned = (text: string) => FORECAST.test(text) || SCHEDULE.test(text);
 
 export function verifyReading(out: ReaderOutput, evidence: Evidence, presentMoment = false, forecast = false): Read {
   let dropped = 0;
@@ -173,11 +176,11 @@ export function verifyReading(out: ReaderOutput, evidence: Evidence, presentMome
       // For a question about this moment no cited passage may be a forecast or a schedule without an observation; for a request for
       // a forecast a claim must cite one.
       const cited = raw.spans.map((id) => evidence.spans.get(id.trim())?.text ?? "");
-      if (checked && presentMoment && cited.some((text) => FORECAST.test(text) && !OBSERVATION.test(text))) {
+      if (checked && presentMoment && cited.some((text) => planned(text) && !OBSERVATION.test(text))) {
         dropped++;
         return [];
       }
-      if (checked && forecast && !cited.some((text) => FORECAST.test(text))) {
+      if (checked && forecast && !cited.some(planned)) {
         dropped++;
         return [];
       }
@@ -211,4 +214,4 @@ export function modelReader(model: Model, tally?: { input: number; output: numbe
 }
 
 // Part of the check set's version: the rules that keep a claim, with the code that applies them.
-export const READER_POLICY = [FIGURE, IDENTIFIER, ADDRESS, READER_INSTRUCTIONS].map(String).concat([figures, identifiers, grounded, check, verifyReading, parseReaderOutput, buildEvidence].map(String).concat([String(FORECAST), String(OBSERVATION), String(MAGNITUDE.size)])).join("\n");
+export const READER_POLICY = [FIGURE, IDENTIFIER, ADDRESS, READER_INSTRUCTIONS].map(String).concat([figures, identifiers, grounded, check, verifyReading, parseReaderOutput, buildEvidence].map(String).concat([String(FORECAST), String(OBSERVATION), String(SCHEDULE), String(planned), String(MAGNITUDE.size)])).join("\n");
