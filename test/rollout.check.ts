@@ -193,7 +193,7 @@ function main(): void {
   assert.match(reply.out, /changes that are not committed/, "a dirty checkout");
   ssh(`rm ${REPO}/untracked.txt; echo "# local" >>${REPO}/README.md`);
   assert.match(rollout("install", b).out, /changes that are not committed/, "a changed tracked file");
-  const local = ssh(`git -C ${REPO} checkout -q -- README.md && echo local >${REPO}/local.txt && git -C ${REPO} add local.txt && git -C ${REPO} -c user.name=r -c user.email=r@example.invalid commit -q -m local && git -C ${REPO} rev-parse HEAD`).out.trim().split("\n").at(-1)!;
+  const local = ssh(`git -C ${REPO} checkout -q -- README.md && echo local >${REPO}/local.txt && git -C ${REPO} add local.txt && git -C ${REPO} -c user.name=r -c user.email=r@example.invalid commit -q -m local && git -C ${REPO} rev-parse HEAD`).out.split("\n").find((line) => /^[0-9a-f]{40}$/.test(line.trim()))!.trim();
   ssh(`sudo ln -sfn /opt/tuber/releases/${b} /opt/tuber/live/current`);
   reply = rollout("install", local);
   assert.notEqual(reply.status, 0);
