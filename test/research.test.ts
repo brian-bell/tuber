@@ -999,6 +999,19 @@ test("when more than one failed source fits the question, Tuber asks which and l
   await say(w, "the news one");
   await w.bot.idle();
   assert.equal(w.searched[0], "example.com find official link rust feed");
+
+  // The label the question offered, typed whole, picks its own source though "Rust" is shared with the other.
+  const typed = world();
+  const scope2 = chatScope(typed.settings, typed.store, OWNER, "anthropic");
+  const onSite = (id: string, label: string, site: string) => ({ ...failed(id, label), url: `https://${site}/feed.xml` });
+  typed.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope2, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [onSite("rustblog", "Rust Blog", "blog.example.org"), onSite("rustnews", "Rust News", "news.example.net")] });
+  typed.results.next = () => [];
+  await say(typed, "find the official link for the Rust feed", 20);
+  await typed.bot.idle();
+  await say(typed, "Rust News");
+  await typed.bot.idle();
+  assert.equal(typed.searched[0], "example.net find official link rust feed");
+  assert.equal(toolCalls(typed).length, 0);
   // A question that is not a replacement never looks at the failed sources.
   const other = world();
   other.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: chatScope(other.settings, other.store, OWNER, "anthropic"), name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [failed("rustblog", "Rust Blog"), failed("rustnews", "Rust News")] });

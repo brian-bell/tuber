@@ -106,6 +106,8 @@ interface Waiting {
   offered: BriefingSnapshot[];
 }
 
+const sameWords = (a: string[], b: string[]): boolean => a.length > 0 && a.length === b.length && a.every((word) => b.includes(word));
+
 export class Bot {
   // Recent exchanges; see chat/memory.ts.
   private readonly memory: ChatMemory;
@@ -129,7 +131,7 @@ export class Bot {
   // The one lookup running outside the queue, and the conversation it began in.
   private lookup: { controller: AbortController } | undefined;
   // A question about which failed source is meant, waiting for the owner's next typed message to name one.
-  private which: { chatId: number; text: string; guard: Guard; options: { label: string; url: string | undefined; words: string[] }[] } | undefined;
+  private which: { chatId: number; text: string; guard: Guard; options: { id: string; label: string; url: string | undefined; words: string[] }[] } | undefined;
 
   constructor(private readonly deps: BotDeps) {
     const { config, ledger, chat, ownerId, web } = deps;
@@ -457,8 +459,11 @@ export class Bot {
     if (!pending || pending.chatId !== message.chat.id) return undefined;
     this.which = undefined;
     if (!typed || !this.holds(pending.guard, pending.chatId) || this.lookup) return undefined;
-    const words = terms(text);
-    const picked = pending.options.filter((option) => option.words.some((word) => words.includes(word)));
+    const said = terms(text);
+    // The name or id of one option, whole, settles it; otherwise only words that one option alone has can, never a word the options share.
+    const exact = pending.options.filter((option) => option.words.length > 0 && (sameWords(terms(option.label), said) || sameWords(terms(option.id), said)));
+    const alone = (option: (typeof pending.options)[number]) => option.words.filter((word) => !pending.options.some((other) => other !== option && other.words.includes(word)));
+    const picked = exact.length > 0 ? exact : pending.options.filter((option) => alone(option).some((word) => said.includes(word)));
     if (picked.length !== 1) return undefined;
     const failed = { label: picked[0]!.label, url: picked[0]!.url };
     return {
@@ -493,7 +498,7 @@ export class Bot {
     const matching = broken.filter((source) => terms(`${source.id} ${source.label}`).some((word) => words.includes(word)));
     const named = matching.length === 1 ? matching[0] : broken.length === 1 ? broken[0] : undefined;
     if (!named && broken.length > 1) {
-      const options = (matching.length > 1 ? matching : broken).map((source) => ({ label: source.label, url: source.url, words: terms(`${source.id} ${source.label}`) }));
+      const options = (matching.length > 1 ? matching : broken).map((source) => ({ id: source.id, label: source.label, url: source.url, words: terms(`${source.id} ${source.label}`) }));
       this.which = { chatId, text, guard, options };
       return { text: `More than one source failed: ${options.map((option) => option.label).join(", ")}. Which one do you mean?` };
     }
