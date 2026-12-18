@@ -187,15 +187,19 @@ Claude Code runs only in `tuber-claude@.service`, as an account of its own that
 holds your Claude subscription sign-in: pinned to one version, in restricted print
 mode with tools, settings, plugins and sessions off, and never with an API key.
 It stops at the plan limit, at a sign-in that has lapsed, and when Claude Code
-reports paid overage in use, and no other provider is tried. Claude Code says so
-only once a call is under way, and Tuber cannot see the account's settings, so
+reports paid overage in use or the account allowing it (`overageStatus` of
+`allowed` or `allowed_warning`), and no other provider is tried. Claude Code says
+so only once a call is under way, and Tuber cannot see the account's settings, so
 the launcher makes no call until a root-owned file it cannot write,
 `/etc/tuber-claude/no-overage`, names the pinned version, the sha256 of the
-subscription token it was given (made with `claude setup-token`) and an expiry
-at most a day ahead. The rollout prepares and renews that file once you have
-confirmed in the Claude account's own settings that extra paid usage is off; a new
-version, a new token or a lapsed expiry stops calls until it is renewed, and
-without it the route stays off. What it returns is only the files of
+subscription token it was given (made with `claude setup-token`), the time you
+confirmed and an expiry at most 30 days later. You confirm by typing a sentence
+after looking at the Claude account's own settings, where extra paid usage must be
+off. The 30 days hold only while every reply shows it: a reply must carry
+`overageStatus` `rejected` with an `overageDisabledReason`. A reply with neither is
+unproven, and then only the 24 hours after the confirmation count. A new version,
+a new token or a lapsed expiry stops calls until `deploy/rollout.sh confirm` is run
+again, and without the file the route stays off. What it returns is only the files of
 one new skill, which are checked and sent to an offline test VM, run by
 `tuber-build-check@.service` as an account of its own with KVM and no credentials,
 with no network and no shared folder. A job ends as a checked patch kept privately
@@ -205,7 +209,34 @@ the check's image was made from, and a check that reports another is refused.
 Expired patches are removed even while the route is off. By default nothing is
 published and you apply the patch yourself; publishing a checked patch as a draft
 is a separate, opt-in setting, below. Setup copies the service files but does not
-enable them, create the account or turn the route on.
+enable them, create the accounts or turn the route on; `deploy/rollout.sh` does.
+
+### Rolling the build route out
+
+`deploy/rollout.sh` takes the route from nothing to on in steps you run one at a
+time, always for one full commit that is your clean checkout's HEAD, is on
+`origin/main` and is the release `deploy/setup.sh` is running (`off` and `undo` need
+none of that). Each step adds a redacted line to `/var/lib/tuber-rollout/log`, which
+anyone may read.
+
+```
+sudo deploy/rollout.sh install --commit <commit>   # accounts, units, Claude Code, guest image, token
+sudo deploy/rollout.sh prove   --commit <commit>   # spends nothing; good for 24 hours
+sudo deploy/rollout.sh confirm --commit <commit>   # type that usage credits are off
+sudo deploy/rollout.sh on      --commit <commit>   # TUBER_BUILD=on and the two sockets
+sudo deploy/rollout.sh off                         # settings removed, all sockets disabled
+sudo deploy/rollout.sh undo                        # off, then everything install made
+```
+
+`install` creates `tuber-claude`, `tuber-check` (with `/dev/kvm`) and `tuber-publish`;
+installs Claude Code 2.1.351 at `/opt/tuber-claude/claude` only if its sha256 is the
+pinned one; builds `/var/lib/tuber-build-vm/base.qcow2` without root from a
+checksum-pinned Ubuntu 24.04 cloud image (`deploy/guest/`); asks for the
+`claude setup-token` token at a hidden prompt; and limits the launcher's network to
+Claude's host, renewed hourly. It leaves `TUBER_BUILD` and `TUBER_PUBLISH` unset and
+every socket disabled. `prove` runs a skill through the real offline check and
+the real unit rules. `on` does not touch publication. The rehearsal on a disposable VM
+is `npm run check:rollout`, and `npm run check:publish-unit` runs on the same VM.
 
 ## Publishing a checked build as a draft (off until you turn it on)
 
