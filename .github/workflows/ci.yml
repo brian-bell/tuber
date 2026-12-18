@@ -91,7 +91,11 @@ jobs:
           "${sandbox[@]}" /usr/bin/true
           label="$("${sandbox[@]}" /usr/bin/cat /proc/self/attr/current)"
           echo "payload profile: $label"
-          case "$label" in *tuber-ci-systemd-sandbox*tuber-ci-systemd-nouserns*) ;; *) echo "the sandboxed payload is not under both the setup profile and the user-namespace denial"; exit 1;; esac
+          # AppArmor prints a stack's members sorted by name, so each profile is checked on its own, in enforce mode.
+          for member in tuber-ci-systemd-sandbox tuber-ci-systemd-nouserns; do
+            case "$label" in *"$member"*) ;; *) echo "the sandboxed payload is not under $member"; exit 1;; esac
+          done
+          case "$label" in *"(enforce)") ;; *) echo "the sandboxed payload's profiles are not in enforce mode"; exit 1;; esac
 
       - name: Build and run tests
         run: npm test
