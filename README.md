@@ -211,7 +211,8 @@ version carrying it is installed, and the tests run every skill's examples.
 
 `/build <what you want>` asks Claude Code to write a new skill. It works only
 from your own typed command in the private chat, never from a forwarded message
-or ordinary words, and does nothing unless `TUBER_BUILD=on` is set. The request
+or ordinary words, and does nothing unless `TUBER_BUILD=on` is set or a pilot of
+the rollout, below, has given the bot a ticket for one build. The request
 is saved before it is acknowledged, a repeat is one job, and `/build status <id>`
 and `/build cancel <id>` follow it. One build runs at a time; a build has at most
 five Claude calls and 15 minutes, and two may start in any 24 hours.
@@ -256,6 +257,7 @@ anyone may read.
 sudo deploy/rollout.sh install --commit <commit>   # accounts, units, Claude Code, guest image, token
 sudo deploy/rollout.sh prove   --commit <commit>   # spends nothing; good for 24 hours
 sudo deploy/rollout.sh confirm --commit <commit>   # type that usage credits are off
+sudo deploy/rollout.sh pilot   --commit <commit>   # one request and one /build, then off again
 sudo deploy/rollout.sh on      --commit <commit>   # TUBER_BUILD=on and the two sockets
 sudo deploy/rollout.sh off                         # settings removed, all sockets disabled
 sudo deploy/rollout.sh undo                        # off, then everything install made
@@ -267,9 +269,40 @@ pinned one; builds `/var/lib/tuber-build-vm/base.qcow2` without root from a
 checksum-pinned Ubuntu 24.04 cloud image (`deploy/guest/`); asks for the
 `claude setup-token` token at a hidden prompt; and limits the launcher's network to
 Claude's host, renewed hourly. It leaves `TUBER_BUILD` and `TUBER_PUBLISH` unset and
-every socket disabled. `prove` runs a skill through the real offline check and
-the real unit rules. `on` does not touch publication. The rehearsal on a disposable VM
+every socket disabled. `on` does not touch publication. The rehearsal on a disposable VM
 is `npm run check:rollout`, and `npm run check:publish-unit` runs on the same VM.
+
+`prove` calls no model and leaves its result in `/var/lib/tuber-rollout/proof.json`.
+It starts each of the three installed units with a probe in place of its program. From
+inside, the probe must be refused the other units' credentials and folders, the bot's
+settings, files, process and sockets, the system's private files, this machine's own
+network services and, for the launcher and the offline check, every internet address but
+Claude's for the launcher. Root makes the same tries outside the units first, so a
+refusal counts only for something that was there to be reached. The probe also shows
+that each unit can still reach what it needs. Then the offline check must pass a right
+skill, and must refuse the same skill with one wrong example because of that example.
+
+`pilot` makes real calls, before the route is ever on. It needs the same proof and
+confirmation as `on` and a typed sentence. It sends one small request through the
+launcher. Only if that is answered does it give the running bot a ticket for one
+`/build`, which you type in the private chat within 30 minutes. The two together are at
+most six calls and 15 minutes, on the plan's included allowance, and nothing is
+published. A lapsed sign-in, a plan limit, paid use or an answer nobody saw ends it, and
+it does not try again. `tuber.env` is not touched: the ticket is a runtime file that a
+restart of the machine removes, and the sockets are started, not enabled. However the
+pilot ends, everything is switched off again; if the script itself is killed, a timer
+does that 75 minutes after the start.
+
+`/var/lib/tuber-rollout/pilot.json` keeps what came of it, for anyone to read: for each
+reply the provider's own `status`, `overageStatus` and `overageDisabledReason`, the kind
+of sign-in and the time it took; the build's state and each check; the most memory the
+launcher and the offline check used; the proof it rested on; and what was still on
+afterwards. It holds no prompt, answer, request of yours or token. To judge it again
+from those facts alone, without trusting the verdict written in it:
+
+```
+node /usr/local/lib/tuber/rollout-pilot.mjs verify
+```
 
 ## Publishing a checked build as a draft (off until you turn it on)
 

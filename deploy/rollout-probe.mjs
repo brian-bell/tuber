@@ -30,7 +30,10 @@ async function launcher(socket, release) {
   return JSON.stringify(await socketLauncher(socket)({ prompt: "rollout proof: no call is expected", schema: {}, timeoutMs: 5000 }, AbortSignal.timeout(30_000)));
 }
 
+// The two tests in test/skills.test.ts that run every installed skill's examples: in the process, and
+// through the real service. A wrong example fails both, and nothing else.
 const EXAMPLES_TEST = "every installed skill loads and gives the output of each of its examples";
+const SERVICE_TEST = "under the unit's directives the real service runs a transform skill and refuses what a transform cannot be trusted to give";
 
 async function check(kind, socket, commit, release) {
   const { socketChecker } = await dist("clients.js", release);
@@ -56,7 +59,7 @@ async function check(kind, socket, commit, release) {
   if (reply.passed) return `a skill with a wrong example passed: ${ran}`;
   // The guest lists the tests that failed first; Node 22 writes them as TAP, later versions as marks.
   const failed = new Set([...reply.diagnostics.split("\n----\n")[0].matchAll(/^\s*(?:✖|not ok \d+ -) (.+?)(?: \([\d.]+ms\))?$/gm)].map((match) => match[1]).filter((name) => name !== "failing tests:"));
-  return failed.size === 1 && failed.has(EXAMPLES_TEST) ? `ok refused for its wrong example: ${ran}` : `it was refused for another reason: ${said}`;
+  return failed.has(EXAMPLES_TEST) && [...failed].every((name) => [EXAMPLES_TEST, SERVICE_TEST].includes(name)) ? `ok refused for its wrong example: ${ran}` : `it was refused for another reason: ${said}`;
 }
 
 // Small enough to cost next to nothing, and its answer is one this process made up, so an

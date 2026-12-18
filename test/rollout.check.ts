@@ -427,7 +427,7 @@ echo "accounts $(id -nu tuber-claude tuber-check tuber-publish | tr '\\n' ' ')"
   reply = prove(b);
   assert.equal(reply.status, 0, reply.out.slice(-3000));
   assert.match(reply.out, /ok\s+offline check of a skill: \d+s, \d+ passed, 0 failed, \d+ skipped, image [0-9a-f]{12}/);
-  assert.match(reply.out, /ok\s+offline check of a wrong skill: refused for its wrong example: \d+s, \d+ passed, 1 failed, \d+ skipped, image [0-9a-f]{12}/);
+  assert.match(reply.out, /ok\s+offline check of a wrong skill: refused for its wrong example: \d+s, \d+ passed, 2 failed, \d+ skipped, image [0-9a-f]{12}/);
   for (const unit of ["tuber-claude", "tuber-build-check", "tuber-publish"]) assert.match(reply.out, new RegExp(`ok\\s+inside ${unit}: refused \\d+ things root reached outside it, and has the \\d it needs`));
   assert.match(reply.out, /ok\s+launcher refuses without a confirmation: answered stop overage/);
   const proof = JSON.parse(ssh("cat /var/lib/tuber-rollout/proof.json").out) as { ok: boolean; commit: string; expiresAt: number; at: number };
