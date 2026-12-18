@@ -255,12 +255,17 @@ const verify = (file = ""): { status: number; out: string } => ssh(`sudo -u nobo
 
 // Starts a pilot that goes on while the check does other things, and waits until it asks for the /build.
 function startPilot(commit: string, phrase: string): void {
-  ssh(`cd ${REPO} && rm -f /tmp/pilot.out && (printf '%s\\n' ${shellQuote(phrase)} | setsid sudo deploy/rollout.sh pilot --commit ${commit} >/tmp/pilot.out 2>&1; echo "exit $?" >>/tmp/pilot.out) >/dev/null 2>&1 </dev/null &
-until grep -q '^Ready\\.\\|^exit ' /tmp/pilot.out 2>/dev/null; do sleep 1; done`, { timeoutMs: 180 * SECOND });
+  // Only the parenthesis goes to the background, with no hold on this call's output: ssh ends only when nothing holds it.
+  ssh(`cd ${REPO} && rm -f /tmp/pilot.out
+(printf '%s\\n' ${shellQuote(phrase)} | setsid sudo deploy/rollout.sh pilot --commit ${commit} >/tmp/pilot.out 2>&1; echo "exit $?" >>/tmp/pilot.out) >/dev/null 2>&1 </dev/null &
+until grep -q '^Ready\\.\\|^exit ' /tmp/pilot.out 2>/dev/null; do sleep 1; done`, { timeoutMs: 300 * SECOND, allowFailure: true });
   const out = ssh("cat /tmp/pilot.out").out;
   assert.match(out, /^Ready\./m, out);
 }
-const pilotEnd = (timeoutMs: number): string => ssh("until grep -q '^exit ' /tmp/pilot.out; do sleep 1; done; cat /tmp/pilot.out", { timeoutMs }).out;
+function pilotEnd(timeoutMs: number): string {
+  ssh("until grep -q '^exit ' /tmp/pilot.out; do sleep 1; done", { timeoutMs, allowFailure: true });
+  return ssh("cat /tmp/pilot.out").out;
+}
 
 function pilots(commit: string): void {
   // Without the typed words nothing is asked of Claude and nothing is written.
@@ -339,7 +344,7 @@ systemctl is-active tuber-pilot-end.timer`).out.trim().split("\n");
   // One killed outright leaves its ticket, and the timer's own service takes it back.
   startPilot(commit, "run another pilot");
   ssh("sudo pkill -KILL -f '[r]ollout.sh pilot --commit'; sudo pkill -KILL -f '[r]ollout-pilot.mjs'");
-  pilotEnd(60 * SECOND);
+  assert.match(pilotEnd(60 * SECOND), /^exit 137$/m);
   assert.equal(ssh("test -e /run/systemd/system/tuber.service.d/50-tuber-pilot.conf && echo ticket").out.trim(), "ticket");
   ssh("sudo systemctl start --wait tuber-pilot-end.service; sleep 1", { timeoutMs: 120 * SECOND });
   off();
