@@ -30,7 +30,7 @@ export function asksToAct(text: string, names: string[]): boolean {
   const said = text.trim().replace(POLITE, "");
   if (OBJECT_VERBS.test(said) && (READING_OR_LINK.test(said) || OBJECT.test(said))) return true;
   if (BRIEFING_VERBS.test(said) && BRIEFING_WORD.test(said)) return true;
-  return NAME_VERBS.test(said) && nameIn(said, names);
+  return NAME_VERBS.test(said) && nameIn(said, names) && SCHEDULE.test(said);
 }
 
 // A recognized request for a project's version, notes or advisories.
