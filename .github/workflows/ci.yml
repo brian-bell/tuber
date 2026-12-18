@@ -112,4 +112,8 @@ jobs:
           sudo dmesg | grep -i apparmor | tail -15 || true
 
       - name: Build and run tests
-        run: npm test
+        run: npm test 2>&1 | tee "$RUNNER_TEMP/test.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Summarize failures
+        if: failure()
+        run: grep -n -E '^not ok|^    (error|code|message|stack)|failureType|AssertionError|Error:' "$RUNNER_TEMP/test.log" | head -120
