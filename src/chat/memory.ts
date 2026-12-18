@@ -1,7 +1,7 @@
 // What the chat remembers between messages, kept in two separate places: the
 // exchanges (what was said, word for word) and the topics (typed references: only
 // the kind and the briefing it came from, never a transcript or words taken from
-// one; what a message is about is judged from the exchanges that are still kept).
+// one). A message carries the recent exchanges whole; the topic only says which briefing a run of them began with).
 // Both are scoped to one bot, chat and provider identity, and nothing is read
 // across a provider change. On disk they live in the ledger's file; in RAM mode
 // they live in a database that goes with the process.

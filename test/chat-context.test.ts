@@ -30,7 +30,7 @@ import { fixture } from "./sources.js";
 // to be fluid and conversational ... after a digest, i might want to ask
 // questions ... basically it should work like any LLM chat with a running
 // context". Its terms: the chat route has no tools; a briefing is indexed by its
-// Telegram message and a reply to it, or the one recent briefing, is what a
+// Telegram message and a reply to it, or the newest recent briefing, is what a
 // question is about; 12 exchanges, 24 hours and 8 KiB are carried at most, only
 // of the topic the message belongs to; /new, a provider change and a restart
 // behave as the plan says; the route that has tools never sees a transcript.
@@ -200,7 +200,8 @@ test("with two recent briefings and nothing to tell them apart, Tuber asks which
   assert.equal(chatCalls(w).length, 0);
 });
 
-test("a reply to a briefing wins over the active topic, which is then left behind", async () => {
+// Intent: "after a digest, i might want to ask questions", and the plan's "explicit replies before the active topic".
+test("a reply to a briefing carries that briefing, and the recent conversation still travels with it", async () => {
   const w = world();
   const bot = boot(w);
   const id = await brief(w, bot);
@@ -209,46 +210,47 @@ test("a reply to a briefing wins over the active topic, which is then left behin
   await say(w, bot, "why did reddit fail?", id);
 
   assert.match(lastChat(w), /Claim 1/);
-  assert.doesNotMatch(lastChat(w), /Ottoline/);
-  // The answer joined the briefing's topic, which is now the active one.
+  assert.match(lastChat(w), /You: my sister is called Ottoline/);
   await say(w, bot, "and the blog?");
   assert.match(lastChat(w), /Claim 1[\s\S]*You: why did reddit fail\?/);
-  assert.doesNotMatch(lastChat(w), /Ottoline/);
 });
 
-test("a reply to an older answer brings back that topic's turns and none of the topics said since", async () => {
+// Intent: "explicit replies before the active topic": the message replied to is named whole, however much has been said since.
+test("a reply to an older answer names that answer whole, and the recent conversation travels with it", async () => {
   const w = world();
   const bot = boot(w);
+  w.script.answer = (prompt) => (JSON.stringify(prompt.at(-1)).includes("Ottoline") ? says("What a lovely name for a sister. Is she older or younger than you?") : undefined);
   await say(w, bot, "my sister is called Ottoline");
   const older = w.chat.sent.at(-1)!.messageId;
   await say(w, bot, "how do otters sleep?");
   await say(w, bot, "what is a good name for a boat?");
 
-  await say(w, bot, "what was her name again?", older);
+  await say(w, bot, "she is older", older);
 
   const sent = lastChat(w);
-  assert.match(sent, /You: my sister is called Ottoline/);
-  assert.doesNotMatch(sent, /otters|boat/);
+  assert.match(sent, /They are replying to this earlier message of yours: What a lovely name for a sister\. Is she older or younger than you\?/);
+  assert.match(sent, /You: how do otters sleep\?/);
+  assert.match(sent, /You: what is a good name for a boat\?/);
 });
 
-test("a message on a new subject carries nothing from before, and one that leans on it carries only its topic", async () => {
+// Intent: "work like any LLM chat with a running context", and the captain's choice to always send the latest exchanges and let the model judge.
+test("every message carries the recent exchanges, whatever it says, and none from before /new", async () => {
   const w = world();
   const bot = boot(w);
   await say(w, bot, "my sister is called Ottoline");
   await say(w, bot, "how do otters sleep?");
 
   await say(w, bot, "who won the cricket match yesterday?");
-  // The model is given the time, and with it nothing of the earlier topics.
-  assert.equal(lastChat(w), "The time now is Wednesday, Dec 23, 2026, 7:05 AM ET.\n\nThe person's message:\nwho won the cricket match yesterday?");
+  assert.match(lastChat(w), /You: my sister is called Ottoline[\s\S]*You: how do otters sleep\?/);
+  for (const text of ["tell me more", "what should I get her?", "how long?", "why is the sky blue?"]) {
+    await say(w, bot, text);
+    assert.match(lastChat(w), /Ottoline/, text);
+    assert.match(lastChat(w), /otters/, text);
+  }
 
-  await say(w, bot, "and who scored most?");
-  assert.match(lastChat(w), /You: who won the cricket match yesterday\?/);
+  await say(w, bot, "/new");
+  await say(w, bot, "tell me more");
   assert.doesNotMatch(lastChat(w), /Ottoline|otters/);
-
-  // An older topic is found again by its own words.
-  await say(w, bot, "do otters sleep holding hands?");
-  assert.match(lastChat(w), /You: how do otters sleep\?/);
-  assert.doesNotMatch(lastChat(w), /Ottoline|cricket/);
 });
 
 test("ordinary chat runs with no tools, and an exchange is remembered with its reply's number and the time it was said", async () => {
@@ -487,7 +489,7 @@ test("a request to act goes to the model with tools and one message, never a tra
   assert.match(sent, /move rustblog to 8am/);
   assert.doesNotMatch(sent, /Ottoline|Claim 1|Rustup|reddit/);
   // What the chat later carries has none of the confirmation material.
-  assert.doesNotMatch(lastChat(w), /Reply yes|Before:/);
+  assert.doesNotMatch(lastChat(w), /Reply yes|Before:|move rustblog/);
 });
 
 test("a model that does not answer is a plain refusal and leaves nothing remembered", async () => {
@@ -539,37 +541,6 @@ test("select reads only exchanges the owner had already read when the message wa
   assert.deepEqual(chosen.turns.map((turn) => [turn.userMessage, turn.reply]), [[10, "ok"], [13, ""]]);
   assert.match(render(chosen), /You: more otters/);
   assert.doesNotMatch(render(chosen), /otters again/);
-});
-
-test("what asks for an action goes to the tool route, and what only talks about briefings or versions does not", () => {
-  const names = ["rustblog", "go"];
-  for (const text of [
-    "move Rust to 8am",
-    "send me the go briefing now",
-    "add a Sunday Python briefing",
-    "what's the latest Spring Boot?",
-    "what is in spring boot 4.1.3?",
-    "any recent security advisories for the tokio crate?",
-    "delete https://readinglite.ai/readings/rd_essay",
-    "can you save this one for me https://example.com/a",
-    "what's sitting in my inbox?",
-    "turn rust off",
-    "run the go briefing now",
-  ]) assert.equal(isOperational(text, ["rust", "go", ...names]), true, text);
-  // A reply that asks for a lookup in words still reaches the lookup checks.
-  assert.equal(isOperational("Please look up the current Spring Boot version", [], true), true);
-  for (const text of [
-    "what did the Rust briefing say about the borrow checker?",
-    "what's the weather in Boston?",
-    "who won the match? any latest score?",
-    "why did reddit fail?",
-    "what should I go and see in Lisbon?",
-    "tell me a joke",
-    "write a Go function that reverses a string",
-    "start a Go project for my game",
-    "did the digest mention CVE-2026-1234, or version 1.80?",
-    "why couldn't the Rust briefing reach https://reddit.com/r/rust?",
-  ]) assert.equal(isOperational(text, ["rust", "go", ...names]), false, text);
 });
 
 test("the check set is versioned by the chat instructions, the routing policy and the cases, so every model qualifies again", () => {
@@ -781,24 +752,6 @@ test("each source's observation time is when its own read ended, not when the co
   assert.deepEqual([first!.at, second!.at].sort(), ["2026-12-23T12:00:01.000Z", "2026-12-23T12:00:09.000Z"]);
 });
 
-// Intent: "do not carry an unrelated topic just because ... a word is shared", and a newer
-// briefing does not hijack the active topic.
-test("a name shared with an active programming chat is not a reference to the digest, and 'why' alone does not carry a topic", () => {
-  const store = ledger();
-  const memory = new ChatMemory(store.database);
-  memory.scope("k");
-  store.addSnapshot(snapshotOf());
-  const topic = memory.openTopic(OWNER, "chat", null, WEDNESDAY - 2 * HOUR);
-  memory.record(OWNER, topic, { userMessage: 10, replyMessage: 11, user: "how do rust lifetimes work", reply: "They name how long a reference is valid.", at: WEDNESDAY - 2 * HOUR }, WEDNESDAY - 2 * HOUR);
-
-  const rust = select(memory, store, "k", { chatId: OWNER, messageId: 200, replyTo: undefined, text: "and what are rust lifetimes elision rules", now: WEDNESDAY });
-  assert.ok(!("ask" in rust) && rust.snapshot === undefined && rust.topic === topic);
-  const sky = select(memory, store, "k", { chatId: OWNER, messageId: 201, replyTo: undefined, text: "Why is the sky blue?", now: WEDNESDAY });
-  assert.ok(!("ask" in sky) && sky.topic === null && sky.turns.length === 0);
-  const digest = select(memory, store, "k", { chatId: OWNER, messageId: 202, replyTo: undefined, text: "what did the Rust digest say?", now: WEDNESDAY });
-  assert.ok(!("ask" in digest) && digest.snapshot?.messageId === 100);
-});
-
 function briefDeps(w: World, over: Partial<BriefDeps> = {}): BriefDeps {
   return {
     ledger: w.store,
@@ -857,38 +810,35 @@ test("a briefing sent as a list because no model could write is indexed with why
   assert.equal(list!.note, "no model is ready");
 });
 
-// Intent: "work like any LLM chat with a running context": a follow-up with nothing of its own to say
-// still has what was said before it, and a question about the conversation goes to its topic.
-test("a follow-up with no subject of its own carries the conversation it follows, and a recall question the topic it names", async () => {
+// Intent: "after a digest, i might want to ask questions": a question straight after a digest, whatever words it uses, carries the digest and the earlier chat.
+test("a question after a digest carries the digest and the chat before it, with or without a word from the digest", async () => {
   const w = world();
   const bot = boot(w);
-  await say(w, bot, "my sister is called Ottoline and she turns forty in March");
-  await say(w, bot, "what should I get her?");
-  assert.match(lastChat(w), /You: my sister is called Ottoline/);
-  await say(w, bot, "tell me more");
-  assert.match(lastChat(w), /You: what should I get her\?/);
-  await say(w, bot, "how long?");
-  assert.match(lastChat(w), /You: tell me more/);
-
+  w.script.answer = (prompt) => (JSON.stringify(prompt.at(-1)).includes("otters sleep") ? says("Otters sleep floating on water, often holding paws. Do you want to know why?") : undefined);
   await say(w, bot, "how do otters sleep, and in what kind of water?");
-  await say(w, bot, "what did I tell you about my sister?");
+  await brief(w, bot);
 
-  assert.match(lastChat(w), /Ottoline/);
-  assert.doesNotMatch(lastChat(w), /otters sleep/);
+  for (const text of ["why?", "tell me more about rustup", "does that rustup change affect me?", "Please tell me more about rustup", "what's the advisory about?"]) {
+    await say(w, bot, text);
+    assert.match(lastChat(w), /Briefing "Rust blog"[\s\S]*Claim 1/, text);
+    assert.match(lastChat(w), /You: how do otters sleep/, text);
+  }
 });
 
-test("the active topic wins when it shares two words with the message, though an older one shares more", () => {
-  const store = ledger();
-  const memory = new ChatMemory(store.database);
-  memory.scope("k");
-  const older = memory.openTopic(OWNER, "chat", null, WEDNESDAY - 2 * HOUR);
-  memory.record(OWNER, older, { userMessage: 10, replyMessage: 11, user: "red pandas eat bamboo shoots", reply: "Mostly bamboo, yes.", at: WEDNESDAY - 2 * HOUR }, WEDNESDAY - 2 * HOUR);
-  const active = memory.openTopic(OWNER, "chat", null, WEDNESDAY - HOUR);
-  memory.record(OWNER, active, { userMessage: 12, replyMessage: 13, user: "otters swim in rivers and ponds", reply: "They do.", at: WEDNESDAY - HOUR }, WEDNESDAY - HOUR);
+// Intent: the plan's "unique recent briefing" is the newest one, and a newer briefing does not hide the conversation.
+test("the newest recent briefing is the one carried, and not one past a day", async () => {
+  const w = world();
+  const bot = boot(w);
+  await brief(w, bot, "rustblog");
+  w.clock.at += HOUR;
+  await brief(w, bot, "langnews");
+  await say(w, bot, "tell me more");
+  assert.match(lastChat(w), /Briefing "Language news"/);
+  assert.doesNotMatch(lastChat(w), /Briefing "Rust blog"/);
 
-  const chosen = select(memory, store, "k", { chatId: OWNER, messageId: 20, replyTo: undefined, text: "pandas eat bamboo but swim in rivers", now: WEDNESDAY });
-
-  assert.ok(!("ask" in chosen) && chosen.topic === active);
+  w.clock.at += 25 * HOUR;
+  await say(w, bot, "tell me more");
+  assert.doesNotMatch(lastChat(w), /Briefing "/);
 });
 
 // Intent: the plan keeps snapshots seven days and forbids a newer briefing taking over the topic.
@@ -1003,24 +953,6 @@ test("a message gets the time now, so the age of a recalled fact is not a guess"
   assert.match(lastChat(w), /\[Dec 23, 7:05 AM ET\] You: what's a good name for a boat\?/);
 });
 
-// Intent: the plan lets explicit requests reach the tools, and keeps everything else in the conversation.
-test("plain requests to change or send a briefing reach the tools, and talk about a lookup does not", () => {
-  const names = ["rust", "codex", "grok", "go"];
-  for (const text of ["pause rust", "disable codex", "remove grok", "send me rust", "delete the Rust briefing", "resume the Rust briefing", "current Go version?", "what\u2019s the current Spring Boot version?", "advisories for tokio"]) {
-    assert.equal(isOperational(text, names), true, text);
-  }
-  for (const text of ["turn on rust", "cancel the Rust briefing", "create a weekly briefing on Kubernetes", "latest cobol?", "send me the Rust briefing now"]) {
-    assert.equal(isOperational(text, names), true, text);
-  }
-  for (const text of ["what's the latest Arsenal score?", "what's the current Premier League table?", "what's the latest on the election?", "should I go for the latest iPhone?", "give me more detail on the second item in the digest", "make the second item in the digest shorter", "is that vulnerability serious?", "give me the short version of today's digest", "how about the latest one?", "tell me about the CVE", "start a Go project for my game"]) {
-    assert.equal(isOperational(text, names), false, text);
-  }
-  for (const text of ["tell me about the 1.29.4 release", "what's the latest version?", "what's the advisory about?", "tell me about the CVE", "what changed in it?", "why couldn't it read https://reddit.com/r/rust?"]) assert.equal(isOperational(text, names, true), false, text);
-  assert.equal(isOperational("why couldn't it read https://reddit.com/r/rust?", names), true);
-  // A reply that asks for a lookup in words, with a typographic apostrophe.
-  assert.equal(isOperational("What\u2019s the current Spring Boot version?", names, true), true);
-});
-
 const turnsHeld = (bot: Bot): number => Number((bot as unknown as { memory: { db: Ledger["database"] } }).memory.db.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n);
 
 // Intent: the plan's provider isolation and `/new` hold for the RAM option as for the disk one.
@@ -1083,44 +1015,6 @@ test("a briefing topic with no turn left is swept at 24 hours though its briefin
   assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_topics").get()!.n, 0);
 });
 
-// Intent: the plan forbids a newer or different briefing taking over, and carries a topic only when the message continues it.
-test("a message that shares one word with a topic, or a tie between two briefings, carries nothing", async () => {
-  const w = world();
-  const bot = boot(w);
-  await say(w, bot, "how do otters sleep?");
-
-  await say(w, bot, "do you know any good otters documentaries?");
-  assert.doesNotMatch(lastChat(w), /how do otters sleep/);
-
-  await brief(w, bot, "rustblog");
-  await brief(w, bot, "langnews");
-  await say(w, bot, "what about rustup 1.29.4 then?");
-  assert.doesNotMatch(lastChat(w), /Claim 1/);
-});
-
-test("the one recent briefing whose words a message shares is what it is about, and not a day later", async () => {
-  const w = world();
-  const bot = boot(w);
-  await brief(w, bot, "rustblog");
-
-  await say(w, bot, "what about rustup 1.29.4 then?");
-  assert.match(lastChat(w), /Briefing "Rust blog"[\s\S]*Claim 1/);
-
-  w.clock.at += 25 * HOUR;
-  await say(w, bot, "what did the digest say about rustup 1.29.4?");
-  assert.doesNotMatch(lastChat(w), /Claim 1/);
-});
-
-test("a pronoun makes a follow-up of a message with a few words of its own", async () => {
-  const w = world();
-  const bot = boot(w);
-  await say(w, bot, "my sister is called Ottoline and she turns forty in March");
-
-  await say(w, bot, "what flowers suit her best?");
-
-  assert.match(lastChat(w), /You: my sister is called Ottoline/);
-});
-
 test("what was forwarded or composed by an inline bot is answered but not kept", async () => {
   const w = world();
   const bot = boot(w);
@@ -1172,66 +1066,6 @@ test("a scheduled briefing sent as several Telegram messages is found by each of
   assert.equal(snapshot!.ids?.length, 2);
 });
 
-// Intent: the plan's order is a reply, then the active topic, then a unique recent briefing for a briefing follow-up; "Why?" after a digest is its own picture.
-test("a short question right after a digest is about the digest, unless the conversation already holds its word", async () => {
-  const w = world();
-  const bot = boot(w);
-  await brief(w, bot);
-  await say(w, bot, "why?");
-  assert.match(lastChat(w), /Briefing "Rust blog"[\s\S]*Claim 1/);
-
-  const v = world();
-  const other = boot(v);
-  await say(v, other, "how do otters sleep, and in what kind of water?");
-  await brief(v, other);
-  await say(v, other, "what's rustup?");
-  assert.match(lastChat(v), /Claim 1/);
-  assert.doesNotMatch(lastChat(v), /otters/);
-  await say(v, other, "why couldn't you read reddit?");
-  assert.match(lastChat(v), /Source reddit[\s\S]*refused by this machine: HTTP 403/);
-
-  // A one-word question whose word is in the active topic stays with it.
-  // The clock moves, so the topic last spoken in is the newest one.
-  v.clock.at += 60_000;
-  await say(v, other, "do otters sleep in water?");
-  v.clock.at += 60_000;
-  await say(v, other, "otters?");
-  assert.match(lastChat(v), /You: do otters sleep in water\?/);
-  assert.doesNotMatch(lastChat(v), /Claim 1/);
-});
-
-// Intent: "it should work like any LLM chat with a running context": an answer to the chat's own question, or "what about", continues it.
-test("an answer to the chat's own question, and 'what about', continue the topic; a question of its own does not", async () => {
-  const w = world();
-  const bot = boot(w);
-  w.script.answer = (prompt) => (JSON.stringify(prompt.at(-1)).includes("planning a trip") ? says("Happy to help with that. Which city are you going to, and how many days will you be there?") : undefined);
-  await say(w, bot, "I am planning a trip");
-  await say(w, bot, "Boston, three days");
-  assert.match(lastChat(w), /You: I am planning a trip[\s\S]*how many days will you be there/);
-
-  await say(w, bot, "what should I cook tonight for the guests?");
-  await say(w, bot, "what about vegetarian options?");
-  assert.match(lastChat(w), /You: what should I cook tonight/);
-  await say(w, bot, "how about Italian food?");
-  assert.match(lastChat(w), /You: what about vegetarian options\?/);
-
-  await say(w, bot, "Why is the sky blue?");
-  assert.doesNotMatch(lastChat(w), /cook|vegetarian|Boston/);
-});
-
-test("a message that leans on the active topic is not taken by an older topic that shares two common words", async () => {
-  const w = world();
-  const bot = boot(w);
-  w.script.answer = (prompt) => (JSON.stringify(prompt.at(-1)).includes("hiking trip") ? says("Pack light and leave early. Open trails get crowded by midday, so plan a rest day before the long walk.") : undefined);
-  await say(w, bot, "help me plan a hiking trip");
-  await say(w, bot, "I bought a bottle of Barolo for Saturday");
-
-  await say(w, bot, "should I open it the day before?");
-
-  assert.match(lastChat(w), /Barolo/);
-  assert.doesNotMatch(lastChat(w), /hiking/);
-});
-
 // Intent: the plan forbids a newer or older briefing taking the topic by a word in the question.
 test("a word in the question does not pick a digest; only a name that qualifies the briefing word does, and yesterday goes by the day sent", async () => {
   const w = world();
@@ -1278,58 +1112,6 @@ test("a question back is not answered after the provider changed between the que
   assert.doesNotMatch(lastChat(w), /Claim 1|what was in that digest/);
 });
 
-// Intent: "it should work like any LLM chat with a running context": a pronoun or an opener keeps the
-// topic whatever else the message says, and a message with neither starts fresh.
-test("a follow-up with a pronoun or an opener carries the topic however long it is", async () => {
-  const w = world();
-  const bot = boot(w);
-  await say(w, bot, "draft an email to my landlord about the broken heater");
-  await say(w, bot, "can you make that shorter and a bit more formal?");
-  assert.match(lastChat(w), /You: draft an email to my landlord/);
-
-  await say(w, bot, "what should we have for dinner on Friday night?");
-  await say(w, bot, "how about something with salmon and rice instead?");
-  assert.match(lastChat(w), /You: what should we have for dinner/);
-});
-
-// Intent: the captain's example is asking questions after a digest; the chat's own question back must not take such a question.
-test("a question after a digest is about the digest though an earlier chat ended in a question", async () => {
-  const w = world();
-  const bot = boot(w);
-  await say(w, bot, "how do otters sleep, and in what kind of water?");
-  await brief(w, bot);
-
-  await say(w, bot, "tell me more about rustup");
-
-  assert.match(lastChat(w), /Claim 1/);
-  assert.doesNotMatch(lastChat(w), /otters/);
-  // An answer that asks for nothing still continues the chat's own question.
-  w.clock.at += 60_000;
-  await say(w, bot, "how do otters sleep, and in what kind of water?");
-  w.clock.at += 60_000;
-  await say(w, bot, "river water");
-  assert.match(lastChat(w), /You: how do otters sleep/);
-});
-
-// Intent: the plan forbids a newer briefing taking over the active topic.
-test("a shared word, or a source that read fine, does not let the digest take over another conversation", async () => {
-  const w = world();
-  const bot = boot(w);
-  await say(w, bot, "I am making a marinade for the chicken tonight");
-  await brief(w, bot);
-
-  await say(w, bot, "will it rust the pan?");
-  assert.match(lastChat(w), /You: I am making a marinade/);
-  assert.doesNotMatch(lastChat(w), /Claim 1/);
-
-  const v = world();
-  const other = boot(v);
-  await say(v, other, "my personal site runs on Pages");
-  await brief(v, other);
-  await say(v, other, "why did my blog build fail on GitHub?");
-  assert.doesNotMatch(lastChat(v), /Claim 1|Briefing "Rust blog"/);
-});
-
 // Intent: the plan forbids a briefing taking the topic by a word in the question, and "today's" is a day like "yesterday's".
 test("today's digest is chosen by the day sent, and a name or day is read only beside the briefing word", async () => {
   const w = world();
@@ -1354,43 +1136,6 @@ test("today's digest is chosen by the day sent, and a name or day is read only b
   assert.match(lastChat(v), /Briefing "Language news"/);
   await say(v, other, "did the digest mention yesterday's outage?");
   assert.match(lastChat(v), /Briefing "Language news"/);
-});
-
-// Intent: the plan keeps existing requests working: a one-off briefing on any topic, a change in words, a lookup of any project.
-test("requests for a briefing on any topic, a change to one, or a version reach the tools; a request about a digest does not", () => {
-  const names = ["rust", "go"];
-  for (const text of ["give me a digest on AI agents", "send me a briefing about Kubernetes", "make the Rust briefing go out at 8am", "turn the briefings off", "what's the latest TypeScript version?", "latest Kubernetes release?", "what changed in go 1.25?"]) {
-    assert.equal(isOperational(text, names), true, text);
-  }
-  for (const text of ["create a summary of the digest", "what's the latest version?", "what's the latest Arsenal score?"]) assert.equal(isOperational(text, names), false, text);
-});
-
-// Intent: the plan keeps existing requests and lookups working and sends only explicit ones to the tools.
-test("more plain requests to change or send a briefing, and lookups worded 'of', reach the tools; talk about a digest or a reply does not", () => {
-  const names = ["rust", "go"];
-  for (const text of ["turn the briefings back on", "make the Rust briefing daily", "send me a digest covering Kubernetes", "give me a digest of AI news", "create a briefing called Kubernetes", "what's the latest version of TypeScript?", "latest release of Kubernetes?"]) {
-    assert.equal(isOperational(text, names), true, text);
-  }
-  assert.equal(isOperational("create a briefing that covers Kubernetes", names), true);
-  for (const text of ["give me today's digest in two sentences", "what's the latest version of it?"]) assert.equal(isOperational(text, names), false, text);
-  // In a reply, "latest" alone is about what was replied to; a named project's version is a lookup.
-  assert.equal(isOperational("what's the latest model?", names, true), false);
-  assert.equal(isOperational("what's the current record?", names, true), false);
-  assert.equal(isOperational("latest TypeScript version?", names, true), true);
-});
-
-// Intent: the plan lets only explicit requests reach the tools, and the captain asked for chat with a running context.
-test("ordinary chat with it, that or a version number stays in the conversation; explicit saves, lookups and polite requests reach the tools", () => {
-  const names = ["rust", "go"];
-  for (const replying of [false, true]) {
-    for (const text of ["keep it under 30 minutes", "remove that last sentence", "how do I merge two dicts in Python 3.12?", "what's the current best Java web framework?", "let's keep it simple"]) {
-      assert.equal(isOperational(text, names, replying), false, `${text} (reply: ${replying})`);
-    }
-  }
-  for (const text of ["save this", "latest Spring Boot?", "what is in spring boot 4.1.3?", "what's the latest version of TypeScript?", "look up the current Spring Boot version", "I want to pause the Rust briefing", "let's pause the Rust briefing", "can we move the Rust briefing to 8am?"]) {
-    assert.equal(isOperational(text, names), true, text);
-  }
-  assert.equal(isOperational("look up the current Spring Boot version", names, true), true);
 });
 
 // Intent: the plan forbids the wrong briefing taking over; the person named the digest.
@@ -1443,4 +1188,71 @@ test("a plain yesterday dates a digest question wherever it stands, yesterday's 
   assert.match(lastChat(v), /Briefing "Rust blog"/);
   await say(v, other, "what's in the latest digest?");
   assert.match(lastChat(v), /Briefing "Language news"/);
+});
+
+// Intent: the plan keeps existing requests and lookups working and lets "only explicit current requests enter the existing tool path";
+// the captain chose rough rules with the chat as the fallback, so lookups are not missed.
+test("requests to act and lookups reach the tools first, and talk about a digest, a reply or ordinary things does not", () => {
+  const names = ["rust", "go", "codex", "grok"];
+  for (const text of [
+    "pause rust", "disable codex", "remove grok", "send me rust", "delete the Rust briefing", "resume the Rust briefing", "turn on rust", "cancel the Rust briefing",
+    "give me a digest on AI agents", "send me a briefing about Kubernetes", "make the Rust briefing go out at 8am", "turn the briefings off", "turn the briefings back on",
+    "make the Rust briefing daily", "send me a digest covering Kubernetes", "give me a digest of AI news", "create a briefing called Kubernetes", "create a briefing that covers Kubernetes",
+    "create a weekly briefing on Kubernetes", "I want to pause the Rust briefing", "let's pause the Rust briefing", "can we move the Rust briefing to 8am?", "save this",
+    "move Rust to 8am", "run the go briefing now", "can you save this one for me https://example.com/a", "what's sitting in my inbox?", "delete https://readinglite.ai/readings/rd_essay",
+    "latest Spring Boot?", "current Go version?", "what\u2019s the current Spring Boot version?", "advisories for tokio", "latest cobol?", "what is in spring boot 4.1.3?",
+    "what's the latest version of TypeScript?", "latest release of Kubernetes?", "is Spring Boot 4.2 out yet?", "what's the latest stable Java version?", "which version of Rust is the latest?",
+    "what changed in go 1.25?", "any recent security advisories for the tokio crate?", "look up the current Spring Boot version",
+  ]) assert.equal(isOperational(text, names), true, text);
+  for (const text of [
+    "what did the Rust briefing say about the borrow checker?", "what's the weather in Boston?", "why did reddit fail?", "tell me a joke", "write a Go function that reverses a string",
+    "start a Go project for my game", "did the digest mention CVE-2026-1234, or version 1.80?", "why couldn't the Rust briefing reach https://reddit.com/r/rust?",
+    "give me more detail on the second item in the digest", "give me the short version of today's digest", "create a summary of the digest", "what's the advisory about?",
+    "keep it under 30 minutes", "remove that last sentence", "let's keep it simple", "how do I merge two dicts in Python 3.12?", "what's the latest Arsenal score?",
+    "what's the latest on the election?", "what's the latest version of it?", "is that vulnerability serious?",
+  ]) assert.equal(isOperational(text, names), false, text);
+  // In a reply only a lookup asked for in words is one; the rest is about what was replied to.
+  for (const text of ["what's the latest model?", "what's the current record?", "tell me about the 1.29.4 release", "what's the latest version?", "what changed in it?", "why couldn't it read https://reddit.com/r/rust?", "keep it under 30 minutes"]) {
+    assert.equal(isOperational(text, names, true), false, `${text} (reply)`);
+  }
+  for (const text of ["look up the current Spring Boot version", "What\u2019s the current Spring Boot version?", "pause rust", "save https://example.com/a"]) assert.equal(isOperational(text, names, true), true, `${text} (reply)`);
+});
+
+// Intent: the captain's answer "Pass it to the chat; let more messages try tools first": a message the tool model finds no tool for is answered by the chat, with its context.
+test("a message the tool model has no tool for goes on to the chat, which sees the conversation", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "my sister is called Ottoline");
+  w.script.answer = (prompt) => (JSON.stringify(prompt[0]).includes("import assistant") ? says("I have no tool for that.") : undefined);
+
+  const reply = await say(w, bot, "latest cobol?");
+
+  assert.match(reply, /^Chat reply 2\./);
+  const tools = w.model.doGenerateCalls.filter((call) => call.tools?.length);
+  assert.equal(tools.length, 1);
+  assert.doesNotMatch(JSON.stringify(tools[0]!.prompt), /Ottoline/);
+  assert.match(lastChat(w), /You: my sister is called Ottoline[\s\S]*latest cobol\?/);
+  // The exchange is kept, so the next question leans on it.
+  await say(w, bot, "and the one before it?");
+  assert.match(lastChat(w), /You: latest cobol\?/);
+});
+
+// Intent: the captain's answer "Remember titles, versions, dates, advisory numbers and links for a day": a saved link or a lookup stays part of the conversation, without article text.
+test("what a request saved is remembered as its title and link, and a question about it is answered with them", async () => {
+  const w = world();
+  const bot = boot(w);
+  const url = "https://paulgraham.com/greatwork.html";
+  w.script.answer = (prompt) => {
+    if (!JSON.stringify(prompt).includes(`keep ${url}`)) return undefined;
+    return (prompt.at(-1) as { role: string }).role === "tool" ? says("Saved.") : calls("import_url", { url });
+  };
+  const saved = await say(w, bot, `keep ${url} for me`);
+  assert.match(saved, /How to do great work/);
+
+  await say(w, bot, "what is it about?");
+
+  const sent = lastChat(w);
+  assert.match(sent, /You: keep https:\/\/paulgraham\.com\/greatwork\.html for me/);
+  assert.match(sent, /Saved "How to do great work" \(.+\) https:\/\/readinglite\.ai\/readings\/rd_new1/);
+  assert.doesNotMatch(sent, /Pick work you are curious about/);
 });

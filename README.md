@@ -154,30 +154,33 @@ after this update.
 
 ## Conversation
 
-A message that is not a command, a link or a request to act is answered by the
-model with no tools, so it can talk but cannot import, delete or change anything,
-and it cannot look up live facts such as weather or scores; it says so. A request
-to act ("save this", "move Rust to 8am", "latest Spring Boot?") goes to the model
-with tools instead, which sees only that one message.
+A message that is not a command or a link is answered by a model with no tools, so
+it can talk but cannot import, delete or change anything, and it cannot look up live
+facts such as weather or scores; it says so. A message that may be a request to act
+or a lookup ("save this", "move Rust to 8am", "latest Spring Boot?") goes first to a
+model with tools, which sees only that one message. If it calls no tool, the same
+message is answered by the chat with its context, so a message sorted the wrong way
+still gets a real answer.
 
 Each briefing that goes out, on its timer or at your word, is indexed by its Telegram
 message number, with the claims it made, the sources they came from and what each
 source did when it was made (32 briefings, seven days). Reply to a briefing to ask
-about it. Without a reply, the active topic is used when your message continues it,
-then the one recent briefing it is about; with two and nothing to tell them apart,
-Tuber asks which. A failure shown is the one recorded when the briefing was made,
-not a new check.
+about it, or name it ("the Rust digest", "today's digest"). With two that fit and
+nothing to tell them apart, Tuber asks which. A failure shown is the one recorded when
+the briefing was made, not a new check.
 
-The conversation keeps 12 exchanges for 24 hours, on disk so a restart keeps
-them (`TUBER_CHAT_MEMORY=ram` keeps them in memory only). A request carries at most
-8 KiB of it: the turns of its own topic and the briefing it concerns, each with
-the time it was said, and nothing from other topics. `/new` clears it and any
-question waiting for a yes. A provider change clears it for good: nothing carries
-to another provider, even back again, and a change of the model setting made
-outside the chat does the same. The model check runs the tool cases, the routing
-policy (code, no model) and three tool-free chat cases through the same renderer and
-instructions chat uses, with its own output cap for each kind so the whole run
-stays under the trial limit; a change to any of them means each model passes its
+Like any chat with a running context, every message carries the recent exchanges and the
+newest briefing of the last day, and the model judges what matters. The conversation
+keeps 12 exchanges for 24 hours, on disk so a restart keeps them (`TUBER_CHAT_MEMORY=ram`
+keeps them in memory only). A request carries at most 8 KiB of it, each turn with the time
+it was said. A reply to one of Tuber's answers also names that answer. What a request
+saved or looked up stays as its title, version, date, advisory numbers and link, never
+a summary. `/new` clears it and any question waiting for a yes. A provider change clears
+it for good: nothing carries to another provider, even back again, and a change of the
+model setting made outside the chat does the same. The model check runs the tool cases,
+the routing policy (code, no model) and three tool-free chat cases through the same
+renderer and instructions chat uses, with its own output cap for each kind so the whole
+run stays under the trial limit; a change to any of them means each model passes its
 check again.
 
 ## Skills

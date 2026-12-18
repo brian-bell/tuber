@@ -14,6 +14,7 @@ import { formatImport, type Importer } from "./importer.js";
 import type { BriefingSnapshot, Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { chatTurn } from "./chat/answer.js";
+import { factsReply } from "./chat/facts.js";
 import { pickOffered, render, select } from "./chat/context.js";
 import { ChatMemory } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
@@ -412,12 +413,26 @@ export class Bot {
     // Nothing said under another provider is carried to this one, even after a restart or a switch back.
     const scope = chatScope(config, ledger, message.chat.id, spec.provider);
     this.memory.scope(scope);
-    // A request to act goes to the model that has tools, with that one message.
-    if (isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) return { text: await runTurn(this.model(spec), this.agentDeps(typed), text) };
+    // A request to act goes first to the model that has tools, with that one message. When it
+    // calls no tool the message was not one, and the same message goes on to the chat.
+    if (isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
+      const facts: string[] = [];
+      const done = await runTurn(this.model(spec), this.agentDeps(typed), text, facts);
+      if (done !== undefined) return { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage) } : {}) };
+    }
     return this.converse(message, text, spec, scope, typed, waiting);
   }
 
-  // The conversation: no tools, and only the context chosen for this message.
+  // What Tuber saved or looked up, as the facts a later question may lean on: the person's own message
+  // and titles, versions, dates, advisory numbers and links, never a summary or a question waiting for yes.
+  private rememberFacts(message: TelegramMessage, text: string, facts: string[], replyMessage: number): void {
+    const chatId = message.chat.id;
+    const now = this.now;
+    const topic = this.memory.topics(chatId, now)[0]?.id ?? this.memory.openTopic(chatId, "chat", null, now);
+    this.memory.record(chatId, topic, { userMessage: message.message_id, replyMessage, user: text, reply: factsReply(facts), at: now }, now);
+  }
+
+  // The conversation: no tools, and the recent conversation with the newest briefing.
   private async converse(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean, waiting: Waiting | undefined): Promise<Answer> {
     const { ledger } = this.deps;
     const now = this.now;
@@ -444,7 +459,7 @@ export class Bot {
         // A yes or no that continues no conversation, with no question waiting for it, is not part
         // of one; neither is what was forwarded or composed by an inline bot: it is not their typing.
         if (!typed || (chosen.topic === null && CONFIRMATION.test(said.trim()))) return;
-        const topic = chosen.topic ?? this.memory.openTopic(chatId, chosen.kind, chosen.snapshot?.messageId ?? null, now);
+        const topic = chosen.topic ?? this.memory.openTopic(chatId, chosen.kind, chosen.kind === "briefing" ? chosen.snapshot?.messageId ?? null : null, now);
         this.memory.record(chatId, topic, { userMessage: message.message_id, replyMessage, user: said, reply, at: now }, now);
       },
     };

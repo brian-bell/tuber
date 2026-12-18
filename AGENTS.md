@@ -28,15 +28,20 @@ the tests; `npm run build` only builds.
   Lookups (`latest_version`, `release_notes`, `advisories`) are answered as code
   wrote them; the tool route's model sees only identifiers, titles, versions, dates and links.
 - yt-dlp, Deno and ffmpeg run with no token or key in their environment.
-- Chat has two routes. A message that asks Tuber to act goes to the tool route,
-  whose model sees only that one message: no earlier turn, briefing text or
-  confirmation. Every other message goes to the chat route, whose model has no
-  tools and sees only recalled context that code chose: the turns of one topic and
-  the delivered briefing it concerns (its claims and recorded source outcomes, never
-  fetched bodies), each with when it was observed, at most 8 KiB. Context is kept for
-  12 exchanges and 24 hours, scoped to one provider: `/new` and a provider change
+- Chat has two routes. A message that may ask Tuber to act or look up a project goes
+  first to the tool route, whose model sees only that one message: no earlier turn,
+  briefing text or confirmation. When that model calls no tool, the same message goes
+  on to the chat route. Every other message goes there directly. The chat route's model
+  has no tools and sees only recalled context that code chose: the recent exchanges
+  and the newest delivered briefing (its claims and recorded source outcomes, never
+  fetched bodies), each with when it was observed, at most 8 KiB; code names only what
+  a message names exactly (a reply's target, a briefing by name or day). Context is kept
+  for 12 exchanges and 24 hours, scoped to one provider: `/new` and a provider change
   clear it, and nothing carries to another provider. A yes or no that answers a
-  confirmation question is never kept as conversation.
+  confirmation question is never kept as conversation. What a request saved or looked
+  up is kept as the owner's message plus the titles, versions, dates, advisory numbers
+  and links code wrote from the tool's result, never a summary, article text or a
+  question waiting for a yes.
 - Inbox items are never promoted by the agent.
 - A web page is opened only by the browser service, never in the process that
   holds the tokens.

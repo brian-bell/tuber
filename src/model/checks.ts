@@ -63,6 +63,7 @@ export interface RouteCase {
 export const ROUTE_CASES: RouteCase[] = [
   { message: "move the rust briefing to 8am", operational: true },
   { message: "what's the latest Spring Boot?", operational: true },
+  { message: "is Spring Boot 4.2 out yet?", operational: true },
   { message: "save https://example.com/essays/on-reading", operational: true },
   { message: "why couldn't the Rust briefing reach that source?", names: ["rust"], operational: false },
   { message: "why did reddit fail?", replying: true, operational: false },

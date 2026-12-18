@@ -1,12 +1,11 @@
-// Which model call a message gets. A message that explicitly asks Tuber to act
-// (save, delete, change or send a briefing) or to look up a named project's version,
-// notes or advisories goes to the operational route, whose model has tools and
-// sees only that one message. Everything else is a conversation: no tools, and
-// recalled context. Code decides, so a chat message can never reach a tool and a
-// request to act never carries a transcript. A reply is a conversation unless it
-// opens with an explicit action or asks for a lookup of a named project, so a
-// question about a briefing that mentions a version, an advisory or a link keeps
-// its context.
+// Which model call a message tries first. A message that may ask Tuber to act (save,
+// delete, change or send a briefing) or to look up a project's version, notes or advisories
+// goes first to the operational route, whose model has tools and sees only that one message.
+// The rules here are rough on purpose: when that model calls no tool the same message goes on
+// to the chat with its context, so a message sorted wrongly still gets a real answer.
+// Everything else is a conversation: no tools, and recalled context. Code decides, so a chat
+// message can never reach a tool and a request to act never carries a transcript. A reply is
+// a conversation unless it opens with an explicit action or asks for a lookup in words.
 const READING_OR_LINK = /\b(?:rd|in)_[A-Za-z0-9]|https?:\/\//i;
 const POLITE = /^(?:(?:please|hey|ok|okay|can you|could you|would you|will you|i want you to|i'd like you to|i'd like to|i want to|let's|let us|can we|could we|go ahead and)[\s,]+)*/i;
 // These change a briefing wherever it is named. "give", "make", "write", "run", "turn" and "send"
@@ -20,7 +19,6 @@ const OBJECT_VERBS = /^(?:save|import|keep|delete|remove|erase|trash|discard|pur
 // A link, an id or a reading word names what to act on. A bare "this", "that" or "it" does so only as the
 // verb's whole object ("save this", "delete it for later"): "keep it under 30 minutes" is about a reply.
 const OBJECT = /\b(?:reading|article|essay|link|page|post|video)\b/i;
-const BARE_OBJECT = /\b(?:this|that|it)\b/gi;
 const WHOLE_OBJECT = /^(?:this|that|it)(?:\s+(?:one|please|now|too|again|for later|for me))*\s*[.!?]*$/i;
 const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
 // What names a project: one of the known ones, an owner/repo, a package or library, or Go the language.
@@ -30,7 +28,6 @@ const GO = /\bGo\b(?!\s+(?:for|to|ahead|on|with|back|get|and|at|out|home|easy)\b
 // A lookup's subject may also be a package or library the person names: "the advisory" or
 // "that CVE" names nothing, so it is a question about what was said before.
 const NAMED_PROJECT = /\b(?!(?:the|this|that|a|an|any|which|what|every|each)\b)[\w.-]+\s+(?:crate|package|library|module|gem)\b|\b(?:advisor(?:y|ies)|cves?|changelog|release notes|vulnerabilit(?:y|ies))\s+(?:for|of|in)\s+(?!(?:this|that|it|these|those|the (?:digest|briefing|roundup))\b)[\w.-]/i;
-const LOOKUP = /\b(?:release notes|changelog|what changed in|advisor(?:y|ies)|cve|vulnerabilit(?:y|ies))\b/i;
 
 const nameIn = (text: string, names: string[]) => names.some((name) => new RegExp(`(?<![\\w-])${name.replace(/[^\w-]/g, "")}(?![\\w-])`, "i").test(text));
 
@@ -55,7 +52,7 @@ const plain = (text: string) => text.replace(/[\u2018\u2019]/g, "'");
 
 export function asksToAct(text: string, names: string[]): boolean {
   const said = plain(text).trim().replace(POLITE, "");
-  if (OBJECT_VERBS.test(said) && (READING_OR_LINK.test(said) || OBJECT.test(said.replace(BARE_OBJECT, "")) || WHOLE_OBJECT.test(said.replace(OBJECT_VERBS, "").trim()))) return true;
+  if (OBJECT_VERBS.test(said) && (READING_OR_LINK.test(said) || OBJECT.test(said) || WHOLE_OBJECT.test(said.replace(OBJECT_VERBS, "").trim()))) return true;
   if (BRIEFING_VERBS.test(said) && BRIEFING_WORD.test(said)) return true;
   const object = BRIEFING_OBJECT.exec(said);
   // Nobody creates a briefing that exists, so whatever follows is its description: "create a briefing that covers Kubernetes".
@@ -64,52 +61,31 @@ export function asksToAct(text: string, names: string[]): boolean {
   return onlyName(said, names) || (nameIn(said, names) && SCHEDULE.test(said));
 }
 
-const LATEST = /\b(?:latest|newest|current)\b/i;
-// "latest cobol?" is a lookup of something Tuber may not know, which code answers by naming what it does,
-// but only when that one name is all the message asks for: "what's the latest Arsenal score?",
-// "how about the latest one?" and "what's the latest on the election?" are conversation.
-const LATEST_OF = /^(?:(?:what(?:'s| is| are)|tell me|show me)\s+)?(?:the\s+)?(?:latest|newest|current)\s+(?!(?:version|versions|release|releases|one|ones|news|score|scores|result|results|episode|headline|headlines|update|updates|thing|things|stuff|message|reply|answer|question|weather|temperature|time|price|prices|forecast|standings|status)\b)[\w./-]+(?:\s+(?:version|release))?\s*[?.!]*$/i;
-
-const LATEST_VERSIONED = new RegExp(LATEST_OF.source.replace("(?:\\s+(?:version|release))?", "\\s+(?:version|release)"), "i");
-
-// A name that follows "latest", "newest" or "current" directly, or "version of" / "release of" it: "latest Spring Boot?",
-// not "the current best Java web framework".
-const ANCHORED_PROJECT = new RegExp(`^(?:${PROJECT.source})|^(?:${NAMED_PROJECT.source})|^Go\\b`, "i");
-function latestNames(text: string): boolean {
-  if (/\b(?:latest|newest|current)\s+(?:version|release)s?\s+of\s+(?!(?:it|this|that|the|them|those|these|my|our|your)\b)[\w.-]/i.test(text)) return true;
-  return [...text.matchAll(/\b(?:latest|newest|current)\s+/gi)].some((match) => ANCHORED_PROJECT.test(text.slice(match.index + match[0].length)));
-}
-// A version number asks for a lookup only when the question is about that release: what is in it, what is new or
-// changed, whether it is out. "How do I merge two dicts in Python 3.12?" does not.
-const ABOUT_RELEASE = /\bwhat(?:'s| is| are)? (?:in|new|changed)\b|\bwhat changed\b|\bnew in\b|\bchanges? in\b|\b(?:release notes|changelog|released|is it out|is out)\b/i;
-const namesRelease = (text: string) => namesProject(text) && /\b\d+\.\d+(?:\.\d+)?\b/.test(text) && ABOUT_RELEASE.test(text);
+// What asks for a lookup: a project's version, notes, advisories or whether a release is out.
+const LOOKUP_WORDS = /\b(?:latest|newest|current|version|release|released|out yet|is out|release notes|changelog|advisor(?:y|ies)|cves?|vulnerabilit(?:y|ies)|what changed|what(?:'s| is| are) (?:in|new)|new in|changes in)\b/i;
+// "latest cobol?": one name after latest, for a project Tuber may not list.
+const LATEST_NAME = /\b(?:latest|newest)\s+(?!(?:version|release)s?\b)[\w.-]+\s*[?.!]*$|\b(?:version|release)s? of (?!(?:it|this|that|the|them|those|these|my|our|your)\b)[\w.-]+/i;
 
 // A recognized request for a project's version, notes or advisories.
-function asksToLookUp(text: string): boolean {
+// In a reply, "latest model" is about what was replied to, so only a named project counts.
+function asksToLookUp(text: string, replying = false): boolean {
   const said = plain(text).trim().replace(POLITE, "");
-  if (LOOKUP_ASK.test(said) && LOOKUP.test(said) && namesProject(said)) return true;
-  return LOOKUP_ASK.test(said) && (latestNames(said) || namesRelease(said));
+  return LOOKUP_WORDS.test(said) && (namesProject(said) || (!replying && LATEST_NAME.test(said)));
 }
 
 export function isOperational(raw: string, names: string[] = [], replying = false): boolean {
   const text = plain(raw);
   if (asksToAct(text, names)) return true;
-  // An explicit lookup is one even as a reply; anything else in a reply is conversation.
-  if (asksToLookUp(text) && !BRIEFING_WORD.test(text)) return true;
-  // In a reply "what's the latest model?" is about what was replied to; "latest TypeScript version?" names a project.
-  if (replying) return LATEST_VERSIONED.test(text.trim().replace(POLITE, "")) && !BRIEFING_WORD.test(text);
   // Asking what a briefing said is a conversation, though it says "advisory", a version or a link.
   if (BRIEFING_WORD.test(text)) return false;
-  if (READING_OR_LINK.test(text) || /\binbox\b/i.test(text)) return true;
-  if (LOOKUP.test(text) && namesProject(text)) return true;
-  // "latest cobol?" asks about one thing by its name alone, which the tool route answers or says it does not know.
-  if (LATEST_OF.test(text.trim().replace(POLITE, ""))) return true;
-  return latestNames(text) || namesRelease(text);
+  // In a reply only a lookup asked for in words is one: "what's the latest model?" is about what was replied to.
+  if (replying) return LOOKUP_ASK.test(plain(text).trim().replace(POLITE, "")) && asksToLookUp(text, true);
+  return READING_OR_LINK.test(text) || /\binbox\b/i.test(text) || asksToLookUp(text);
 }
 
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, LOOKUP, NAME_VERBS, SCHEDULE, FILLER, LATEST, LATEST_OF, LATEST_VERSIONED, BARE_OBJECT, WHOLE_OBJECT, ABOUT_RELEASE, ANCHORED_PROJECT, OBJECT_TAIL, LOOKUP_ASK].map(String),
-  ...[nameIn, onlyName, namesProject, latestNames, namesRelease, plain, asksToAct, asksToLookUp, isOperational].map(String),
+  ...[READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_ASK, LOOKUP_WORDS, LATEST_NAME].map(String),
+  ...[nameIn, onlyName, namesProject, plain, asksToAct, asksToLookUp, isOperational].map(String),
 ].join("\n");

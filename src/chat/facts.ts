@@ -1,0 +1,33 @@
+// What the chat remembers of a request that Tuber acted on or looked up: titles, versions,
+// dates, advisory numbers and links, written by code from what a tool returned. Release-note
+// summaries, article text and any question waiting for a yes are never in it.
+import { publicReadingUrl } from "../importer.js";
+
+const text = (value: unknown): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 200) : "");
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+const field = (value: unknown, name: string): unknown => (value && typeof value === "object" ? (value as Record<string, unknown>)[name] : undefined);
+const day = (value: unknown): string => text(value).slice(0, 10);
+
+export function versionFacts(rows: unknown): string[] {
+  return list(rows).map((row) => `${text(field(row, "label"))} ${text(field(row, "value"))}${day(field(row, "date")) ? ` (${day(field(row, "date"))})` : ""} ${text(field(row, "url"))}`.trim());
+}
+
+export function notesFacts(notes: unknown): string[] {
+  const date = day(field(notes, "date"));
+  return [`${text(field(notes, "label"))} ${text(field(notes, "version"))}: ${text(field(notes, "title"))}${date ? ` (${date})` : ""} ${text(field(notes, "link"))}`.trim()];
+}
+
+export function advisoryFacts(result: unknown): string[] {
+  return list(field(result, "advisories")).slice(0, 5).map((entry) => `${list(field(entry, "ids")).map(text).filter(Boolean).join(", ")}: ${text(field(entry, "title"))}${day(field(entry, "date")) ? ` (${day(field(entry, "date"))})` : ""} ${text(field(entry, "link"))}`.trim());
+}
+
+export function savedFacts(result: { title?: string | undefined; status: string; publicUrl: string }): string[] {
+  return [`Saved${result.title ? ` "${text(result.title)}"` : ""} (${result.status}) ${result.publicUrl}`];
+}
+
+export function readingFacts(baseUrl: string, id: string, reading: unknown): string[] {
+  return [`Reading${text(field(reading, "title")) ? ` "${text(field(reading, "title"))}"` : ""} (${text(field(reading, "status"))}) ${publicReadingUrl(baseUrl, id)}`];
+}
+
+// The line a remembered exchange carries as Tuber's side.
+export const factsReply = (facts: string[]): string => `(Tuber ran a tool for this and recorded only these facts)\n${facts.slice(0, 8).join("\n")}`.slice(0, 1500);

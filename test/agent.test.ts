@@ -6,7 +6,9 @@ import { runTurn, type AgentDeps } from "../src/model/agent.js";
 import { BriefingChat } from "../src/briefings/chat.js";
 import { ChangeGate } from "../src/briefings/gate.js";
 import { ledger, Library } from "./fakes.js";
-import { callsThenSays } from "./models.js";
+import { MockLanguageModelV4 } from "ai/test";
+import { advisoryFacts, notesFacts, versionFacts } from "../src/chat/facts.js";
+import { callsThenSays, says } from "./models.js";
 
 // Intent: the spec, the model gets "fixed tools only" (no shell, no
 // send, no promote), "text never passes through the model", and the remit's rule
@@ -64,4 +66,29 @@ test("an import the model asked for is answered with the link the code built", a
   const reply = await runTurn({ model, reasoning: "low" }, deps(new Library()), `keep ${url} for me`);
 
   assert.equal(reply, "[How to do great work](https://readinglite.ai/readings/rd_new1)\nPick work you are curious about.");
+});
+
+// Intent: the captain's answer "Pass it to the chat; let more messages try tools first": a turn in which the model calls no tool has no answer of its own.
+test("a turn with no tool call has no answer, so the caller can hand the message to the chat", async () => {
+  const model = new MockLanguageModelV4({ doGenerate: async () => says("I have no tool for that.") });
+
+  assert.equal(await runTurn({ model, reasoning: "low" }, deps(new Library()), "latest cobol?"), undefined);
+});
+
+// Intent: the captain's answer "Remember titles, versions, dates, advisory numbers and links for a day": only code-written facts are collected, never an excerpt.
+test("a saved link leaves its title, status and link as facts and none of its excerpt", async () => {
+  const url = "https://paulgraham.com/greatwork.html";
+  const facts: string[] = [];
+
+  await runTurn({ model: callsThenSays("import_url", { url }, "Saved."), reasoning: "low" }, deps(new Library()), `keep ${url} for me`, facts);
+
+  assert.equal(facts.length, 1);
+  assert.match(facts[0]!, /^Saved "How to do great work" \(\w+\) https:\/\/readinglite\.ai\/readings\/rd_new1$/);
+  assert.doesNotMatch(facts.join("\n"), /curious/);
+});
+
+test("lookup results become facts of version, date and link, or advisory numbers, never a summary", () => {
+  assert.deepEqual(versionFacts([{ label: "Spring Boot", value: "4.2.0", date: "2026-11-19T22:00:24.000Z", url: "https://github.com/spring-projects/spring-boot/releases/tag/v4.2.0" }]), ["Spring Boot 4.2.0 (2026-11-19) https://github.com/spring-projects/spring-boot/releases/tag/v4.2.0"]);
+  assert.deepEqual(notesFacts({ label: "Claude Code", version: "2.1.0", title: "v2.1.0", date: "2026-12-01T00:00:00Z", link: "https://github.com/anthropics/claude-code/releases/tag/v2.1.0", text: "Breaking: the old flag is gone." }), ["Claude Code 2.1.0: v2.1.0 (2026-12-01) https://github.com/anthropics/claude-code/releases/tag/v2.1.0"]);
+  assert.deepEqual(advisoryFacts({ advisories: [{ ids: ["RUSTSEC-2021-0072", "GHSA-xxxx"], title: "Task dropped in wrong thread", date: "2021-07-07", link: "https://rustsec.org/advisories/RUSTSEC-2021-0072.html" }], notReached: [] }), ["RUSTSEC-2021-0072, GHSA-xxxx: Task dropped in wrong thread (2021-07-07) https://rustsec.org/advisories/RUSTSEC-2021-0072.html"]);
 });
