@@ -268,9 +268,17 @@ test("a request to explain a configured briefing gets no acting tools, and a sch
   assert.ok(model.doGenerateCalls.some((call) => call.tools?.length));
   assert.match(question, /8/);
 
-  const scoped = modelThat(["propose_briefing_change", { action: "set_scope", name: "rust", scope: "async programming" }]);
-  await setup(scoped).say("Change Rust scope to include async programming");
-  assert.ok(scoped.doGenerateCalls.some((call) => call.tools?.length));
+  for (const [said, name, scope] of [["Change Rust scope to include async programming", "rust", "async programming"], ["Change Rust scope to testing and benchmarking", "rust", "testing and benchmarking"], ["Change claude-code scope to include async programming", "claude-code", "async programming"]] as const) {
+    const scoped = modelThat(["propose_briefing_change", { action: "set_scope", name, scope }]);
+    const w = setup(scoped);
+    const before = (w.store.seedBriefings(DEFAULT_BRIEFINGS, "2026-12-23"), w.store.briefings()).find((def) => def.name === name)!.scope;
+    const asked = await w.say(said);
+    assert.ok(scoped.doGenerateCalls.some((call) => call.tools?.length), said);
+    assert.match(asked, /Reply yes/, said);
+    assert.equal(w.store.briefings().find((def) => def.name === name)!.scope, before, said);
+    await w.say("yes");
+    assert.equal(w.store.briefings().find((def) => def.name === name)!.scope, scope, said);
+  }
 });
 
 test("an added briefing needs a day and a time, and reads the topic's community sources", async () => {

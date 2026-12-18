@@ -1335,6 +1335,9 @@ test("an explanation of a briefing is a conversation with no acting tool, and a 
   assert.equal(asksToAct("Start to summarize rust every day", ["rust"]), false);
   assert.equal(asksToAct("Start Rust programming by explaining ownership now", ["rust"]), false);
   assert.equal(asksToAct("move Rust to 8am", ["rust"]), true);
+  assert.equal(asksToAct("Change Rust scope to testing and benchmarking", ["rust"]), true);
+  assert.equal(asksToAct("Change claude-code scope to include async programming", ["claude-code"]), true);
+  assert.equal(asksToAct("Start by explaining the claude-code briefing now", ["claude-code"]), false);
   assert.equal(asksToAct("Change Rust scope to include async programming", ["rust"]), true);
   assert.equal(asksToAct("pause the daily briefing", ["rust"]), true);
   assert.equal(asksToAct("move the briefing to 8am", ["rust"]), true);

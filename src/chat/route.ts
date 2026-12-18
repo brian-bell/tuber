@@ -29,15 +29,18 @@ const WHOLE_OBJECT = /^(?:this|that|it)(?:\s+(?:one|please|now|too|again|for lat
 const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
 // The verb governs the briefing when only plain words stand between them ("add the rust feed at example.org to the rust briefing"),
 // not when a preposition or a second verb does: "start by explaining the Rust briefing".
-const NOT_OBJECT_WORD = /^(?:by|how|why|what|when|whether|if|about|from|so|and|then|explain|summari[sz]e|describe|show|tell|read|list|review|understand|check|see|look|learn|compare|analy[sz]e|discuss|outline)$|(?<!morn|even)ing$/i;
+const EXPLAINING = "explain|summari[sz]e|describe|show|tell|read|list|review|understand|check|see|look|learn|compare|analy[sz]e|discuss|outline";
+const NOT_OBJECT_WORD = new RegExp(`^(?:by|how|why|what|when|whether|if|about|from|so|and|then|${EXPLAINING})$|(?<!morn|even)ing$`, "i");
+// "to" asks for an explanation only before one of these verbs; "to testing and benchmarking" is a scope value.
+const EXPLAINING_VERB = new RegExp(`^(?:${EXPLAINING})$`, "i");
 // Only the words between the verb and the briefing's name tell what the verb governs; what follows the name is the change asked for
-// ("change Rust scope to include async programming"). After the name, "by" or "to" followed by an explaining word still makes the
+// ("change Rust scope to include async programming"). After the name, "by" followed by an explaining word, or "to" followed by an explaining verb, still makes the
 // request an explanation: "start Rust programming by explaining ownership now".
 const explains = (said: string, names: string[]): boolean => {
-  const words = said.split(/\s+/).slice(1).map((word) => word.replace(/[^\w']/g, ""));
+  const words = said.split(/\s+/).slice(1).map((word) => word.replace(/[^\w'-]/g, ""));
   const at = words.findIndex((word) => nameIn(word, names));
   const before = words.slice(0, at >= 0 ? at : words.length);
-  const purpose = words.some((word, i) => /^(?:by|to)$/i.test(word) && NOT_OBJECT_WORD.test(words[i + 1] ?? ""));
+  const purpose = words.some((word, i) => (/^by$/i.test(word) && NOT_OBJECT_WORD.test(words[i + 1] ?? "")) || (/^to$/i.test(word) && EXPLAINING_VERB.test(words[i + 1] ?? "")));
   return purpose || before.some((word) => NOT_OBJECT_WORD.test(word));
 };
 function governsBriefing(said: string): boolean {
@@ -174,7 +177,7 @@ export function mayAct(raw: string, names: string[] = []): boolean {
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, NOT_OBJECT_WORD, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
+  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, NOT_OBJECT_WORD, EXPLAINING_VERB, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
   String(terms), [...STOP].sort().join(" "),
   ...[explains, governsBriefing, nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
 ].join("\n");
