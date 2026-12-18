@@ -258,6 +258,10 @@ test("a request to explain a configured briefing gets no acting tools, and a sch
   await setup(explained).say("Start by explaining the Rust briefing now");
   assert.ok(explained.doGenerateCalls.length > 0);
   assert.equal(explained.doGenerateCalls.filter((call) => call.tools?.length).length, 0);
+  const named = new MockLanguageModelV4();
+  await setup(named).say("Start Rust programming by explaining ownership now");
+  assert.ok(named.doGenerateCalls.length > 0);
+  assert.equal(named.doGenerateCalls.filter((call) => call.tools?.length).length, 0);
 
   const model = modelThat(["propose_briefing_change", { action: "set_time", name: "rust", time: "8am" }]);
   const question = await setup(model).say("move Rust to 8am");

@@ -31,11 +31,14 @@ const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
 // not when a preposition or a second verb does: "start by explaining the Rust briefing".
 const NOT_OBJECT_WORD = /^(?:by|how|why|what|when|whether|if|about|from|so|and|then|explain|summari[sz]e|describe|show|tell|read|list|review|understand|check|see|look|learn|compare|analy[sz]e|discuss|outline)$|(?<!morn|even)ing$/i;
 // Only the words between the verb and the briefing's name tell what the verb governs; what follows the name is the change asked for
-// ("change Rust scope to include async programming").
+// ("change Rust scope to include async programming"). After the name, "by" or "to" followed by an explaining word still makes the
+// request an explanation: "start Rust programming by explaining ownership now".
 const explains = (said: string, names: string[]): boolean => {
-  const words = said.split(/\s+/).slice(1);
+  const words = said.split(/\s+/).slice(1).map((word) => word.replace(/[^\w']/g, ""));
   const at = words.findIndex((word) => nameIn(word, names));
-  return words.slice(0, at >= 0 ? at : words.length).some((word) => NOT_OBJECT_WORD.test(word.replace(/[^\w']/g, "")));
+  const before = words.slice(0, at >= 0 ? at : words.length);
+  const purpose = words.some((word, i) => /^(?:by|to)$/i.test(word) && NOT_OBJECT_WORD.test(words[i + 1] ?? ""));
+  return purpose || before.some((word) => NOT_OBJECT_WORD.test(word));
 };
 function governsBriefing(said: string): boolean {
   const words = said.split(/\s+/).slice(1);
