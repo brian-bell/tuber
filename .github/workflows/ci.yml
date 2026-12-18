@@ -33,15 +33,16 @@ jobs:
       # Generated code runs under the skill unit's directives through a per-user systemd, and hosted CI fails
       # rather than run it as a plain child, so the runner needs one that can make a mount namespace. The runner's
       # default policy refuses user namespaces to unprofiled programs (the unit's mount directives fail with status 226),
-      # so the profile below lets only systemd's manager and sandbox executor make them; the runner-wide setting is untouched.
-      # The unit's payload moves to a second enforced profile that lacks that permission (px), and the last probe,
-      # run with the unit's NoNewPrivileges, fails the step unless the payload's label is that second profile.
+      # so a profile selected only for this account's user manager (a drop-in on user@UID.service, not a path attachment, so no other
+      # systemd on the machine is affected) allows them. The sandbox executor inherits it, and the unit's payload is stacked with a
+      # second profile that denies them (stacking keeps the setup label, which NoNewPrivileges requires). The last probe, run with
+      # the unit's NoNewPrivileges, fails the step unless the payload's label includes that denial. The runner-wide setting is untouched.
       - name: Start a user systemd manager
         run: |
           sudo apparmor_parser -r <<'PROFILE'
           abi <abi/4.0>,
           include <tunables/global>
-          profile tuber-ci-systemd-payload flags=(attach_disconnected) {
+          profile tuber-ci-systemd-nouserns flags=(attach_disconnected) {
             capability,
             network,
             unix,
@@ -54,8 +55,9 @@ jobs:
             pivot_root,
             /** rwlkm,
             /** ix,
+            deny userns,
           }
-          profile tuber-ci-systemd-sandbox /usr/lib/systemd/{systemd,systemd-executor} {
+          profile tuber-ci-systemd-sandbox flags=(attach_disconnected) {
             userns,
             capability,
             network,
@@ -69,9 +71,12 @@ jobs:
             pivot_root,
             /** rwlkm,
             /usr/lib/systemd/systemd-executor ix,
-            /** px -> tuber-ci-systemd-payload,
+            /** px -> &tuber-ci-systemd-nouserns,
           }
           PROFILE
+          sudo mkdir -p "/etc/systemd/system/user@$(id -u).service.d"
+          printf '[Service]\nAppArmorProfile=tuber-ci-systemd-sandbox\n' | sudo tee "/etc/systemd/system/user@$(id -u).service.d/apparmor.conf" >/dev/null
+          sudo systemctl daemon-reload
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
@@ -81,7 +86,7 @@ jobs:
           "${sandbox[@]}" /usr/bin/true
           label="$("${sandbox[@]}" /usr/bin/cat /proc/self/attr/current)"
           echo "payload profile: $label"
-          case "$label" in *tuber-ci-systemd-payload*) ;; *) echo "the sandboxed payload is not in the profile without user namespaces"; exit 1;; esac
+          case "$label" in *tuber-ci-systemd-nouserns*) ;; *) echo "the sandboxed payload is not stacked with the profile that denies user namespaces"; exit 1;; esac
 
       - name: Build and run tests
         run: npm test
