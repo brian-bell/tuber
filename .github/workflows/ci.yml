@@ -33,7 +33,7 @@ jobs:
       # Generated code runs under the skill unit's directives through a per-user systemd, and hosted CI fails
       # rather than run it as a plain child, so the runner needs one that can make a mount namespace. The runner's
       # default policy refuses user namespaces to unprofiled programs (the unit's mount directives fail with status 226),
-      # so a profile selected only for this account's user manager (a drop-in on user@UID.service that starts the manager through aa-exec, which replaces the label where the unit's own AppArmorProfile= stacks it on unconfined and keeps the restriction, and not a path attachment, so no other
+      # so a profile selected only for this account's user manager (a drop-in on user@UID.service that starts the manager through aa-exec with CAP_MAC_ADMIN, dropped again by setpriv before the manager runs: the kernel stacks an unprivileged change onto unconfined, which keeps the restriction. It is not a path attachment, so no other
       # systemd on the machine is affected) allows them. The sandbox executor inherits it, and the unit's payload is stacked with a
       # second profile that denies them (stacking keeps the setup label, which NoNewPrivileges requires). The manager is restarted
       # so it starts under the profile, and the step fails unless its live label and the payload's label, read with the unit's
@@ -72,12 +72,14 @@ jobs:
             pivot_root,
             /** rwlkm,
             /usr/lib/systemd/systemd-executor ix,
+            /usr/lib/systemd/systemd ix,
+            /usr/bin/setpriv ix,
             /** px -> tuber-ci-systemd-sandbox//&tuber-ci-systemd-nouserns,
           }
           PROFILE
           sudo mkdir -p "/etc/systemd/system/user@$(id -u).service.d"
           command -v aa-exec
-          printf '[Service]\nExecStart=\nExecStart=%s -p tuber-ci-systemd-sandbox -- /usr/lib/systemd/systemd --user\n' "$(command -v aa-exec)" | sudo tee "/etc/systemd/system/user@$(id -u).service.d/apparmor.conf" >/dev/null
+          printf '[Service]\nAmbientCapabilities=CAP_MAC_ADMIN\nExecStart=\nExecStart=%s -p tuber-ci-systemd-sandbox -- /usr/bin/setpriv --inh-caps=-all --ambient-caps=-all /usr/lib/systemd/systemd --user\n' "$(command -v aa-exec)" | sudo tee "/etc/systemd/system/user@$(id -u).service.d/apparmor.conf" >/dev/null
           sudo systemctl daemon-reload
           sudo loginctl enable-linger "$USER"
           sudo systemctl restart "user@$(id -u).service"
@@ -104,7 +106,6 @@ jobs:
           uname -r; systemctl --version | head -1; apparmor_parser --version | head -1
           sudo cat /sys/kernel/security/apparmor/profiles | grep -E 'tuber|unprivileged' || true
           sudo aa-exec -p tuber-ci-systemd-sandbox -- cat /proc/self/attr/current || true
-          sudo aa-exec -s -p tuber-ci-systemd-nouserns -- cat /proc/self/attr/current || true
           sudo -u "$USER" aa-exec -p tuber-ci-systemd-sandbox -- cat /proc/self/attr/current || true
           systemctl cat "user@$(id -u).service" | grep -E 'ExecStart|AppArmor' || true
           sudo dmesg | grep -i apparmor | tail -15 || true
