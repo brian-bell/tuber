@@ -39,7 +39,9 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
   with no model. See [Skills](#skills).
 
 - Six technical briefings a week arrive in the chat on their own, Monday to
-  Saturday at about 7:00 AM New York time. See [Briefings](#briefings).
+  Saturday at about 7:00 AM New York time. `/brief` lists, runs and changes them, and
+  plain words such as "move Rust to 8am" ask to; "latest Spring Boot?" looks up a
+  version. See [Briefings](#briefings).
 
 The bot answers only your Telegram account, in your private chat with it.
 
@@ -108,7 +110,44 @@ is late 30 minutes after a slot that nothing was sent for. A briefing's outcome 
 or a slot was missed) or `failed` (nothing could be sent). A community site
 refusing a request is counted as not reached and does not make a run partial.
 Claude Code's briefing reads its GitHub releases, which carry the same text as
-`CHANGELOG.md`. Changing a briefing from chat is not built yet.
+`CHANGELOG.md`.
+
+### From Telegram
+
+Fixed `/brief` commands use no model:
+
+| Command | Does |
+| --- | --- |
+| `/brief list` | each briefing, whether it is on, its time, the next one and the last sent |
+| `/brief show <name>` | its scope and sources; `/brief log <name>` lists what it last covered |
+| `/brief run <name>` | sends it now, logs it and records the run like the timer's |
+| `/brief time <name> <day> <h:mm am\|pm>` | moves it, for example `/brief time rust wed 8:00 am`; the day may be left out |
+| `/brief on <name>`, `/brief off <name>` | turns it on or off |
+| `/brief source add <name> <address> [label]`, `/brief source remove <name> <source>` | edits its sources |
+| `/brief scope <name> <words>` | changes what it covers |
+| `/brief remove <name>` | asks, and removes it only after your yes |
+
+Or say it: "move Rust to 8am", "add a Sunday Python briefing", "send me the Go
+briefing", "latest Spring Boot?", "what changed in Claude Code's newest release?",
+"advisories for tokio". Plain words about a change go through the model's
+`propose_briefing_change`, which shows the change before and after and does
+nothing until your next message, typed by you, says yes. A forwarded or inline-bot
+message can neither propose a change nor confirm one, and cannot send a briefing.
+A topic with no briefing is drafted as a one-off, asked about, and run once after
+yes; it is not saved.
+
+A source is saved only when it is an https feed or a GitHub project on a public
+host (loopback, private and link-local addresses are refused, redirects included)
+and it answers with dated items. A one-off or a new briefing also reads Hacker
+News and new GitHub repositories about its topic.
+
+`latest_version` (JDK, Go, Rust, Spring projects, Claude Code, Codex, or any GitHub
+`owner/name`), `release_notes` (summarized by the same tool-less writer and
+checked the same way) and `advisories` (GitHub advisories, OSV, the Go
+vulnerability database and RustSec) reply as code wrote them, with links. The
+chat model is told only identifiers, titles, versions, dates and links. The
+check set has a case for each new tool, so each model passes its check again
+after this update.
 
 ## Skills
 

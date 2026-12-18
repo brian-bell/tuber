@@ -5,7 +5,7 @@ import { Bot } from "./bot.js";
 import { DEFAULT_BRIEFINGS } from "./briefings/defaults.js";
 import { plan, runDue, runNow, compose, type BriefDeps } from "./briefings/run.js";
 import { etParts, WEEKDAYS } from "./briefings/time.js";
-import { modelWriter } from "./briefings/writer.js";
+import { briefingWriter } from "./briefings/model.js";
 import { setupBuild } from "./build/setup.js";
 import { loadConfig, type Config } from "./config.js";
 import { DeleteGate } from "./gate.js";
@@ -155,15 +155,6 @@ async function sweepAndTell(
   }
 }
 
-// The model that writes a briefing is the active one, only when it has passed its
-// check, and never in a trial: the dated list goes out instead. No other provider is tried.
-function briefingWriter(config: Config, ledger: Ledger): BriefDeps["writer"] {
-  if (config.trial) return { unavailable: "a paid trial is on, so no model was asked" };
-  const spec = usableModel(config, ledger);
-  if (!spec) return { unavailable: "no model is ready" };
-  return { write: modelWriter(createModel(config, spec, trialFetch(ledger, config.trial, spec.id))) };
-}
-
 async function brief(config: Config, ledger: Ledger, args: string[]): Promise<number> {
   const now = () => new Date();
   ledger.seedBriefings(DEFAULT_BRIEFINGS, etParts(now()).date);
@@ -184,7 +175,7 @@ async function brief(config: Config, ledger: Ledger, args: string[]): Promise<nu
     chat: send ? chat : undefined,
     ownerId: telegramOwnerId,
     read,
-    writer: briefingWriter(config, ledger),
+    writer: briefingWriter(config, ledger, (spec) => createModel(config, spec, trialFetch(ledger, config.trial, spec.id))),
     now,
   });
   const needChat = () => {

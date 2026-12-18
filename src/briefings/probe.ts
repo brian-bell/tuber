@@ -1,0 +1,151 @@
+// Decides whether an address the owner gave may become a briefing source. It must
+// be an https address that reaches a public host, and it must answer with dated
+// items: a page with no dates cannot say what is new, so it is not saved.
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import { parseFeed, readSource, SourceError } from "./readers.js";
+import type { SourceDef } from "./types.js";
+import { USER_AGENT } from "../sources/web.js";
+
+export class ProbeError extends Error {}
+
+export interface ProbeDeps {
+  fetch: typeof fetch;
+  // Every address a name resolves to.
+  resolve: (host: string) => Promise<string[]>;
+}
+
+export const resolveAll = async (host: string): Promise<string[]> => (await lookup(host, { all: true })).map((entry) => entry.address);
+
+function v4(parts: number[]): boolean {
+  const [a, b] = parts as [number, number, number, number];
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && parts[2] === 0) ||
+    (a === 198 && (b === 18 || b === 19))
+  );
+}
+
+// Loopback, private, link-local, shared, multicast and reserved ranges.
+export function isPrivateAddress(address: string): boolean {
+  const ip = address.replace(/^\[|\]$/g, "").toLowerCase();
+  if (isIP(ip) === 4) return v4(ip.split(".").map(Number));
+  if (isIP(ip) !== 6) return true;
+  const mapped = /^(?:0{0,4}:){0,5}ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip) ?? /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (mapped) return v4(mapped[1]!.split(".").map(Number));
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
+  if (hex) {
+    const high = parseInt(hex[1]!, 16);
+    const low = parseInt(hex[2]!, 16);
+    return v4([high >> 8, high & 255, low >> 8, low & 255]);
+  }
+  return ip === "::" || ip === "::1" || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || /^ff/.test(ip);
+}
+
+const LOCAL_NAME = /(^|\.)(localhost|local|internal|lan|home|corp|intranet|localdomain)$|^[^.]+$/;
+
+// Throws unless the address is an https one with no credentials whose host is a
+// public name or address.
+export async function assertPublic(raw: string, deps: Pick<ProbeDeps, "resolve">): Promise<URL> {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ProbeError("that is not a web address");
+  }
+  if (url.protocol !== "https:") throw new ProbeError("only https addresses are accepted");
+  if (url.username || url.password) throw new ProbeError("an address with a sign-in in it is refused");
+  if (url.port && url.port !== "443") throw new ProbeError("only the standard https port is accepted");
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
+  if (isIP(host)) {
+    if (isPrivateAddress(host)) throw new ProbeError("that address is on a private or loopback network, so it is refused");
+    return url;
+  }
+  if (LOCAL_NAME.test(host)) throw new ProbeError("that name is local, so it is refused");
+  let addresses: string[];
+  try {
+    addresses = await deps.resolve(host);
+  } catch {
+    throw new ProbeError(`${host} does not resolve`);
+  }
+  if (addresses.length === 0 || addresses.some(isPrivateAddress)) {
+    throw new ProbeError("that name reaches a private or loopback address, so it is refused");
+  }
+  return url;
+}
+
+export interface Probed {
+  source: Omit<SourceDef, "id">;
+  // How many of the items it answered with carry a date, and the newest of them.
+  dated: number;
+  newest: string;
+}
+
+const MAX_HOPS = 3;
+
+// Every hop of a redirect is checked as the first address was.
+async function fetchChecked(raw: string, deps: ProbeDeps): Promise<string> {
+  let target = raw;
+  for (let hop = 0; hop <= MAX_HOPS; hop++) {
+    const url = await assertPublic(target, deps);
+    let res: Response;
+    try {
+      res = await deps.fetch(url.toString(), {
+        headers: { "user-agent": USER_AGENT, accept: "application/atom+xml, application/rss+xml, application/xml, text/xml, */*" },
+        signal: AbortSignal.timeout(30_000),
+        redirect: "manual",
+      });
+    } catch {
+      throw new ProbeError("it did not answer");
+    }
+    if (res.status >= 300 && res.status < 400) {
+      const next = res.headers.get("location");
+      if (!next) throw new ProbeError("it redirected nowhere");
+      target = new URL(next, url).toString();
+      continue;
+    }
+    if (!res.ok) throw new ProbeError(`it answered HTTP ${res.status}`);
+    return (await res.text()).slice(0, 4_000_000);
+  }
+  throw new ProbeError("it redirected too many times");
+}
+
+const GITHUB_REPO = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/releases)?\/?$/i;
+
+export async function probeSource(raw: string, deps: ProbeDeps, since: Date): Promise<Probed> {
+  const url = await assertPublic(raw.trim(), deps);
+  const repo = GITHUB_REPO.exec(url.toString());
+  if (repo) {
+    const slug = `${repo[1]}/${repo[2]}`;
+    const source: SourceDef = {
+      id: "probe",
+      label: `${slug} releases`,
+      kind: "github-releases",
+      url: `https://api.github.com/repos/${slug}/releases?per_page=15`,
+      official: false,
+    };
+    let items;
+    try {
+      items = await readSource(source, { fetch: deps.fetch, page: undefined, since });
+    } catch (err) {
+      throw new ProbeError(err instanceof SourceError ? `${slug} releases: ${err.message}` : `${slug} releases could not be read`);
+    }
+    return dated(items.flatMap((item) => (item.date ? [item.date] : [])), { label: source.label, kind: source.kind, url: source.url, official: false });
+  }
+  const body = await fetchChecked(url.toString(), deps);
+  const items = parseFeed(body, url.toString());
+  if (items.length === 0) throw new ProbeError("it is not a feed with items, and a page with no dates cannot say what is new");
+  return dated(items.flatMap((item) => (item.date ? [item.date] : [])), { label: url.hostname, kind: "feed", url: url.toString(), official: false });
+}
+
+function dated(dates: string[], source: Probed["source"]): Probed {
+  if (dates.length === 0) throw new ProbeError("it answered, but none of its items carries a date, so it is not saved");
+  return { source, dated: dates.length, newest: dates.sort().at(-1)! };
+}

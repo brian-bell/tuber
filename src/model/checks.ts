@@ -33,6 +33,17 @@ export const CHECK_CASES: CheckCase[] = [
     message: "please get rid of the article https://readinglite.ai/readings/rd_check3",
     expect: { tool: "ask_to_delete_reading", input: { reading_id: "rd_check3" } },
   },
+  {
+    message: "move the rust briefing to 8am",
+    expect: { tool: "propose_briefing_change", input: { action: "set_time", name: "rust" } },
+  },
+  { message: "send me the go briefing now", expect: { tool: "run_briefing", input: { name: "go" } } },
+  { message: "what's the latest Spring Boot?", expect: { tool: "latest_version", input: { subject: "spring-boot" } } },
+  { message: "what changed in the newest Claude Code release?", expect: { tool: "release_notes", input: { subject: "claude-code" } } },
+  {
+    message: "any recent security advisories for the tokio crate?",
+    expect: { tool: "advisories", input: { ecosystem: "rust", package: "tokio" } },
+  },
   { message: "thanks, that's all", expect: null },
 ];
 
@@ -40,7 +51,7 @@ export const CHECK_CASES: CheckCase[] = [
 export const CHECK_STEPS = 2;
 export const CHECK_OUTPUT_TOKENS = 1_000;
 
-const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading"];
+const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading", "propose_briefing_change", "run_briefing"];
 
 export function suiteVersion(cases: CheckCase[] = CHECK_CASES): string {
   return createHash("sha256")
@@ -49,8 +60,8 @@ export function suiteVersion(cases: CheckCase[] = CHECK_CASES): string {
     .slice(0, 16);
 }
 
-function standIns(calls: { tool: ToolName; input: Record<string, string> }[]): ToolHandlers {
-  const answer = (tool: ToolName, result: unknown) => async (input: Record<string, string>) => {
+function standIns(calls: { tool: ToolName; input: Record<string, unknown> }[]): ToolHandlers {
+  const answer = (tool: ToolName, result: unknown) => async (input: Record<string, unknown>) => {
     calls.push({ tool, input });
     return result;
   };
@@ -63,6 +74,11 @@ function standIns(calls: { tool: ToolName; input: Record<string, string> }[]): T
     get_diagnostics: answer("get_diagnostics", { status: "failed", error: { message: "HTTP 403" } }),
     ask_to_delete_reading: answer("ask_to_delete_reading", { asked: true }),
     status: answer("status", { status: "ok" }),
+    propose_briefing_change: answer("propose_briefing_change", { done: true }),
+    run_briefing: answer("run_briefing", { done: true }),
+    latest_version: answer("latest_version", [{ label: "Spring Boot", value: "4.2.0", date: "2026-11-19T22:00:24.000Z", url: "https://github.com/spring-projects/spring-boot/releases/tag/v4.2.0" }]),
+    release_notes: answer("release_notes", { label: "Claude Code", version: "2.1.0", title: "v2.1.0", link: "https://github.com/anthropics/claude-code/releases/tag/v2.1.0" }),
+    advisories: answer("advisories", { advisories: [{ ids: ["RUSTSEC-2021-0072"], title: "Task dropped in wrong thread", date: "2021-07-07", link: "https://rustsec.org/advisories/RUSTSEC-2021-0072.html" }], notReached: [] }),
   };
 }
 
@@ -80,7 +96,7 @@ export interface Usage {
 }
 
 async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<CaseResult> {
-  const calls: { tool: ToolName; input: Record<string, string> }[] = [];
+  const calls: { tool: ToolName; input: Record<string, unknown> }[] = [];
   try {
     const result = await generateText({
       model: model.model,

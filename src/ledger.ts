@@ -172,6 +172,13 @@ export class Ledger {
       .run(def.name, next, JSON.stringify(def));
   }
 
+  // The briefing and what was kept of it: its slots and its log of what was covered.
+  deleteBriefing(name: string): void {
+    this.db.prepare("DELETE FROM briefings WHERE name = ?").run(name);
+    this.db.prepare("DELETE FROM briefing_slots WHERE name = ?").run(name);
+    this.db.prepare("DELETE FROM briefing_log WHERE name = ?").run(name);
+  }
+
   slot(name: string, day: string): SlotRow | undefined {
     const row = this.db.prepare("SELECT state, attempts FROM briefing_slots WHERE name = ? AND day = ?").get(name, day);
     return row ? { state: String(row.state) as SlotRow["state"], attempts: Number(row.attempts) } : undefined;

@@ -1,5 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { BuildService } from "./build/service.js";
+import { BriefingChat, NOT_TYPED } from "./briefings/chat.js";
+import { briefingWriter } from "./briefings/model.js";
+import type { ProbeDeps } from "./briefings/probe.js";
+import { ChangeGate } from "./briefings/gate.js";
 import { parseCommand, type Command } from "./command.js";
 import { BUILD_LIMITS } from "./build/limits.js";
 import type { Config } from "./config.js";
@@ -36,6 +40,7 @@ keep: whose mail is always imported; keep add <sender>, keep remove <sender>
 model: which model reads your messages; model <provider:name> changes it
 /skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
 /build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>, /build diff <id>; where publishing is on, /build publish <id> <start of its digest> opens one draft pull request
+/brief: the briefings, when they go out, and how to change them; or just say it, like "move Rust to 8am"
 Anything else goes to the model.`;
 
 const HISTORY = 6;
@@ -57,6 +62,9 @@ export interface BotDeps {
   skills?: Library;
   // The build route; absent when it is off.
   build?: BuildService;
+  // How the briefings reach the web: this machine's fetch and the browser service,
+  // unless given. The probe's name lookup is given only by tests.
+  web?: { fetch?: typeof fetch; page?: Fetch; resolve?: ProbeDeps["resolve"] };
   // Called once, when the bot first reads from the chat.
   ready?: () => void;
   now?: () => number;
@@ -81,7 +89,25 @@ export class Bot {
   // One paid check of a model at a time, whoever asks for it.
   private readonly qualifying = new Map<string, ReturnType<typeof runChecks>>();
 
-  constructor(private readonly deps: BotDeps) {}
+  // A change to the briefings waits here for the owner's own typed yes.
+  private readonly changes = new ChangeGate(() => this.now);
+  private readonly briefings: BriefingChat;
+
+  constructor(private readonly deps: BotDeps) {
+    const { config, ledger, chat, ownerId, web } = deps;
+    this.briefings = new BriefingChat({
+      ledger,
+      chat,
+      ownerId,
+      statusDir: config.statusDir,
+      read: { fetch: web?.fetch ?? fetch, page: web?.page ?? browserFetch(config.browserSocket) },
+      writer: () => briefingWriter(config, ledger, (spec) => this.model(spec)),
+      fetch: web?.fetch ?? fetch,
+      ...(web?.resolve ? { resolve: web.resolve } : {}),
+      now: () => new Date(this.now),
+      gate: this.changes,
+    });
+  }
 
   private get now(): number {
     return (this.deps.now ?? Date.now)();
@@ -92,9 +118,9 @@ export class Bot {
     return createModel(this.deps.config, spec, trialFetch(this.deps.ledger, this.deps.config.trial, spec.id));
   }
 
-  private agentDeps(): AgentDeps {
+  private agentDeps(typed: boolean): AgentDeps {
     const { client, importer, gate, config } = this.deps;
-    return { client, importer, gate, baseUrl: config.readingLiteUrl, status: () => this.status() };
+    return { client, importer, gate, baseUrl: config.readingLiteUrl, status: () => this.status(), briefings: this.briefings, typed };
   }
 
   private status(): Promise<string> {
@@ -110,12 +136,15 @@ export class Bot {
       log(`ignored a message from ${message.from?.id ?? "nobody"} in a ${message.chat.type} chat`);
       return Promise.resolve();
     }
-    let command = this.typedCommand(message);
+    const command = this.typedCommand(message);
     let done: Promise<void>;
     if (command.kind === "import" || command.kind === "repair") {
       // These close an open delete question like any other message, in their
       // turn: a "yes" sent before one is answered first. The fetching does not wait.
-      this.queue = this.queue.then(() => this.deps.gate.drop());
+      this.queue = this.queue.then(() => {
+        this.deps.gate.drop();
+        this.changes.drop();
+      });
       done = this.respond(message, command, intake);
     } else {
       done = this.queue.then(() => this.respond(message, command, intake));
@@ -134,7 +163,10 @@ export class Bot {
     try {
       if (command.kind !== "import" && command.kind !== "repair") {
         const answered = await this.deps.gate.answer(textOf(message), message.message_id);
-        if (answered !== null) return void (await this.deps.chat.sendMessage(chatId, answered));
+        // Only the owner's own typing says yes to a change: a forwarded or
+        // inline-bot message carries their id but not their words.
+        const decided = answered === null ? await this.changes.answer(textOf(message), message.message_id, isTyped(message)) : (this.changes.drop(), null);
+        if (answered !== null || decided !== null) return void (await this.deps.chat.sendMessage(chatId, (answered ?? decided)!));
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
       await this.run(chatId, command, intake, message.message_id);
@@ -173,7 +205,14 @@ export class Bot {
           else await this.deps.chat.sendMessage(chatId, this.build(command, intake), { plain: true });
         }
         return;
+      case "brief": {
+        // The question a /brief remove puts is answered by the next message.
+        const sent = await send(await this.briefings.command(command.brief));
+        this.changes.asked(sent);
+        return;
+      }
       case "delete": {
+        this.changes.drop();
         const question = await this.deps.gate.ask(command.id);
         this.deps.gate.asked(await send(question));
         return;
@@ -196,10 +235,11 @@ export class Bot {
         return;
       }
       case "free": {
-        const reply = await this.think(command.text);
+        const reply = await this.think(command.text, command.typed !== false);
         const sent = await send(reply);
-        // A tool in this reply may have asked the delete question.
+        // A tool in this reply may have asked the delete question or a briefing one.
         this.deps.gate.asked(sent);
+        this.changes.asked(sent);
         return;
       }
     }
@@ -215,6 +255,8 @@ export class Bot {
     // may not run one, since listing changes nothing.
     if (command.kind === "skill" && (forwarded || (!typed && command.action === "run"))) command = { kind: "skill", action: "forwarded" };
     if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel" || command.action === "publish")) command = { kind: "build", action: "forwarded" };
+    if (!typed && command.kind === "brief" && !["list", "show", "log", "usage"].includes(command.brief.action)) command = { kind: "brief", brief: { action: "forwarded" } };
+    if (!typed && command.kind === "free") command = { kind: "free", text: command.text, typed: false };
     return command;
   }
 
@@ -313,7 +355,7 @@ export class Bot {
     return lines.join("\n") || "Nothing new in your inbox.";
   }
 
-  private async think(text: string): Promise<string> {
+  private async think(text: string, typed: boolean): Promise<string> {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
     if (spec && this.qualifying.has(spec.id)) {
@@ -323,7 +365,7 @@ export class Bot {
       return `Model unavailable: ${modelLine(config, ledger)}. Links still import.`;
     }
     log(`answering with ${spec.id}`);
-    const reply = await runTurn(this.model(spec), this.agentDeps(), this.history, text);
+    const reply = await runTurn(this.model(spec), this.agentDeps(typed), this.history, text);
     this.remember(text, reply);
     return reply;
   }
@@ -446,6 +488,8 @@ export class Bot {
     await this.idle();
   }
 }
+
+const isTyped = (message: TelegramMessage): boolean => message.forward_origin === undefined && message.forward_date === undefined && message.via_bot === undefined;
 
 // A forwarded post often hides its link behind a word.
 export function textOf(message: TelegramMessage): string {

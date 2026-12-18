@@ -17,7 +17,15 @@ the tests; `npm run build` only builds.
   advisory ID against the fetched items before anything is sent, and links come
   only from fetched items. Web pages among the sources are opened only by the
   browser service. With no usable model, a trial, or nothing verified, the dated
-  item list is sent instead; there is no provider fallback.
+  item list is sent instead; there is no provider fallback. The same writer, with
+  the same checks, also summarizes one release's notes for `release_notes`.
+- The chat model never edits the briefings and never sends one. Its
+  `propose_briefing_change` and `run_briefing` only put a question; a change or a
+  one-off run happens only when the owner's own next typed message is yes, and a
+  forwarded or inline-bot message can neither propose nor confirm. A source is saved
+  only when it is an https address on a public host that answers with dated items.
+  Lookups (`latest_version`, `release_notes`, `advisories`) are answered as code
+  wrote them; the chat model sees only identifiers, titles, versions, dates and links.
 - yt-dlp, Deno and ffmpeg run with no token or key in their environment.
 - Inbox items are never promoted by the agent.
 - A web page is opened only by the browser service, never in the process that

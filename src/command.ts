@@ -1,3 +1,5 @@
+import type { BriefCommand } from "./briefings/chat.js";
+import { parseDays, parseTime } from "./briefings/edit.js";
 import { BUILD_LIMITS } from "./build/limits.js";
 import { JOB_ID } from "./build/queue.js";
 import { extractUrls } from "./links.js";
@@ -19,8 +21,11 @@ export type Command =
   | { kind: "build"; action: "status" | "cancel" | "diff"; id: string }
   | { kind: "build"; action: "publish"; id: string; digest: string }
   | { kind: "build"; action: "usage" | "forwarded" | "long" }
+  // Only the explicit /brief form is fixed; plain words about briefings go to the model.
+  | { kind: "brief"; brief: BriefCommand }
   | { kind: "help" }
-  | { kind: "free"; text: string };
+  // typed is false for a forwarded or inline-bot message, whose words are not the owner's.
+  | { kind: "free"; text: string; typed?: false };
 
 // One reading, by its id or its whole link. A host holds no "/" or ",", so no
 // second link can be run on in front of the one captured. "?view=source" is what
@@ -51,6 +56,37 @@ export function deleteTarget(text: string): string | null {
   return DELETE_REQUEST.exec(text.trim())?.[1] ?? null;
 }
 
+const BRIEF_NAME = /^[A-Za-z][A-Za-z0-9-]*$/;
+
+export function parseBrief(text: string): BriefCommand {
+  const words = text.trim().split(/\s+/).slice(1);
+  const [action = "list", name, ...rest] = words;
+  const verb = action.toLowerCase();
+  if (verb === "list" && words.length <= 1) return { action: "list" };
+  if (verb === "source") {
+    const [kind, source, ...more] = [name?.toLowerCase(), ...rest];
+    if (!source || !BRIEF_NAME.test(source)) return { action: "usage" };
+    if (kind === "add" && more[0]) return { action: "source-add", name: source.toLowerCase(), url: more[0], label: more.slice(1).join(" ") || undefined };
+    if (kind === "remove" && more.length > 0) return { action: "source-remove", name: source.toLowerCase(), id: more.join(" ") };
+    return { action: "usage" };
+  }
+  if (!name || !BRIEF_NAME.test(name)) return { action: "usage" };
+  const lower = name.toLowerCase();
+  if (["show", "log", "run", "remove", "on", "off"].includes(verb) && rest.length === 0) {
+    return { action: verb as "show" | "log" | "run" | "remove" | "on" | "off", name: lower };
+  }
+  if (verb === "scope" && rest.length > 0) return { action: "scope", name: lower, text: rest.join(" ") };
+  if (verb === "time" && rest.length > 0) {
+    // The time is the last word, or the last two ("8:00 am").
+    const two = rest.length >= 2 ? parseTime(rest.slice(-2).join(" ")) : null;
+    const time = two ?? parseTime(rest.at(-1)!);
+    const dayWords = rest.slice(0, rest.length - (two ? 2 : 1));
+    const days = dayWords.length ? parseDays(dayWords.join(" ")) : undefined;
+    if (time && days !== null) return { action: "time", name: lower, days, time };
+  }
+  return { action: "usage" };
+}
+
 // Fixed commands need no model. Anything with words of its own goes to it.
 export function parseCommand(text: string): Command {
   const trimmed = text.trim();
@@ -72,6 +108,8 @@ export function parseCommand(text: string): Command {
     if (run) return { kind: "skill", action: "run", slug: run[1]!.toLowerCase(), text: run[2] ?? "" };
     return { kind: "skill", action: "usage" };
   }
+
+  if (/^\/brief(?:\s|$)/i.test(trimmed)) return { kind: "brief", brief: parseBrief(trimmed) };
 
   if (/^\/build(?:\s|$)/i.test(trimmed)) {
     const publish = /^\/build\s+publish\s+(\S+)\s+([0-9a-f]{8,64})$/i.exec(trimmed);
