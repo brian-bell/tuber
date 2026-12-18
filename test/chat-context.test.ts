@@ -1408,6 +1408,9 @@ test("a digest named in the message is found among all held when the day named h
   assert.match(lastChat(w), /Briefing "Rust blog"/);
   await say(w, bot, "what's new in the latest digest since yesterday?");
   assert.match(lastChat(w), /Briefing "Rust blog"/);
+  // A day beside the briefing word means that day's digest, whatever name follows.
+  await say(w, bot, "anything in today's digest about Language news?");
+  assert.match(lastChat(w), /Briefing "Rust blog"/);
 });
 
 // Intent: the plan forbids a briefing taking the topic; naming the day leaves nothing to decide.
