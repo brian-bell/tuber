@@ -1273,7 +1273,11 @@ test("a reply to an older long answer marks it in the list with its question, an
   const w = world();
   const bot = boot(w);
   const long = `Otters sleep in holts. ${"They float in rafts and hold paws. ".repeat(120)}The end.`;
-  w.script.answer = (prompt) => (JSON.stringify(prompt.at(-1)).split("person's message")[1]?.includes("how do otters sleep") ? says(long) : undefined);
+  const filler = (i: number) => `Topic ${i} notes. ${"Plenty to say here. ".repeat(60)}`;
+  w.script.answer = (prompt) => {
+    const said = JSON.stringify(prompt.at(-1)).split("person's message")[1] ?? "";
+    return said.includes("how do otters sleep") ? says(long) : /tell me about topic (\d)/.test(said) ? says(filler(Number(/topic (\d)/.exec(said)![1]))) : undefined;
+  };
   await say(w, bot, "how do otters sleep?");
   const older = w.chat.sent.at(-1)!.messageId;
   for (let i = 0; i < 6; i++) await say(w, bot, `tell me about topic ${i}`);
@@ -1298,6 +1302,7 @@ test("sources that read fine are dropped before an exchange when a message asks 
 
   assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
   for (let i = 0; i < 6; i++) assert.match(rendered, new RegExp(`You: question ${i}\\b`));
+  assert.doesNotMatch(rendered, /Source ok\d/);
 });
 
 // Intent: "what happened to the link I sent": a link typed on its own is remembered as its title and link, and not when /new came while it loaded.
