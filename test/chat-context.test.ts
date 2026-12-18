@@ -1350,7 +1350,7 @@ test("today's digest is chosen by the day sent, and a name or day is read only b
   await brief(v, other, "rustblog");
   v.clock.at = WEDNESDAY;
   await brief(v, other, "langnews");
-  await say(v, other, "anything about rust in today's digest?");
+  await say(v, other, "anything about rust in the digest?");
   assert.match(lastChat(v), /Briefing "Language news"/);
   await say(v, other, "did the digest mention yesterday's outage?");
   assert.match(lastChat(v), /Briefing "Language news"/);
