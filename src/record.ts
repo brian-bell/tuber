@@ -6,9 +6,10 @@
 import { spawn } from "node:child_process";
 import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { BriefingSlot } from "./briefings/types.js";
 import { errorText, log, redact } from "./log.js";
 
-export const JOBS = ["newsletters", "videos"] as const;
+export const JOBS = ["newsletters", "videos", "briefings"] as const;
 export type Job = (typeof JOBS)[number];
 export type Outcome = "changed" | "quiet" | "partial" | "failed";
 
@@ -47,16 +48,19 @@ export interface SweepResult {
   // What the record gets: one line for each item dealt with or left, also when the
   // chat is not told again.
   status: string[];
+  // The briefings' slots as the run saw them, for the status reader to judge lateness by.
+  slots?: BriefingSlot[];
 }
 
 // The kinds that leave an item where it was, or could not be dealt with. They
 // make a run partial whether or not the chat is told again.
-const LEFT = ["problem", "temporary-failure", "not-removed", "cut-off", "empty", "truncated", "no-transcript"];
+const LEFT = ["problem", "temporary-failure", "not-removed", "cut-off", "empty", "truncated", "no-transcript", "source-failed", "missed"];
 
 // Kept by the caller of a sweep, so what finished before a failure is still known.
 export class Tally {
   readonly counts: Record<string, number> = {};
   readonly status: string[] = [];
+  slots: BriefingSlot[] | undefined;
   // Counts a thing that happened without a line of its own, such as an import
   // whose removal then failed and has the line.
   count(kind: string): void {
@@ -79,6 +83,7 @@ export interface RunRecord extends RunSummary {
   counts: Record<string, number>;
   lines: string[];
   error?: string;
+  slots?: BriefingSlot[];
 }
 
 export interface JobFile {
@@ -98,6 +103,15 @@ const isSummary = (value: unknown): value is RunSummary => {
   return !!run && typeof run === "object" && isTime(run.started) && isTime(run.finished) && OUTCOMES.includes(run.outcome as string);
 };
 
+const isSlots = (value: unknown): boolean =>
+  value === undefined ||
+  (Array.isArray(value) &&
+    value.length <= 50 &&
+    value.every((slot: Partial<BriefingSlot> | null) =>
+      !!slot && typeof slot.name === "string" && typeof slot.time === "string" && /^\d\d:\d\d$/.test(slot.time) &&
+      Array.isArray(slot.days) && slot.days.every((day) => Number.isInteger(day) && day >= 0 && day <= 6) &&
+      (slot.lastSent === null || isTime(slot.lastSent))));
+
 // A file with only some of what a whole one holds is not reported as whole.
 function isJobFile(value: unknown, job: Job): value is JobFile {
   const file = value as Partial<JobFile> | null;
@@ -108,6 +122,7 @@ function isJobFile(value: unknown, job: Job): value is JobFile {
   if (!Object.values(counts).every((n) => Number.isInteger(n))) return false;
   if (!Array.isArray(lines) || lines.length > MAX_LINES || !lines.every((line) => typeof line === "string")) return false;
   if (error !== undefined && typeof error !== "string") return false;
+  if (!isSlots((file!.last as Partial<RunRecord>).slots)) return false;
   if (!Array.isArray(file?.outcomes) || file.outcomes.length < 1 || file.outcomes.length > KEPT_OUTCOMES || !file.outcomes.every(isSummary)) return false;
   // The newest outcome is the last run's own, so the two cannot tell different stories.
   const [newest] = file.outcomes;
@@ -204,7 +219,15 @@ export async function recordRun(
   const tally = new Tally();
   try {
     const result = await run(tally);
-    await save(dir, { job, started, finished: now().toISOString(), outcome: outcomeOf(result), counts: result.counts, lines: tidy(result.status) });
+    await save(dir, {
+      job,
+      started,
+      finished: now().toISOString(),
+      outcome: outcomeOf(result),
+      counts: result.counts,
+      lines: tidy(result.status),
+      ...(result.slots ?? tally.slots ? { slots: result.slots ?? tally.slots! } : {}),
+    });
     return result;
   } catch (err) {
     await save(dir, {
@@ -215,6 +238,7 @@ export async function recordRun(
       counts: tally.counts,
       lines: tidy(tally.status),
       error: reasonOf(err),
+      ...(tally.slots ? { slots: tally.slots } : {}),
     });
     throw err;
   }

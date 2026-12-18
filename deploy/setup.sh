@@ -189,6 +189,8 @@ if [ "$TRIAL" = off ]; then
   # A sweep asks the model too.
   systemctl disable --quiet --now tuber-sweep.timer 2>/dev/null || true
   systemctl stop tuber-sweep.service 2>/dev/null || true
+  systemctl disable --quiet --now tuber-brief.timer 2>/dev/null || true
+  systemctl stop tuber-brief.service 2>/dev/null || true
   # A bot left as failed would read to an activation as one to restart.
   systemctl reset-failed tuber.service 2>/dev/null || true
   end_commands
@@ -571,6 +573,14 @@ if [ -n "$(current TUBER_GOOGLE_REFRESH_TOKEN)" ] && [ -n "$(current TUBER_TELEG
 else
   systemctl disable --quiet --now tuber-sweep.timer tuber-videos.timer 2>/dev/null || true
   echo "Newsletter and saved-video sweeps start once Google is signed in and the chat account is set."
+fi
+# A briefing goes to the chat, so it needs the account the bot answers.
+if [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -n "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
+  systemctl enable --quiet tuber-brief.timer
+  systemctl restart tuber-brief.timer
+else
+  systemctl disable --quiet --now tuber-brief.timer 2>/dev/null || true
+  echo "Briefings start once the Telegram token and account are set."
 fi
 
 say "Status reader check"

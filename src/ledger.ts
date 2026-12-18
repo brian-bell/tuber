@@ -1,11 +1,34 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { BriefingDef } from "./briefings/types.js";
 
 export interface CheckRecord {
   suite: string;
   passed: boolean;
   at: string;
+}
+
+// What a delivered briefing is remembered by, so that a later one does not give
+// the same news again.
+export interface BriefingLogEntry {
+  lead: string;
+  versions: string[];
+  links: string[];
+  ids: string[];
+}
+
+export interface BriefingLogRow {
+  name: string;
+  day: string;
+  sentAt: string;
+  kind: "briefing" | "list";
+  entry: BriefingLogEntry;
+}
+
+export interface SlotRow {
+  state: "sent" | "failed" | "trying";
+  attempts: number;
 }
 
 export class Ledger {
@@ -22,6 +45,9 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS checks (model TEXT PRIMARY KEY, suite TEXT NOT NULL, passed INTEGER NOT NULL, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mail (id TEXT PRIMARY KEY, outcome TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, outcome TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS briefings (name TEXT PRIMARY KEY, position INTEGER NOT NULL, definition TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS briefing_slots (name TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (name, day));
+      CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
   }
 
@@ -119,6 +145,69 @@ export class Ledger {
     this.db
       .prepare("INSERT INTO videos (id, outcome) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET outcome = excluded.outcome")
       .run(id, outcome);
+  }
+
+  // The briefings are written from the code's defaults once; after that the
+  // table is the owner's. An emptied table stays empty.
+  seedBriefings(defaults: BriefingDef[], today: string): void {
+    if (this.setting("briefings_seeded")) return;
+    defaults.forEach((def) => this.saveBriefing(def));
+    // The day the table was made: no slot before it can have been missed.
+    this.setSetting("briefings_seeded", today);
+  }
+
+  briefings(): BriefingDef[] {
+    return this.db
+      .prepare("SELECT definition FROM briefings ORDER BY position, name")
+      .all()
+      .map((row) => JSON.parse(String(row.definition)) as BriefingDef);
+  }
+
+  saveBriefing(def: BriefingDef): void {
+    const next = Number(this.db.prepare("SELECT COALESCE(MAX(position), 0) + 1 AS n FROM briefings").get()!.n);
+    this.db
+      .prepare(
+        "INSERT INTO briefings (name, position, definition) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET definition = excluded.definition",
+      )
+      .run(def.name, next, JSON.stringify(def));
+  }
+
+  slot(name: string, day: string): SlotRow | undefined {
+    const row = this.db.prepare("SELECT state, attempts FROM briefing_slots WHERE name = ? AND day = ?").get(name, day);
+    return row ? { state: String(row.state) as SlotRow["state"], attempts: Number(row.attempts) } : undefined;
+  }
+
+  setSlot(name: string, day: string, state: SlotRow["state"], attempts: number, at: string): void {
+    this.db
+      .prepare(
+        "INSERT INTO briefing_slots (name, day, state, attempts, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(name, day) DO UPDATE SET state = excluded.state, attempts = excluded.attempts, at = excluded.at",
+      )
+      .run(name, day, state, attempts, at);
+  }
+
+  addBriefingLog(row: BriefingLogRow): void {
+    this.db
+      .prepare("INSERT INTO briefing_log (name, day, sent_at, kind, entry) VALUES (?, ?, ?, ?, ?)")
+      .run(row.name, row.day, row.sentAt, row.kind, JSON.stringify(row.entry));
+  }
+
+  // Newest first.
+  briefingLog(name: string, since: string): BriefingLogRow[] {
+    return this.db
+      .prepare("SELECT name, day, sent_at, kind, entry FROM briefing_log WHERE name = ? AND sent_at >= ? ORDER BY sent_at DESC")
+      .all(name, since)
+      .map((row) => ({
+        name: String(row.name),
+        day: String(row.day),
+        sentAt: String(row.sent_at),
+        kind: String(row.kind) as BriefingLogRow["kind"],
+        entry: JSON.parse(String(row.entry)) as BriefingLogEntry,
+      }));
+  }
+
+  lastBriefingSent(name: string): string | null {
+    const row = this.db.prepare("SELECT MAX(sent_at) AS at FROM briefing_log WHERE name = ?").get(name);
+    return row?.at ? String(row.at) : null;
   }
 
   close(): void {

@@ -1,0 +1,12 @@
+[Unit]
+Description=Check whether a technical briefing is due
+
+[Timer]
+# Every five minutes; a briefing's own time is kept in the ledger, in New York time.
+OnCalendar=*-*-* *:00/5:00
+# A poll missed while the machine was off runs when it is back, and a slot stays
+# open until the end of its day.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

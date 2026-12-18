@@ -2,6 +2,10 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Bot } from "./bot.js";
+import { DEFAULT_BRIEFINGS } from "./briefings/defaults.js";
+import { plan, runDue, runNow, compose, type BriefDeps } from "./briefings/run.js";
+import { etParts, WEEKDAYS } from "./briefings/time.js";
+import { modelWriter } from "./briefings/writer.js";
 import { setupBuild } from "./build/setup.js";
 import { loadConfig, type Config } from "./config.js";
 import { DeleteGate } from "./gate.js";
@@ -42,6 +46,9 @@ const USAGE = `usage: tuber <command>
       [--notify]          also send what changed to the Telegram chat
   sweep videos            import the videos in your YouTube playlist and
       [--notify]          remove those saved; --notify also tells the chat
+  brief due [--notify]    send the briefings whose time has come
+  brief run <name>        send one briefing now; --print shows it, sending nothing
+  brief list              the briefings, their times and when each last went
   skip [add|remove <sender>]
                           whose mail sweeps leave in your inbox
   keep [add|remove <sender>]
@@ -96,6 +103,10 @@ function known(command: string | undefined, args: string[]): boolean {
     case "skip":
     case "keep":
       return args.length === 0 || (args.length > 1 && (args[0] === "add" || args[0] === "remove"));
+    case "brief":
+      if (args[0] === "due") return args.length === 1 || (args.length === 2 && args[1] === "--notify");
+      if (args[0] === "run") return (args.length === 2 || (args.length === 3 && args[2] === "--print")) && !args[1]!.startsWith("-");
+      return args[0] === "list" && args.length === 1;
     case "google":
       return args.length === 1 && args[0] === "sign-in";
     default:
@@ -144,6 +155,70 @@ async function sweepAndTell(
   }
 }
 
+// The model that writes a briefing is the active one, only when it has passed its
+// check, and never in a trial: the dated list goes out instead. No other provider is tried.
+function briefingWriter(config: Config, ledger: Ledger): BriefDeps["writer"] {
+  if (config.trial) return { unavailable: "a paid trial is on, so no model was asked" };
+  const spec = usableModel(config, ledger);
+  if (!spec) return { unavailable: "no model is ready" };
+  return { write: modelWriter(createModel(config, spec, trialFetch(ledger, config.trial, spec.id))) };
+}
+
+async function brief(config: Config, ledger: Ledger, args: string[]): Promise<number> {
+  const now = () => new Date();
+  ledger.seedBriefings(DEFAULT_BRIEFINGS, etParts(now()).date);
+  const defs = ledger.briefings();
+  const [action, name, flag] = args;
+  if (action === "list") {
+    for (const def of defs) {
+      const days = def.days.map((day) => WEEKDAYS[day]).join(",");
+      console.log(`${def.name}  ${def.enabled ? "on" : "off"}  ${days} ${def.time} ET  last sent ${ledger.lastBriefingSent(def.name) ?? "never"}  ${def.title}`);
+    }
+    return 0;
+  }
+  const { telegramToken, telegramOwnerId } = config;
+  const chat = telegramToken && telegramOwnerId ? new TelegramClient(config.telegramUrl, telegramToken) : undefined;
+  const read = { fetch, page: browserFetch(config.browserSocket) };
+  const deps = (send: boolean): BriefDeps => ({
+    ledger,
+    chat: send ? chat : undefined,
+    ownerId: telegramOwnerId,
+    read,
+    writer: briefingWriter(config, ledger),
+    now,
+  });
+  const needChat = () => {
+    if (!chat) throw new SetupFault("TUBER_TELEGRAM_TOKEN and TUBER_TELEGRAM_OWNER_ID must both be set");
+  };
+  if (action === "due") {
+    const work = plan(ledger, now());
+    // A poll with nothing due leaves no record and no trace.
+    if (work.due.length === 0 && work.missed.length === 0) return 0;
+    if (name !== "--notify") {
+      for (const { def, day } of work.due) console.log(`due: ${def.name} for ${day}`);
+      for (const { def, day } of work.missed) console.log(`missed: ${def.name} for ${day}`);
+      return 0;
+    }
+    await recordRun(config.statusDir, "briefings", async (tally) => {
+      needChat();
+      return runDue(deps(true), work, tally);
+    });
+    return 0;
+  }
+  const def = defs.find((entry) => entry.name === name?.toLowerCase());
+  if (!def) throw new Error(`no briefing named ${name}; the briefings are ${defs.map((entry) => entry.name).join(", ")}`);
+  if (flag === "--print") {
+    console.log((await compose(deps(false), def)).html);
+    return 0;
+  }
+  await recordRun(config.statusDir, "briefings", async (tally) => {
+    needChat();
+    return runNow(deps(true), def, tally);
+  });
+  console.log(`Sent the ${def.title} briefing.`);
+  return 0;
+}
+
 async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const [command, ...rest] = args;
   const [argument] = rest;
@@ -172,6 +247,8 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       console.log(`${spec.id}: ${passed ? "passed" : "failed"} (${usage.input} tokens in, ${usage.output} out)`);
       return passed ? 0 : 1;
     }
+
+    if (command === "brief") return await brief(config, ledger, rest);
 
     const auth = googleAuth(config);
     const mailbox = auth ? new GmailClient(auth) : undefined;

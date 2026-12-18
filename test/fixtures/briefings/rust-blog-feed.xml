@@ -1,0 +1,231 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">
+    <generator uri="https://blog.rust-lang.org/" version="0.1.0">Rust Blog</generator>
+    <link href="https://blog.rust-lang.org/feed.xml" rel="self" type="application/atom+xml" />
+    <link href="https://blog.rust-lang.org/" rel="alternate" type="text/html" />
+    <id>https://blog.rust-lang.org/</id>
+    <title>Rust Blog</title>
+    <subtitle>Empowering everyone to build reliable and efficient software.</subtitle>
+    <author>
+        <name>Maintained by the Rust Teams.</name>
+        <uri>https://github.com/rust-lang/blog.rust-lang.org/</uri>
+    </author>
+    <updated>2026-12-17T13:50:00+00:00</updated>
+
+    
+    <entry>
+        <title>Announcing rustup 1.29.4</title>
+        <link rel="alternate" href="https://blog.rust-lang.org/2026/12/17/Rustup-1.29.4/" type="text/html" title="Announcing rustup 1.29.4" />
+        <published>2026-12-17T00:00:00+00:00</published>
+        <updated>2026-12-17T00:00:00+00:00</updated>
+        <id>https://blog.rust-lang.org/2026/12/17/Rustup-1.29.4/</id>
+        <content type="html" xml:base="https://blog.rust-lang.org/2026/12/17/Rustup-1.29.4/">&lt;p&gt;The rustup team has published a new point release of rustup, 1.29.4.&lt;/p&gt;
+&lt;p&gt;&lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://rustup.rs&quot;&gt;Rustup&lt;/a&gt; is the recommended tool to install &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://www.rust-lang.org&quot;&gt;Rust&lt;/a&gt;, a
+programming language that empowers everyone to build reliable and efficient
+software.&lt;/p&gt;
+&lt;h2 id&#x3D;&quot;what-s-new-in-rustup-1-29-4&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#what-s-new-in-rustup-1-29-4&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+What&#x27;s new in rustup 1.29.4&lt;/h2&gt;
+&lt;p&gt;This is a small release which brings the following changes:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;
+&lt;p&gt;rustls and OpenSSL are updated to make rustup use post-quantum cryptography
+key exchange algorithms whenever possible.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;See also &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://rustfoundation.org/media/rust-post-quantum-cryptography-and-you/#toolchain&quot;&gt;&lt;em&gt;Rust, Post-Quantum Cryptography, and You&lt;/em&gt;&lt;/a&gt;.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;code&gt;rustup-init&lt;/code&gt;&#x27;s auto-installation of MSVC on Windows now defaults to Visual
+Studio 2026 and supports ARM64 hosts.&lt;/p&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h2 id&#x3D;&quot;how-to-update&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#how-to-update&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+How to update&lt;/h2&gt;
+&lt;p&gt;If you have a previous version of rustup installed, getting the new one is as easy as stopping
+any programs which may be using rustup (e.g. closing your IDE) and running:&lt;/p&gt;
+&lt;pre class&#x3D;&quot;giallo z-l-code z-d-code&quot; &gt;&lt;code data-lang&#x3D;&quot;plain&quot;&gt;&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span&gt;$ rustup self update&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Rustup will also automatically update itself at the end of a normal toolchain update:&lt;/p&gt;
+&lt;pre class&#x3D;&quot;giallo z-l-code z-d-code&quot; &gt;&lt;code data-lang&#x3D;&quot;plain&quot;&gt;&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span&gt;$ rustup update&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;For this particular release, if you have encountered any issues during
+self-update, you may try to update rustup manually by following the steps below:&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://rust-lang.github.io/rustup/installation/other.html#manual-installation&quot;&gt;Download&lt;/a&gt; the corresponding &lt;code&gt;rustup-init&lt;/code&gt; binary for
+your platform.&lt;/li&gt;
+&lt;li&gt;Make double sure that no other &lt;code&gt;rustup&lt;/code&gt; processes are running.&lt;/li&gt;
+&lt;li&gt;Replace your existing &lt;code&gt;rustup&lt;/code&gt; binary with the downloaded &lt;code&gt;rustup-init&lt;/code&gt;
+renamed to &lt;code&gt;rustup&lt;/code&gt;.
+&lt;ul&gt;
+&lt;li&gt;As a reminder, this binary is often located at &lt;code&gt;$HOME/.cargo/bin/rustup&lt;/code&gt;, or
+&lt;code&gt;$CARGO_HOME/bin/rustup&lt;/code&gt; if you have overridden the &lt;code&gt;$CARGO_HOME&lt;/code&gt; environment
+variable.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;If you don&#x27;t have it already, you can &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://rustup.rs&quot;&gt;get rustup&lt;/a&gt; from the appropriate page on our website.&lt;/p&gt;
+&lt;p&gt;Rustup&#x27;s documentation is also available in &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://rust-lang.github.io/rustup/&quot;&gt;the rustup book&lt;/a&gt;.&lt;/p&gt;
+&lt;h2 id&#x3D;&quot;caveats&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#caveats&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+Caveats&lt;/h2&gt;
+&lt;p&gt;Rustup releases can come with problems not caused by rustup itself but just due to having a new release.&lt;/p&gt;
+&lt;p&gt;In particular, anti-malware scanners might block rustup or stop it from creating or copying
+files, especially when installing &lt;code&gt;rust-docs&lt;/code&gt; which contains many small files.&lt;/p&gt;
+&lt;p&gt;Issues like this should be automatically resolved in a few weeks when the anti-malware scanners are updated
+to be aware of the new rustup release.&lt;/p&gt;
+&lt;h2 id&#x3D;&quot;thanks&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#thanks&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+Thanks&lt;/h2&gt;
+&lt;p&gt;Thanks again to all the &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://github.com/rust-lang/rustup/blob/stable/CHANGELOG.md#detailed-changes&quot;&gt;contributors&lt;/a&gt; who made this rustup release possible!&lt;/p&gt;
+</content>
+
+        <author>
+            <name>The Rustup Team</name>
+        </author>
+    </entry>
+    <entry>
+        <title>Announcing Rust 1.100.1</title>
+        <link rel="alternate" href="https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/" type="text/html" title="Announcing Rust 1.100.1" />
+        <published>2026-11-27T00:00:00+00:00</published>
+        <updated>2026-11-27T00:00:00+00:00</updated>
+        <id>https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/</id>
+        <content type="html" xml:base="https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/">&lt;p&gt;The Rust team has published a new point release of Rust, 1.100.1. Rust is a programming language that is empowering everyone to build reliable and efficient software.&lt;/p&gt;
+&lt;p&gt;If you have a previous version of Rust installed via rustup, getting Rust 1.100.1 is as easy as:&lt;/p&gt;
+&lt;pre class&#x3D;&quot;giallo z-l-code z-d-code&quot; &gt;&lt;code data-lang&#x3D;&quot;shellsession&quot;&gt;&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span&gt;$&lt;/span&gt;&lt;span&gt; rustup update stable&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;If you don&#x27;t have it already, you can get &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://www.rust-lang.org/install.html&quot;&gt;&lt;code&gt;rustup&lt;/code&gt;&lt;/a&gt; from the appropriate page on our website.&lt;/p&gt;
+&lt;p&gt;If you&#x27;d like to help us out by testing future releases, you might consider updating locally to use the beta channel (&lt;code&gt;rustup default beta&lt;/code&gt;) or the nightly channel (&lt;code&gt;rustup default nightly&lt;/code&gt;). Please &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://github.com/rust-lang/rust/issues/new/choose&quot;&gt;report&lt;/a&gt; any bugs you might come across!&lt;/p&gt;
+&lt;h2 id&#x3D;&quot;what-s-in-1-100-1&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#what-s-in-1-100-1&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+What&#x27;s in 1.100.1&lt;/h2&gt;
+&lt;p&gt;Rust 1.100.1 fixes a &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://github.com/rust-lang/rust/issues/166229&quot;&gt;regression where some types were not inferred as having &lt;code&gt;Iterator&lt;/code&gt; impls&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;We reverted a change to the unstable &lt;code&gt;const&lt;/code&gt; version of &lt;code&gt;Iterator&lt;/code&gt; in Rust 1.100.0,
+which cannot actually be used by stable code, but accidentally prevented some types
+with valid &lt;code&gt;Iterator&lt;/code&gt; impls from being seen as actually implementing &lt;code&gt;Iterator&lt;/code&gt;.&lt;/p&gt;
+&lt;h3 id&#x3D;&quot;contributors-to-1-100-1&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#contributors-to-1-100-1&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+Contributors to 1.100.1&lt;/h3&gt;
+&lt;p&gt;Many people came together to create Rust 1.100.1. We couldn&#x27;t have done it without all of you. &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://thanks.rust-lang.org/rust/1.100.1/&quot;&gt;Thanks!&lt;/a&gt;&lt;/p&gt;
+</content>
+
+        <author>
+            <name>The Rust Release Team</name>
+        </author>
+    </entry>
+    <entry>
+        <title>Enabling the parallel frontend on nightly</title>
+        <link rel="alternate" href="https://blog.rust-lang.org/2026/11/16/enabling-parallel-frontend-on-nightly/" type="text/html" title="Enabling the parallel frontend on nightly" />
+        <published>2026-11-16T00:00:00+00:00</published>
+        <updated>2026-11-16T00:00:00+00:00</updated>
+        <id>https://blog.rust-lang.org/2026/11/16/enabling-parallel-frontend-on-nightly/</id>
+        <content type="html" xml:base="https://blog.rust-lang.org/2026/11/16/enabling-parallel-frontend-on-nightly/">&lt;p&gt;TL;DR: We are enabling the parallel frontend of the Rust compiler on nightly by default,
+to find remaining issues in preparation for its stabilization.&lt;/p&gt;
+&lt;h2 id&#x3D;&quot;context&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#context&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+Context&lt;/h2&gt;
+&lt;p&gt;The Rust compiler has been using multiple threads to compile code in its &quot;backend&quot; part (using LLVM) for a long time. However, its &quot;frontend&quot; part (which includes type checking and borrow checking) has been executing sequentially, on a single thread, which of course limits the performance of the compiler. If you are interested in a more in-depth explanation of parallelism in the Rust compiler, see this &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://blog.rust-lang.org/2023/11/09/parallel-rustc/#existing-intraprocess-parallelism-the-back-end&quot;&gt;previous post&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;The compiler frontend actually had support for running in parallel for a long time, but it was not enabled by default due to various issues. &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://blog.rust-lang.org/2023/11/09/parallel-rustc/&quot;&gt;Three years ago&lt;/a&gt;, we made it possible to opt into the parallel frontend on the nightly channel, with the plan to stabilize it in 2024. Clearly, we did not achieve that goal, but work on the parallel frontend was still slowly progressing in the meantime.&lt;/p&gt;
+&lt;p&gt;Last year, &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://github.com/petrochenkov&quot;&gt;Vadim Petrochenkov&lt;/a&gt;, together with several other contributors, started a coordinated effort to finally get the parallel frontend over the finish line. Since then, many long-standing issues were fixed, and its performance was improved. Now we are at a point where we would like to make it widely available. But before that, we want to find out if people encounter issues with it in the wild, which is why we are enabling it by default only on the nightly channel. Once we will be confident enough that it is working well, we want to stabilize it.&lt;/p&gt;
+&lt;p&gt;The parallel frontend has been enabled on the nightly channel by default since &lt;code&gt;nightly-2026-11-14&lt;/code&gt;.&lt;/p&gt;
+&lt;h2 id&#x3D;&quot;benefits&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#benefits&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+Benefits&lt;/h2&gt;
+&lt;p&gt;The primary benefit of enabling the parallel frontend is, of course, faster compilation of Rust programs.&lt;/p&gt;
+&lt;p&gt;We benchmarked the parallel frontend in our &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://github.com/rust-lang/rustc-perf&quot;&gt;benchmark suite&lt;/a&gt;, which measures the duration to compile the &lt;em&gt;leaf&lt;/em&gt; crate in a crate graph. As usual, the results were varied. In some benchmarks, the parallel frontend barely helped. In others, for example when performing a &lt;code&gt;cargo check&lt;/code&gt; of the &lt;code&gt;nalgebra&lt;/code&gt;, &lt;code&gt;cargo&lt;/code&gt; or &lt;code&gt;diesel&lt;/code&gt; crates, the compilation was almost three times faster, using 8 threads.&lt;/p&gt;
+&lt;p&gt;In the table below, you can find the aggregated wall-time mean change for the real-world benchmarks in our suite, when building a single crate from scratch across several configurations, compared to the same build using a sequential frontend.&lt;/p&gt;
+&lt;table&gt;&lt;thead&gt;&lt;tr&gt;&lt;th style&#x3D;&quot;text-align: center&quot;&gt;Frontend threads / Profile&lt;/th&gt;&lt;th style&#x3D;&quot;text-align: right&quot;&gt;&lt;code&gt;check&lt;/code&gt;&lt;/th&gt;&lt;th style&#x3D;&quot;text-align: right&quot;&gt;&lt;code&gt;clippy&lt;/code&gt;&lt;/th&gt;&lt;th style&#x3D;&quot;text-align: right&quot;&gt;&lt;code&gt;debug&lt;/code&gt;&lt;/th&gt;&lt;th style&#x3D;&quot;text-align: right&quot;&gt;&lt;code&gt;opt&lt;/code&gt;&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&lt;tbody&gt;
+&lt;tr&gt;&lt;td style&#x3D;&quot;text-align: center&quot;&gt;2&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-21.95 %&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-20.74 %&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-14.2 %&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-12.51 %&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td style&#x3D;&quot;text-align: center&quot;&gt;4&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-37.99 %&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-36.01 %&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-29.14 %&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-23.67 %&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td style&#x3D;&quot;text-align: center&quot;&gt;8&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-44.23 %&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-41.76 %&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-36.1 %&lt;/td&gt;&lt;td style&#x3D;&quot;text-align: right&quot;&gt;-27.88 %&lt;/td&gt;&lt;/tr&gt;
+&lt;/tbody&gt;&lt;/table&gt;
+&lt;p&gt;It is clear that the parallelization is not perfect, and we definitely plan to invest more effort into improving its performance. Nevertheless, with 8 threads, it can make the end-to-end compilation time of &lt;code&gt;cargo check&lt;/code&gt; ~2x faster for several crates that we tested, which is still quite an improvement.&lt;/p&gt;
+&lt;p&gt;The performance benefits for incremental rebuilds are much more modest, and also very hard to compare, because the performance of rebuilds depends on what was changed and how were the codegen units laid out. In our benchmark suite, we saw a mean improvement of 3-5% for incremental rebuilds. But we currently do not have great benchmarks for this use-case, so your results might vary.&lt;/p&gt;
+&lt;p&gt;We can also zoom in on an individual crate. Here is a chart of how the wall-time scales when compiling the &lt;code&gt;nalgebra 0.33&lt;/code&gt; crate, for a full non-incremental build (&lt;code&gt;full&lt;/code&gt;), full incremental build (&lt;code&gt;incr-full&lt;/code&gt;) and an incremental rebuild (&lt;code&gt;incr-patched&lt;/code&gt;) across several build configurations:&lt;/p&gt;
+&lt;p&gt;&lt;img src&#x3D;&quot;https://blog.rust-lang.org/2026/11/16/enabling-parallel-frontend-on-nightly/nalgebra-0.33.png&quot; alt&#x3D;&quot;Nalgebra benchmark results&quot; /&gt;&lt;/p&gt;
+&lt;p&gt;What is interesting to note is that enabling the parallel frontend can actually also make the backend faster, for reasons explained &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://blog.rust-lang.org/2023/11/09/parallel-rustc/#new-intraprocess-parallelism-the-front-end&quot;&gt;here&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;It is important to note that all benchmark results presented above measured only the compilation of a single crate. When compiling a whole crate graph, your CPU cores might already be saturated because of backend (LLVM) parallelism or by Cargo compiling multiple crates in parallel. So the final performance effect will vary heavily based on the workload that you are running, and on the number of cores that you have available.&lt;/p&gt;
+&lt;p&gt;We also benchmarked &lt;code&gt;cargo check&lt;/code&gt; end-to-end (checking the whole crate graph) on the &lt;code&gt;cargo&lt;/code&gt; crate itself on a machine with 8 CPU cores. With 8 threads, it resulted in a ~15% end-to-end improvement:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;36.7s with 1 frontend thread&lt;/li&gt;
+&lt;li&gt;35.1s with 2 frontend threads&lt;/li&gt;
+&lt;li&gt;31.9s with 4 frontend threads&lt;/li&gt;
+&lt;li&gt;30.8s with 8 frontend threads&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;As can be seen from the results above, when the CPU cores are already saturated with parallel crate compilation and LLVM, the positive effect of the parallel frontend is reduced.&lt;/p&gt;
+&lt;h2 id&#x3D;&quot;tuning-the-thread-count&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#tuning-the-thread-count&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+Tuning the thread count&lt;/h2&gt;
+&lt;p&gt;At the start, the nightly toolchain will default to the parallel frontend using only &lt;code&gt;2&lt;/code&gt; threads. This is a conservative choice that should still allow us to find potential issues while not increasing memory usage a lot at the same time.&lt;/p&gt;
+&lt;p&gt;If you want to test out the performance with different thread counts, you can override the number of threads used for the frontend using the &lt;code&gt;--jobs-frontend&lt;/code&gt; compiler flag. It can be specified either in the &lt;code&gt;RUSTFLAGS&lt;/code&gt; environment variable, or you can put it into a &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://doc.rust-lang.org/cargo/reference/config.html&quot;&gt;&lt;code&gt;.cargo/config.toml&lt;/code&gt;&lt;/a&gt; file:&lt;/p&gt;
+&lt;pre class&#x3D;&quot;giallo z-l-code z-d-code&quot; &gt;&lt;code data-lang&#x3D;&quot;toml&quot;&gt;&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span&gt;[&lt;/span&gt;&lt;span&gt;build&lt;/span&gt;&lt;span&gt;]&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-9&quot;&gt;rustflags&lt;/span&gt;&lt;span&gt; &#x3D;&lt;/span&gt;&lt;span&gt; [&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-2 z-d-13&quot;&gt;&amp;quot;&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-19 z-d-13&quot;&gt;-Zunstable-options&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-2 z-d-13&quot;&gt;&amp;quot;&lt;/span&gt;&lt;span&gt;,&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-2 z-d-13&quot;&gt; &amp;quot;&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-19 z-d-13&quot;&gt;--jobs-frontend&#x3D;8&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-2 z-d-13&quot;&gt;&amp;quot;&lt;/span&gt;&lt;span&gt;]&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Currently, the performance of the parallel frontend will likely not scale very well above ~8 threads, but you can try it on your workload to test what happens. Note that using higher thread counts will likely lead to higher memory usage of the compiler, and in extreme cases it might cause you to run out of memory.&lt;/p&gt;
+&lt;h2 id&#x3D;&quot;limitations-and-known-issues&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#limitations-and-known-issues&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+Limitations and known issues&lt;/h2&gt;
+&lt;p&gt;Due to the used parallelism, the produced order of diagnostics might not be deterministic when using the parallel frontend.&lt;/p&gt;
+&lt;p&gt;In some situations, the generated binary might also not be reproducible, though we currently consider these cases bugs, and we would like to identify them and fix them.&lt;/p&gt;
+&lt;p&gt;There are currently some &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://github.com/rust-lang/rust/issues?q&#x3D;state%3Aopen%20label%3AA-reproducibility%20label%3AA-parallel-compiler&quot;&gt;known issues&lt;/a&gt; related to the reproducibility of the Rust compiler when using the parallel frontend, which are being worked on.&lt;/p&gt;
+&lt;h2 id&#x3D;&quot;how-do-i-opt-out&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#how-do-i-opt-out&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+How do I opt out?&lt;/h2&gt;
+&lt;p&gt;To reiterate: this is only being enabled on nightly for now. If you are using the stable toolchain, you will still be using the sequential frontend by default.&lt;/p&gt;
+&lt;p&gt;If you want to disable the parallel frontend on the nightly channel, pass &lt;code&gt;-Zunstable-options --jobs-frontend&#x3D;1&lt;/code&gt; to &lt;code&gt;rustc&lt;/code&gt;, either via the &lt;code&gt;RUSTFLAGS&lt;/code&gt; environment variable, or with the &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://doc.rust-lang.org/cargo/reference/config.html&quot;&gt;&lt;code&gt;.cargo/config.toml&lt;/code&gt;&lt;/a&gt; configuration file:&lt;/p&gt;
+&lt;pre class&#x3D;&quot;giallo z-l-code z-d-code&quot; &gt;&lt;code data-lang&#x3D;&quot;toml&quot;&gt;&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span&gt;[&lt;/span&gt;&lt;span&gt;build&lt;/span&gt;&lt;span&gt;]&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-9&quot;&gt;rustflags&lt;/span&gt;&lt;span&gt; &#x3D;&lt;/span&gt;&lt;span&gt; [&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-2 z-d-13&quot;&gt;&amp;quot;&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-19 z-d-13&quot;&gt;-Zunstable-options&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-2 z-d-13&quot;&gt;&amp;quot;&lt;/span&gt;&lt;span&gt;,&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-2 z-d-13&quot;&gt; &amp;quot;&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-19 z-d-13&quot;&gt;--jobs-frontend&#x3D;1&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-2 z-d-13&quot;&gt;&amp;quot;&lt;/span&gt;&lt;span&gt;]&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;If you have to do this for some reason, please do tell us why &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://github.com/rust-lang/rust/issues/113349&quot;&gt;on GitHub&lt;/a&gt; or &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://rust-lang.zulipchat.com/#narrow/channel/187679-t-compiler.2Fparallel-rustc/topic/Parallel.20frontend.20issues/with/624551811&quot;&gt;on Zulip&lt;/a&gt;. We would especially like to know about any compiler crashes that you encounter, or the produced binaries not being reproducible when the parallel frontend is enabled.&lt;/p&gt;
+&lt;h2 id&#x3D;&quot;what-s-next&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#what-s-next&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+What&#x27;s next?&lt;/h2&gt;
+&lt;p&gt;Over the next few months, we will be monitoring GitHub and Zulip for any reported issues about the parallel frontend. Once we have enough confidence that it is working well, and there are no major issues, we would like to move forward and finally stabilize it.&lt;/p&gt;
+&lt;p&gt;We would also like to improve its performance, and make more things parallel. So far, a lot of the work on the parallel frontend has been focused on making it work correctly, rather than tuning its performance down to the last percent. We thus expect that we might still be able to make further performance improvements to it.&lt;/p&gt;
+&lt;p&gt;We would also like to make more parts of the frontend actually parallel, as some parts are currently still sequential even if parallelism is enabled. There is some ongoing work on this. Last year, we had a Google Summer of Code project focused on enabling &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://blog.rust-lang.org/2025/11/18/gsoc-2025-results/#improving-the-rustc-parallel-frontend-parallel-macro-expansion&quot;&gt;parallel macro expansion and name resolution&lt;/a&gt;, and there is also an open &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://github.com/rust-lang/rust/pull/163495&quot;&gt;pull request&lt;/a&gt; for parallelizing the lowering of the Abstract Syntax Tree (AST) to the High-Level Intermediate Representation (HIR). More work remains to be done on this front.&lt;/p&gt;
+</content>
+
+        <author>
+            <name>Jakub Beránek</name>
+        </author>
+    </entry>
+    <entry>
+        <title>Announcing Rust 1.100.0</title>
+        <link rel="alternate" href="https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/" type="text/html" title="Announcing Rust 1.100.0" />
+        <published>2026-11-12T00:00:00+00:00</published>
+        <updated>2026-11-12T00:00:00+00:00</updated>
+        <id>https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/</id>
+        <content type="html" xml:base="https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/">&lt;p&gt;The Rust team is happy to announce a new version of Rust, 1.100.0. Rust is a programming language empowering everyone to build reliable and efficient software.&lt;/p&gt;
+&lt;p&gt;If you have a previous version of Rust installed via &lt;code&gt;rustup&lt;/code&gt;, you can get 1.100.0 with:&lt;/p&gt;
+&lt;pre class&#x3D;&quot;giallo z-l-code z-d-code&quot; &gt;&lt;code data-lang&#x3D;&quot;shellsession&quot;&gt;&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span&gt;$&lt;/span&gt;&lt;span&gt; rustup update stable&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;If you don&#x27;t have it already, you can get &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://www.rust-lang.org/install.html&quot;&gt;&lt;code&gt;rustup&lt;/code&gt;&lt;/a&gt; from the appropriate page on our website, and check out the &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://doc.rust-lang.org/stable/releases.html#version-11000-2026-11-12&quot;&gt;detailed release notes for 1.100.0&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;If you&#x27;d like to help us out by testing future releases, you might consider updating locally to use the beta channel (&lt;code&gt;rustup default beta&lt;/code&gt;) or the nightly channel (&lt;code&gt;rustup default nightly&lt;/code&gt;). Please &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://github.com/rust-lang/rust/issues/new/choose&quot;&gt;report&lt;/a&gt; any bugs you might come across!&lt;/p&gt;
+&lt;h2 id&#x3D;&quot;what-s-in-1-100-0-stable&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#what-s-in-1-100-0-stable&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+What&#x27;s in 1.100.0 stable&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href&#x3D;&quot;https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/#never-type&quot;&gt;Never type&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href&#x3D;&quot;https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/#allocator-api&quot;&gt;&lt;code&gt;Allocator&lt;/code&gt; API&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href&#x3D;&quot;https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/#dropguard-run-a-closure-on-every-exit-path&quot;&gt;&lt;code&gt;DropGuard&lt;/code&gt; API&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href&#x3D;&quot;https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/#conjuring-zero-sized-types&quot;&gt;Conjuring zero-sized types&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href&#x3D;&quot;https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/#reporting-unused-dependencies-in-cargo&quot;&gt;Reporting unused dependencies in Cargo&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href&#x3D;&quot;https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/#reducing-cargo-cache-collisions&quot;&gt;Reducing Cargo cache collisions&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href&#x3D;&quot;https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/#cargo-min-publish-age-a-k-a-dependency-cooldowns&quot;&gt;Cargo min-publish-age&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href&#x3D;&quot;https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/#stabilized-apis&quot;&gt;Stabilized APIs&lt;/a&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3 id&#x3D;&quot;never-type&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#never-type&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+Never type&lt;/h3&gt;
+&lt;p&gt;After 10 years and 5 failed stabilization attempts, &lt;strong&gt;the &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://doc.rust-lang.org/stable/std/primitive.never.html&quot;&gt;never type&lt;/a&gt; is finally stable&lt;/strong&gt;! This also completes the &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://goals.rust-lang.org/2026/stabilize-never-type.html&quot;&gt;project goal&lt;/a&gt; for this work.&lt;/p&gt;
+&lt;p&gt;The never type, spelled &lt;code&gt;!&lt;/code&gt; in code, is the canonical uninhabited type. It represents the type of diverging computations – computations which never resolve to any value – where any code that follows is unreachable. Expressions that terminate control flow, such as &lt;code&gt;return&lt;/code&gt;, &lt;code&gt;break&lt;/code&gt;, and &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://doc.rust-lang.org/stable/std/process/fn.exit.html&quot;&gt;&lt;code&gt;std::process::exit&lt;/code&gt;&lt;/a&gt;, also have the type &lt;code&gt;!&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;Since having a value of the never type is impossible, Rust permits a never-to-any coercion, allowing to turn &lt;code&gt;!&lt;/code&gt; into any other type (this is what distinguishes it from any other uninhabited types). This can be used, for example, to not return a value from one of the branches of a &lt;code&gt;match&lt;/code&gt; or an &lt;code&gt;if&lt;/code&gt;:&lt;/p&gt;
+&lt;pre class&#x3D;&quot;giallo z-l-code z-d-code&quot; &gt;&lt;code data-lang&#x3D;&quot;rust&quot;&gt;&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-14 z-d-4&quot;&gt;fn&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-16&quot;&gt; mrrrow&lt;/span&gt;&lt;span&gt;(&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-9&quot;&gt;option&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-1&quot;&gt;:&lt;/span&gt;&lt;span class&#x3D;&quot;z-d-2&quot;&gt; Option&lt;/span&gt;&lt;span&gt;&amp;lt;&lt;/span&gt;&lt;span class&#x3D;&quot;z-d-2&quot;&gt;u32&lt;/span&gt;&lt;span&gt;&amp;gt;&lt;/span&gt;&lt;span&gt;)&lt;/span&gt;&lt;span&gt; {&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-14 z-d-4&quot;&gt;    let&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-9&quot;&gt; value&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-14&quot;&gt; &#x3D;&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-14 z-d-11&quot;&gt; match&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-9&quot;&gt; option&lt;/span&gt;&lt;span&gt; {&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-13 z-d-7&quot;&gt;        //&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-12 z-d-7&quot;&gt; &#x60;x&#x60; has type &#x60;u32&#x60;&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-d-2&quot;&gt;        Some&lt;/span&gt;&lt;span&gt;(&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-9&quot;&gt;x&lt;/span&gt;&lt;span&gt;)&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-1&quot;&gt; &#x3D;&amp;gt;&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-9&quot;&gt; x&lt;/span&gt;&lt;span&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-13 z-d-7&quot;&gt;        //&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-12 z-d-7&quot;&gt; &#x60;return&#x60; has type &#x60;!&#x60;, which is then coerced to &#x60;u32&#x60;,&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-13 z-d-7&quot;&gt;        //&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-12 z-d-7&quot;&gt; allowing the &#x60;match&#x60; to pass type checking.&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-d-2&quot;&gt;        None&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-1&quot;&gt; &#x3D;&amp;gt;&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-14 z-d-11&quot;&gt; return&lt;/span&gt;&lt;span&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span&gt;    }&lt;/span&gt;&lt;span&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-13 z-d-7&quot;&gt;    //&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-12 z-d-7&quot;&gt; ...&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;While the never type could already be used and observed this way, and even named in the return type of functions (&lt;code&gt;-&amp;gt; !&lt;/code&gt;), this release allows naming the never type anywhere:&lt;/p&gt;
+&lt;pre class&#x3D;&quot;giallo z-l-code z-d-code&quot; &gt;&lt;code data-lang&#x3D;&quot;rust&quot;&gt;&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-14 z-d-4&quot;&gt;fn&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-16&quot;&gt; infallible_unwrap&lt;/span&gt;&lt;span&gt;&amp;lt;&lt;/span&gt;&lt;span class&#x3D;&quot;z-d-2&quot;&gt;T&lt;/span&gt;&lt;span&gt;&amp;gt;&lt;/span&gt;&lt;span&gt;(&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-9&quot;&gt;res&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-1&quot;&gt;:&lt;/span&gt;&lt;span class&#x3D;&quot;z-d-2&quot;&gt; Result&lt;/span&gt;&lt;span&gt;&amp;lt;&lt;/span&gt;&lt;span class&#x3D;&quot;z-d-2&quot;&gt;T&lt;/span&gt;&lt;span&gt;,&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-14&quot;&gt; !&lt;/span&gt;&lt;span&gt;&amp;gt;&lt;/span&gt;&lt;span&gt;)&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-1&quot;&gt; -&amp;gt;&lt;/span&gt;&lt;span class&#x3D;&quot;z-d-2&quot;&gt; T&lt;/span&gt;&lt;span&gt; {&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-13 z-d-7&quot;&gt;    //&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-12 z-d-7&quot;&gt; ^^ writing &#x60;Result&amp;lt;_, !&amp;gt;&#x60; was not allowed before&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-14 z-d-4&quot;&gt;    let&lt;/span&gt;&lt;span class&#x3D;&quot;z-d-2&quot;&gt; Ok&lt;/span&gt;&lt;span&gt;(&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-9&quot;&gt;v&lt;/span&gt;&lt;span&gt;)&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-14&quot;&gt; &#x3D;&lt;/span&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-9&quot;&gt; res&lt;/span&gt;&lt;span&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span class&#x3D;&quot;z-l-4 z-d-9&quot;&gt;    v&lt;/span&gt;&lt;/span&gt;
+&lt;span class&#x3D;&quot;giallo-l&quot;&gt;&lt;span&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Additionally this release changes &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://doc.rust-lang.org/stable/std/convert/type.Infallible.html&quot;&gt;&lt;code&gt;Infallible&lt;/code&gt;&lt;/a&gt; to be an alias to the never type. That makes all old APIs that used &lt;code&gt;Infallible&lt;/code&gt; be compatible with using &lt;code&gt;!&lt;/code&gt;. This was the plan ever since the introduction of &lt;code&gt;Infallible&lt;/code&gt; and is one of the reasons why the never type stabilization was so hard (waffle gave a &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://www.youtube.com/watch?v&#x3D;3jM4cnEVrLc&quot;&gt;talk&lt;/a&gt; about some of the troubles of the stabilization).&lt;/p&gt;
+&lt;p&gt;Unfortunately, to allow changing &lt;code&gt;Infallible&lt;/code&gt;, we had to introduce a breaking change. This release changes the &quot;never type fallback&quot; from &lt;code&gt;()&lt;/code&gt; to &lt;code&gt;!&lt;/code&gt; in editions &lt;strong&gt;before&lt;/strong&gt; 2024 (i.e. 2015, 2018, and 2021), similarly to what has &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://doc.rust-lang.org/edition-guide/rust-2024/never-type-fallback.html&quot;&gt;already been done in edition 2024&lt;/a&gt;. This should largely be unnoticeable, but can affect code in some rare cases (for example when ignoring a result of a function returning a generic parameter). Note that this change might also make the compiler detect more code as unreachable.&lt;/p&gt;
+&lt;p&gt;We tried to minimize the impact of this breaking change as much as possible, by providing future compatibility warnings far in advance and releasing fixes to public crates that have been broken by this. If a dependency is failing due to issues with the never type, consider updating it, as a fix might have already been released for it.&lt;/p&gt;
+&lt;h3 id&#x3D;&quot;allocator-api&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#allocator-api&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+&lt;code&gt;Allocator&lt;/code&gt; API&lt;/h3&gt;
+&lt;p&gt;This release brings about the stabilization of the core parts of &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://github.com/rust-lang/rust/issues/32838&quot;&gt;&lt;code&gt;allocator_api&lt;/code&gt;&lt;/a&gt;, enabling library authors to define custom allocators that can be used together with certain standard library types - currently &lt;code&gt;Vec&lt;/code&gt; and &lt;code&gt;Box&lt;/code&gt;. These are enabled through the newly-stabilized &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://doc.rust-lang.org/std/alloc/trait.Allocator.html&quot;&gt;&lt;code&gt;Allocator&lt;/code&gt;&lt;/a&gt; trait.&lt;/p&gt;
+&lt;p&gt;This is the foundation of the &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://goals.rust-lang.org/2026/allocators-1.0.html&quot;&gt;Allocators 1.0 project goal&lt;/a&gt;. A lot remains to be done still, including expanding the API surface usable with custom allocators and stabilizing their use on more collections and pointer types; with the core trait and design out of the way though, expect to see more being stabilized soon!&lt;/p&gt;
+&lt;h3 id&#x3D;&quot;dropguard-run-a-closure-on-every-exit-path&quot;&gt;&lt;a class&#x3D;&quot;anchor&quot; href&#x3D;&quot;#dropguard-run-a-closure-on-every-exit-path&quot; aria-hidden&#x3D;&quot;true&quot;&gt;&lt;/a&gt;
+&lt;code&gt;DropGuard&lt;/code&gt;: run a closure on every exit path&lt;/h3&gt;
+&lt;p&gt;The &lt;code&gt;Drop&lt;/code&gt; trait in Rust makes it possible to run code when a variable goes out of scope, regardless of whether we &lt;code&gt;return&lt;/code&gt;, &lt;code&gt;?&lt;/code&gt;, or panic. &lt;code&gt;Drop&lt;/code&gt; being a part of types means that &lt;a rel&#x3D;&quot;external&quot; href&#x3D;&quot;https://blog.skylight.io/rust-means-never-having-to-close-a-socket/&quot;&gt;in Rust you never have to close a socket&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;Implementing &lt;code&gt;Drop&lt;/code&gt; can however feel a little inconvenient when all you want is to run some code unconditionally when a function exits. This is why we’re introducing &lt;code&gt;core::mem::DropGuard&lt;/code&gt;: a new helper type that runs a closure when dropped.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;DropGuard&lt;/code&gt; takes two arguments: a variable and a closure. It implements &lt;code&gt;Deref&lt;/code&gt; and &lt;code&gt;DerefMut&lt;/code&gt; so you can keep working with the variable as normal. But when dropped it runs the closure and consumes 
