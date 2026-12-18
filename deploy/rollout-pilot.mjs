@@ -60,8 +60,8 @@ const PROVIDER = only({
   limits: list(only({ status: word, rateLimitType: word, isUsingOverage: yes, overageStatus: word, overageDisabledReason: word }), 8),
   ms: int,
 });
-const STEP = only({ kind: word, at: int, ms: int, outcome: word, provider: PROVIDER });
-const BUILD = only({
+export const STEP = only({ kind: word, at: int, ms: int, outcome: word, provider: PROVIDER });
+export const BUILD = only({
   job: only({ id: text(/^bj_[0-9a-f]{12}$/), state: word, reason: sentence, calls: int, base: commitId, digest: text(/^[0-9a-f]{64}$/), createdAt: int, startedAt: int, finishedAt: int, published: int }),
   steps: list(STEP, 50),
 });
@@ -75,35 +75,53 @@ const showsOff = (provider) => (provider?.limits ?? []).some((limit) => limit.ov
 // Every condition of a pilot that passed, each from the facts alone. A fact that is missing fails its condition.
 export function judge(facts) {
   const out = [];
-  const holds = (what, ok, detail) => out.push({ what, ok: ok === true, detail });
+  // `shown` is what the facts say, and reads right whether or not it is enough.
+  const holds = (what, ok, shown) => out.push({ what, ok: ok === true, detail: shown });
   const { commit, startedAt, request, build, proof, confirmation, systemd, after } = facts;
   const job = build?.job;
-  const calls = (build?.steps ?? []).filter((step) => step.kind === "call");
-  const checks = (build?.steps ?? []).filter((step) => step.kind === "check");
+  const steps = build?.steps ?? [];
+  const calls = steps.filter((step) => step.kind === "call");
+  const checks = steps.filter((step) => step.kind === "check");
+  const short = (id) => (id ? String(id).slice(0, 12) : "none");
 
-  holds("one commit throughout", /^[0-9a-f]{40}$/.test(commit ?? "") && [proof?.commit, job?.base, after?.release].every((other) => other === commit), `the proof, the check's image and the release left running are all ${String(commit).slice(0, 12)}`);
+  // A build that ended without a patch has no image of its own to name.
+  const commits = [proof?.commit, after?.release, ...(job?.state === "checked" ? [job.base] : [])];
+  holds("one commit throughout", /^[0-9a-f]{40}$/.test(commit ?? "") && commits.every((other) => other === commit), `pilot ${short(commit)}, proof ${short(proof?.commit)}, the check's image ${short(job?.base)}, the release left running ${short(after?.release)}`);
   const proved = judgeProof(proof);
-  holds("the installed units and the guest were proved", proof?.ok === true && proof.at <= startedAt && startedAt < proof.expiresAt && proved.length === 0, proved.length === 0 ? "each unit was refused what it must not reach; the guest passed a right skill and refused a wrong one" : proved.join("; "));
-  holds("paid use was confirmed off", confirmation?.confirmedAt <= startedAt && (facts.endedAt ?? Infinity) < confirmation?.expiresAt && confirmation.expiresAt - confirmation.confirmedAt <= 30 * DAY_MS, "the confirmation held from start to end");
+  const inTime = proof?.at <= startedAt && startedAt < proof?.expiresAt;
+  holds("the installed units and the guest were proved", proof?.ok === true && inTime && proved.length === 0, proved.length > 0 ? proved.join("; ") : inTime ? "each unit was refused what it must not reach; the guest passed a right skill and refused a wrong one" : "the proof was not good when the pilot started");
+  const confirmed = confirmation?.confirmedAt <= startedAt && (facts.endedAt ?? Infinity) < confirmation?.expiresAt && confirmation.expiresAt - confirmation.confirmedAt <= 30 * DAY_MS;
+  holds("paid use was confirmed off", confirmed, confirmed ? "the confirmation held from start to end" : "no confirmation that held from start to end");
   holds("the launcher answered its request", request?.outcome === "answer", `${request?.outcome ?? "not made"}${request?.ms === undefined ? "" : ` in ${seconds(request.ms)}`}`);
-  holds("the one /build ended in a checked patch", facts.ended === "finished" && job?.state === "checked" && /^[0-9a-f]{64}$/.test(job?.digest ?? ""), job ? `${job.state}: ${job.reason ?? ""}` : `no build; the pilot ended: ${facts.ended ?? "not finished"}`);
+  holds("the one /build ended in a checked patch", facts.ended === "finished" && job?.state === "checked" && /^[0-9a-f]{64}$/.test(job?.digest ?? ""), job ? `${job.state}: ${job.reason || "no reason kept"}` : "there was no build");
 
-  const made = 1 + calls.length;
-  holds("no more than six calls, all accounted for", made <= LIMITS.calls && job?.calls === calls.length && systemd?.claude?.accepted === made, `${made} made, ${systemd?.claude?.accepted ?? "?"} taken by the launcher's socket`);
-  const coding = (request?.ms ?? NaN) + (job?.finishedAt ?? NaN) - (job?.startedAt ?? NaN);
-  holds("no more than 15 minutes", coding <= LIMITS.codingMs, `${seconds(coding)} of request, calls and checks`);
-  holds("every call was answered", calls.length > 0 && calls.every((step) => step.outcome === "answer"), calls.map((step) => `${step.outcome} in ${seconds(step.ms)}`).join(", ") || "no call");
-  holds("the offline check ran and passed the patch", checks.at(-1)?.outcome === "passed" && checks.every((step) => ["passed", "refused"].includes(step.outcome)) && systemd?.check?.accepted === checks.length, checks.map((step) => `${step.outcome} in ${seconds(step.ms)}`).join(", ") || "no check");
+  const made = (request ? 1 : 0) + calls.length;
+  const counted = build ? (job?.calls ?? 0) : undefined;
+  holds("no more than six calls, all accounted for", made >= 1 && made <= LIMITS.calls && counted === calls.length && systemd?.claude?.accepted === made, `${made} made, ${systemd?.claude?.accepted ?? "an unknown number"} taken by the launcher's socket`);
+  const building = job ? job.finishedAt - job.startedAt : build ? 0 : NaN;
+  const coding = (request?.ms ?? NaN) + building;
+  holds("no more than 15 minutes", coding <= LIMITS.codingMs, Number.isFinite(coding) ? `${seconds(coding)} of request, calls and checks` : "not all of it was timed");
+  holds("every call was answered", calls.length > 0 && calls.every((step) => step.outcome === "answer"), calls.map((step) => `${step.outcome}${step.ms === undefined ? "" : ` in ${seconds(step.ms)}`}`).join(", ") || "the build made none");
+  holds("the offline check ran and passed the patch", checks.at(-1)?.outcome === "passed" && checks.every((step) => ["passed", "refused"].includes(step.outcome)) && systemd?.check?.accepted === checks.length, checks.map((step) => `${step.outcome}${step.ms === undefined ? "" : ` in ${seconds(step.ms)}`}`).join(", ") || "there was none");
 
   const replies = [request, ...calls];
   const bad = replies.filter(({ provider } = {}) => provider?.sent !== true || !["oauth", "none"].includes(provider.signIn) || (provider.limits ?? []).some((limit) => limit.isUsingOverage === true || ["allowed", "allowed_warning"].includes(limit.overageStatus) || limit.status === "rejected"));
-  holds("every reply came through the subscription, with no paid use", replies.length > 1 && bad.length === 0, `${replies.length - bad.length} of ${replies.length}`);
-  const shown = replies.filter((reply) => showsOff(reply?.provider)).length;
+  holds("every reply came through the subscription, within its allowance and with no paid use", request !== undefined && bad.length === 0, `${replies.length - bad.length} of ${replies.length}`);
+  const off = replies.filter((reply) => showsOff(reply?.provider)).length;
   const late = replies.filter((reply) => !showsOff(reply?.provider) && !(reply?.at + (reply?.ms ?? 0) < confirmation?.confirmedAt + UNPROVEN_MS));
-  holds("paid use was off by the reply itself, or within a day of the confirmation", late.length === 0, `${shown} of ${replies.length} replies said it is off (overageStatus rejected, with a reason)${shown < replies.length ? "; for the others only the first 24 hours after the confirmation stand" : ""}`);
-  holds("nothing was published", job?.published === 0 && systemd?.publish?.accepted === 0 && after?.publishSettings === false, "no publication recorded, and the publisher took no request");
-  holds("peak memory was measured", systemd?.claude?.peakBytes > 0 && systemd?.check?.peakBytes > 0 && facts.host?.lowestAvailableBytes > 0, `launcher ${mib(systemd?.claude?.peakBytes ?? 0)}, offline check ${mib(systemd?.check?.peakBytes ?? 0)}, least memory left on the machine ${mib(facts.host?.lowestAvailableBytes ?? 0)}`);
-  holds("everything is off again", after?.ticket === false && after.buildSettings === false && after.publishSettings === false && after.socketsOff === true && after.servicesRunning === 0 && after.bot === "active", "no ticket, setting, socket or service left, and the bot is running");
+  holds("paid use was off by the reply itself, or within a day of the confirmation", late.length === 0, `${off} of ${replies.length} replies said it is off (overageStatus rejected, with a reason)${off < replies.length ? "; for the others only the first 24 hours after the confirmation stand" : ""}`);
+  holds("nothing was published", build !== undefined && (job === undefined || job.published === 0) && systemd?.publish?.accepted === 0 && after?.publishSettings === false, `${job?.published ?? 0} publications recorded, ${systemd?.publish?.accepted ?? "an unknown number of"} requests taken by the publisher`);
+  const peak = (bytes) => (bytes > 0 ? mib(bytes) : "not measured");
+  holds("peak memory was measured", systemd?.claude?.peakBytes > 0 && systemd?.check?.peakBytes > 0 && facts.host?.lowestAvailableBytes > 0, `launcher ${peak(systemd?.claude?.peakBytes)}, offline check ${peak(systemd?.check?.peakBytes)}, least memory left on the machine ${peak(facts.host?.lowestAvailableBytes)}`);
+  const left = [
+    ["a ticket", after?.ticket],
+    ["a build setting", after?.buildSettings],
+    ["a publication setting", after?.publishSettings],
+    ["a socket", after && after.socketsOff !== true],
+    ["a service", after && after.servicesRunning !== 0],
+    ["a bot that is not running", after && after.bot !== "active"],
+  ].flatMap(([name, there]) => (there === false ? [] : [name]));
+  holds("everything is off again", after !== undefined && left.length === 0, after === undefined ? "nobody looked" : left.length > 0 ? `left: ${left.join(", ")}` : "no ticket, setting, socket or service left, and the bot is running");
   return out;
 }
 
@@ -206,6 +224,7 @@ async function run() {
     process.exit(why === "finished" ? 0 : 1);
   };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => end("interrupted"));
+  sample(facts);
   const sampling = setInterval(() => sample(facts), 250);
   try {
     await launcherRequest(facts, start);
@@ -309,12 +328,12 @@ async function finish() {
   facts.ok = verdict.every(({ ok }) => ok);
   facts.verdict = verdict;
   save(facts);
-  show(facts.pilot, verdict);
+  show(facts, verdict);
   process.exitCode = facts.ok ? 0 : 1;
 }
 
-function show(pilot, verdict) {
-  console.log(`\n== ${pilot}`);
+function show({ pilot, ended }, verdict) {
+  console.log(`\n== ${sentence(pilot)}; it ended: ${sentence(ended) ?? "never"}`);
   for (const { what, ok, detail } of verdict) console.log(`  ${ok ? "ok  " : "fail"} ${what}: ${detail}`);
 }
 
@@ -323,7 +342,7 @@ function verify(file = FILE) {
   const facts = JSON.parse(readFileSync(file, "utf8"));
   const verdict = judge(facts);
   if (uid !== 0 || (mode & 0o022) !== 0) verdict.unshift({ what: "the file is root's alone to write", ok: false, detail: "another account could have changed it" });
-  show(String(facts.pilot), verdict);
+  show(facts, verdict);
   const ok = verdict.every((item) => item.ok);
   console.log(ok ? "Every condition holds, judged again from the facts in the file." : "This pilot did not pass.");
   process.exitCode = ok ? 0 : 1;

@@ -282,13 +282,16 @@ function pilots(commit: string): void {
   assert.deepEqual(paid.request.provider.limits, [{ status: "allowed", isUsingOverage: false, overageStatus: "allowed" }], "the provider's own fields, not the launcher's reading of them");
   assert.equal(paid.systemd.claude.accepted, 1);
   assert.equal(ssh("systemctl show tuber.service -p MainPID --value").out.trim(), started, "the bot was not restarted, so it never had the ticket");
-  assert.notEqual(verify().status, 0);
+  const refused = verify();
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.out, /it ended: the launcher request came to: overage/);
+  for (const held of ["no more than six calls, all accounted for", "nothing was published", "everything is off again"]) assert.match(refused.out, new RegExp(`ok\\s+${held}`));
   off();
 
   // The whole pilot: the owner types two builds at once, and only the first is one.
   reply = rollout("pilot", commit, { input: "run one pilot" });
-  assert.match(reply.out, /Type exactly 'run another pilot'/, "a second pilot is asked for as one");
   assert.notEqual(reply.status, 0);
+  assert.match(reply.out, /That pilot was already run\..*no pilot was run; no call was made/s, "a second pilot needs words of its own");
   startPilot(commit, "run another pilot");
   const armed = ssh(`
 sudo grep -c '^TUBER_BUILD' /etc/tuber/tuber.env
@@ -318,7 +321,7 @@ systemctl is-active tuber-pilot-end.timer`).out.trim().split("\n");
   const judged = verify();
   assert.equal(judged.status, 0, judged.out);
   ssh(`sudo /opt/tuber/node/bin/node -e 'const fs=require("fs"),f=JSON.parse(fs.readFileSync("/var/lib/tuber-rollout/pilot.json"));f.request.provider.limits[0].overageStatus="allowed";fs.writeFileSync("/var/lib/tuber-rollout/changed.json",JSON.stringify(f))'`);
-  assert.match(verify("/var/lib/tuber-rollout/changed.json").out, /fail every reply came through the subscription, with no paid use: 2 of 3/);
+  assert.match(verify("/var/lib/tuber-rollout/changed.json").out, /fail every reply came through the subscription, within its allowance and with no paid use: 2 of 3/);
   ssh("cp /var/lib/tuber-rollout/pilot.json /tmp/mine.json");
   assert.match(verify("/tmp/mine.json").out, /fail the file is root's alone to write/);
   const words = ssh("sudo grep -rl 'shopping list\\|Answer with the word' /var/lib/tuber-rollout; true").out.trim();
@@ -496,7 +499,7 @@ for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl i
   reply = rollout("undo --yes", "");
   assert.equal(reply.status, 0, reply.out);
   const gone = ssh(`
-for p in /opt/tuber-claude /etc/tuber-claude /var/lib/tuber-claude /var/lib/tuber-build-vm /var/lib/tuber-publish /etc/systemd/system/tuber-claude@.service /etc/systemd/system/tuber-claude@.service.d /etc/systemd/system/tuber-build-check@.service /etc/systemd/system/tuber-publish@.service /etc/systemd/system/tuber-claude-hosts.timer /var/lib/tuber-rollout/proof.json; do test -e $p && echo "left $p"; done
+for p in /opt/tuber-claude /etc/tuber-claude /var/lib/tuber-claude /var/lib/tuber-build-vm /var/lib/tuber-publish /etc/systemd/system/tuber-claude@.service /etc/systemd/system/tuber-claude@.service.d /etc/systemd/system/tuber-build-check@.service /etc/systemd/system/tuber-publish@.service /etc/systemd/system/tuber-claude-hosts.timer /usr/local/lib/tuber/rollout.sh /usr/local/lib/tuber/rollout-probe.mjs /usr/local/lib/tuber/rollout-denials.mjs /usr/local/lib/tuber/rollout-pilot.mjs /var/lib/tuber-rollout/proof.json; do test -e $p && echo "left $p"; done
 for u in tuber-claude tuber-check tuber-publish; do id $u >/dev/null 2>&1 && echo "left account $u"; done
 test -s /var/lib/tuber-rollout/log && echo "log kept"
 true`).out;

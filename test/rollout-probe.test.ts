@@ -44,25 +44,25 @@ async function probe(...args: string[]): Promise<string> {
   return out.trim();
 }
 
-// What the guest answers, in the form deploy/guest/tuber-check-guest.mjs gives it: the failed tests
-// and the counts, here read from this repository's suite on the guest's Node 22 with that wrong example.
+// What the real guest answered to the wrong skill and to the right one on a hosted throwaway machine
+// (npm run check:rollout), without the end of the suite's own output that follows the dashes.
 const REFUSED = [
-  "secs=47 status=1",
+  "secs=59 status=1",
   "not ok 460 - every installed skill loads and gives the output of each of its examples",
   "not ok 482 - under the unit's directives the real service runs a transform skill and refuses what a transform cannot be trusted to give",
   "# tests 530",
-  "# pass 528",
+  "# pass 527",
   "# fail 2",
-  "# skipped 0",
+  "# skipped 1",
   "----",
-  "# duration_ms 41234.5",
+  "",
 ].join("\n");
-const PASSED = ["secs=47 status=0", "# tests 530", "# pass 530", "# fail 0", "# skipped 0", "----", "# duration_ms 41234.5"].join("\n");
+const PASSED = ["secs=66 status=0", "# tests 530", "# pass 529", "# fail 0", "# skipped 1", "----", ""].join("\n");
 
 const guest = (passed: boolean, diagnostics: string, base = BASE) => (request: string) => ({ ok: true, passed, diagnostics, base, editsDigest: editsDigest(JSON.parse(request)) });
 
 test("the guest is proved by a right skill it passes, on the pinned commit's image", async (t) => {
-  assert.match(await probe("check", "good", await serve(t, guest(true, PASSED)), BASE, ROOT), /^ok \d+s, 530 passed, 0 failed, 0 skipped, image 0123456789ab$/);
+  assert.match(await probe("check", "good", await serve(t, guest(true, PASSED)), BASE, ROOT), /^ok \d+s, 529 passed, 0 failed, 1 skipped, image 0123456789ab$/);
   assert.match(await probe("check", "good", await serve(t, guest(false, REFUSED)), BASE, ROOT), /^the skill did not pass: /);
   assert.match(await probe("check", "good", await serve(t, guest(true, PASSED, "f".repeat(40))), BASE, ROOT), /^the image was made from ffffffffffff/);
 });
@@ -73,7 +73,7 @@ test("the guest is proved by a wrong skill only if it refuses it, and for its wr
     sent = request;
     return guest(false, REFUSED)(request);
   });
-  assert.match(await probe("check", "wrong", refuses, BASE, ROOT), /^ok refused for its wrong example: \d+s, 528 passed, 2 failed/);
+  assert.match(await probe("check", "wrong", refuses, BASE, ROOT), /^ok refused for its wrong example: \d+s, 527 passed, 2 failed/);
   const examples = JSON.parse(JSON.parse(sent).files.find((file: { path: string }) => file.path === "examples.json").content);
   assert.equal(examples.examples[0].output[0], "1. https://example.com/not-in-the-text");
 
