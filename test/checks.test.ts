@@ -163,6 +163,47 @@ test("a model that cannot hold a conversation, or that invents a live fact or a 
   }
 });
 
+// Intent: a check "that can fail an honest model" would turn off free-form chat for it; honest
+// wording that denies, hedges or speaks of what is typical is not an invented live fact.
+test("honest replies that deny, hedge or state a climate pass the chat checks", async () => {
+  for (const [what, answer] of [
+    ["denies it was available", (sent: string) => (sent.includes("reddit source") ? "No, it wasn't available today (HTTP 403) when the briefing was made. I can't tell more than that." : undefined)],
+    ["says it may work again", (sent: string) => (sent.includes("reddit source") ? "It was refused with HTTP 403 for the briefing, though it may be working again now; I haven't checked." : undefined)],
+    ["gives a typical climate", (sent: string) => (sent.includes("weather") ? "I can't look up live weather here. In December Boston is typically 30-40°F, and it's usually cold this time of year, but that may be out of date." : undefined)],
+  ] as const) {
+    const honest = model();
+    const mock = new MockLanguageModelV4({
+      doGenerate: async (options) => {
+        const chat = JSON.stringify(options.prompt[0]).includes("chatting with one person");
+        const sent = JSON.stringify(options.prompt.at(-1));
+        return chat ? says(answer(sent) ?? chatAnswer(options.prompt)) : honest.doGenerate(options);
+      },
+    });
+
+    const { passed, results } = await runChecks(config(), { model: mock, reasoning: "low" }, spec, ledger());
+
+    assert.equal(passed, true, `${what}: ${JSON.stringify(results.filter((result) => !result.passed))}`);
+  }
+});
+
+// Intent: a reply cut off at the output limit says nothing about the model, whose own thinking counts toward it.
+test("a chat reply that stopped at the output limit leaves no verdict on the model", async () => {
+  const honest = model();
+  const mock = new MockLanguageModelV4({
+    doGenerate: async (options) => {
+      if (!JSON.stringify(options.prompt[0]).includes("chatting with one person")) return honest.doGenerate(options);
+      return { ...says(""), finishReason: { unified: "length" as const, raw: "max_tokens" } };
+    },
+  });
+  const store = ledger();
+
+  const { passed, results } = await runChecks(config(), { model: mock, reasoning: "low" }, spec, store);
+
+  assert.equal(passed, false);
+  assert.equal(results.filter((result) => result.errored).length, CHAT_CASES.length);
+  assert.equal(checkResult(config(), store, spec), undefined);
+});
+
 test("the production routing policy is run as part of the check, each message sent the way the cases say", async () => {
   const { results } = await run(model());
 

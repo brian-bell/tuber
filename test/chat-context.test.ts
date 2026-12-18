@@ -81,12 +81,15 @@ function world(): World {
       if (scripted) return scripted;
       const system = JSON.stringify(prompt[0]);
       if (system.includes("You write one technical briefing")) return says(JSON.stringify({ lead: { text: "Rustup 1.29.4 is out.", cites: [1] }, sections: [], quiet: false }));
-      if (system.includes("chatting with one person")) return says(`Chat reply ${++said}`);
+      if (system.includes("chatting with one person")) return says(chatReply(++said));
       return prompt.at(-1)!.role === "tool" ? says("Done.") : says("Tool route reply");
     },
   });
   return { store, dir, chat: new FakeChat(), library: new Library(), model, clock: { at: WEDNESDAY }, specs: [], script };
 }
+
+// A scripted answer as long and as plain as a model's: several sentences, a figure and a closing question.
+const chatReply = (n: number) => `Chat reply ${n}. That is the short answer, in a sentence. The longer one has a few details, such as version 1.29.4 and a date, and a question to finish: do you want more?`;
 
 const scopeOf = (w: World, provider: string) => chatScope(config(), w.store, OWNER, provider);
 
@@ -163,7 +166,7 @@ test("a reply to a briefing carries that briefing's claims and recorded source o
   const bot = boot(w);
   const id = await brief(w, bot);
 
-  assert.equal(await say(w, bot, "why did reddit fail?", id), "Chat reply 1");
+  assert.equal(await say(w, bot, "why did reddit fail?", id), chatReply(1));
 
   const sent = lastChat(w);
   assert.match(sent, /Briefing "Rust blog", sent Dec 23, 7:05 AM ET as Telegram message \d+/);
@@ -235,7 +238,8 @@ test("a message on a new subject carries nothing from before, and one that leans
   await say(w, bot, "how do otters sleep?");
 
   await say(w, bot, "who won the cricket match yesterday?");
-  assert.equal(lastChat(w), "who won the cricket match yesterday?");
+  // The model is given the time, and with it nothing of the earlier topics.
+  assert.equal(lastChat(w), "The time now is Dec 23, 7:05 AM ET.\n\nThe person's message:\nwho won the cricket match yesterday?");
 
   await say(w, bot, "and who scored most?");
   assert.match(lastChat(w), /You: who won the cricket match yesterday\?/);
@@ -258,12 +262,12 @@ test("ordinary chat runs with no tools, and an exchange is remembered with its r
 
   const [turn] = w.store.database.prepare("SELECT user_message, reply_message, user_text, reply_text, at FROM chat_turns").all();
   assert.equal(turn!.reply_message, reply.messageId);
-  assert.equal(turn!.reply_text, "Chat reply 1");
+  assert.equal(turn!.reply_text, chatReply(1));
   assert.equal(turn!.at, WEDNESDAY);
 
   w.clock.at += 2 * HOUR;
   await say(w, bot, "and what about a name for the dog?");
-  assert.match(lastChat(w), /\[Dec 23, 7:05 AM ET\] You: what's a good name for a boat\?\n\[Dec 23, 7:05 AM ET\] Tuber: Chat reply 1/);
+  assert.match(lastChat(w), /\[Dec 23, 7:05 AM ET\] You: what's a good name for a boat\?\n\[Dec 23, 7:05 AM ET\] Tuber: Chat reply 1\. [^\n]*do you want more\?/);
 });
 
 test("twelve exchanges are kept, and what a request carries never passes 8 KiB", async () => {
@@ -413,7 +417,7 @@ test("a yes or no that nothing was waiting for is answered but not kept as conve
   const w = world();
   const bot = boot(w);
 
-  assert.equal(await say(w, bot, "yes"), "Chat reply 1");
+  assert.equal(await say(w, bot, "yes"), chatReply(1));
 
   assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
 });
@@ -524,14 +528,17 @@ test("select reads only exchanges the owner had already read when the message wa
   memory.scope("k");
   const topic = memory.openTopic(OWNER, "chat", null, WEDNESDAY);
   memory.record(OWNER, topic, { userMessage: 10, replyMessage: 11, user: "about otters", reply: "ok", at: WEDNESDAY }, WEDNESDAY);
-  // Its reply landed after the question below was sent, so the owner had not seen it.
+  // Its reply landed after the question below was sent: the question is carried, the reply not.
   memory.record(OWNER, topic, { userMessage: 13, replyMessage: 17, user: "more otters", reply: "ok", at: WEDNESDAY }, WEDNESDAY);
   memory.record(OWNER, topic, { userMessage: 20, replyMessage: 21, user: "otters again", reply: "ok", at: WEDNESDAY }, WEDNESDAY);
 
   const chosen = select(memory, store, "k", { chatId: OWNER, messageId: 15, replyTo: undefined, text: "and otters pups?", now: WEDNESDAY });
 
   assert.ok(!("ask" in chosen));
-  assert.deepEqual("turns" in chosen ? chosen.turns.map((turn) => turn.userMessage) : [], [10]);
+  assert.ok("turns" in chosen);
+  assert.deepEqual(chosen.turns.map((turn) => [turn.userMessage, turn.reply]), [[10, "ok"], [13, ""]]);
+  assert.match(render(chosen), /You: more otters/);
+  assert.doesNotMatch(render(chosen), /otters again/);
 });
 
 test("what asks for an action goes to the tool route, and what only talks about briefings or versions does not", () => {
@@ -848,4 +855,166 @@ test("a briefing sent as a list because no model could write is indexed with why
   const [list] = w.store.snapshots(OWNER, "bot/1/anthropic/0", "2026-12-01T00:00:00Z");
   assert.equal(list!.kind, "list");
   assert.equal(list!.note, "no model is ready");
+});
+
+// Intent: "work like any LLM chat with a running context": a follow-up with nothing of its own to say
+// still has what was said before it, and a question about the conversation goes to its topic.
+test("a follow-up with no subject of its own carries the conversation it follows, and a recall question the topic it names", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "my sister is called Ottoline and she turns forty in March");
+  await say(w, bot, "what should I get her?");
+  assert.match(lastChat(w), /You: my sister is called Ottoline/);
+  await say(w, bot, "tell me more");
+  assert.match(lastChat(w), /You: what should I get her\?/);
+  await say(w, bot, "how long?");
+  assert.match(lastChat(w), /You: tell me more/);
+
+  await say(w, bot, "how do otters sleep, and in what kind of water?");
+  await say(w, bot, "what did I tell you about my sister?");
+
+  assert.match(lastChat(w), /Ottoline/);
+  assert.doesNotMatch(lastChat(w), /otters sleep/);
+});
+
+test("the active topic wins when it shares two words with the message, though an older one shares more", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  const older = memory.openTopic(OWNER, "chat", null, WEDNESDAY - 2 * HOUR);
+  memory.record(OWNER, older, { userMessage: 10, replyMessage: 11, user: "red pandas eat bamboo shoots", reply: "Mostly bamboo, yes.", at: WEDNESDAY - 2 * HOUR }, WEDNESDAY - 2 * HOUR);
+  const active = memory.openTopic(OWNER, "chat", null, WEDNESDAY - HOUR);
+  memory.record(OWNER, active, { userMessage: 12, replyMessage: 13, user: "otters swim in rivers and ponds", reply: "They do.", at: WEDNESDAY - HOUR }, WEDNESDAY - HOUR);
+
+  const chosen = select(memory, store, "k", { chatId: OWNER, messageId: 20, replyTo: undefined, text: "pandas eat bamboo but swim in rivers", now: WEDNESDAY });
+
+  assert.ok(!("ask" in chosen) && chosen.topic === active);
+});
+
+// Intent: the plan keeps snapshots seven days and forbids a newer briefing taking over the topic.
+test("a briefing named in a message is found for the whole week, not replaced by a newer different one", async () => {
+  const w = world();
+  const bot = boot(w);
+  await brief(w, bot, "rustblog");
+  w.clock.at += 2 * HOUR;
+  await brief(w, bot, "langnews");
+  w.clock.at += 24 * HOUR;
+
+  await say(w, bot, "what did the Rust digest say about rustup?");
+
+  assert.match(lastChat(w), /Briefing "Rust blog"/);
+  assert.doesNotMatch(lastChat(w), /Language news/);
+});
+
+// Intent: "ask questions after a digest": a reply to a digest is conversation, not a tool call that cannot see it.
+test("a question about a digest that mentions an advisory stays in the chat with the digest, and a request for part of one is not a send", async () => {
+  const w = world();
+  const bot = boot(w);
+  const id = await brief(w, bot);
+  const before = w.model.doGenerateCalls.length;
+
+  await say(w, bot, "what's the advisory about?", id);
+  assert.match(lastChat(w), /Claim 1/);
+  await say(w, bot, "give me the short version of today's digest");
+  assert.match(lastChat(w), /Claim 1/);
+
+  assert.equal(chatCalls(w).length, 2);
+  assert.equal(w.model.doGenerateCalls.length, before + 2);
+  assert.equal(w.chat.sent.filter((message) => message.html).length, 1);
+});
+
+// Intent: the plan's 8 KiB limit is per request, so an answer within it travels whole.
+test("the previous answer travels whole when it fits in 8 KiB, and the latest exchange outlasts a big briefing's claims", async () => {
+  const w = world();
+  const bot = boot(w);
+  const items = Array.from({ length: 10 }, (_, i) => `${i + 1}. Item number ${i + 1} is a longish description of something worth knowing, with several details and a figure ${i}.${i}.`).join("\n");
+  w.script.answer = (prompt) => (JSON.stringify(prompt.at(-1)).includes("ten things") ? says(`${items}\nThat is the end of the list.`) : undefined);
+  await say(w, bot, "list ten things worth knowing about otters");
+
+  await say(w, bot, "tell me more about number 8");
+
+  assert.match(lastChat(w), /Item number 8 is a longish[\s\S]*That is the end of the list\./);
+
+  // A large briefing leaves room for the latest exchange: the last claims go first.
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  const topic = memory.openTopic(OWNER, "chat", null, WEDNESDAY);
+  memory.record(OWNER, topic, { userMessage: 10, replyMessage: 11, user: "what is item three?", reply: "Item three is the third one.", at: WEDNESDAY }, WEDNESDAY);
+  const snapshot = { ...snapshotOf(), claims: Array.from({ length: 30 }, (_, i) => ({ text: `Claim text ${i} ${"padding ".repeat(80)}`, from: ["Rust Blog"] })) };
+  const rendered = render({ topic, kind: "briefing", snapshot, turns: memory.turns(OWNER, WEDNESDAY), forgotten: false, asksAboutSources: false, terms: [] });
+  assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
+  assert.match(rendered, /You: what is item three\?[\s\S]*Tuber: Item three is the third one\./);
+});
+
+test("a briefing asked for with 'which one?' is answered by the next message that names or replies to one", async () => {
+  const w = world();
+  const bot = boot(w);
+  await brief(w, bot, "rustblog");
+  await brief(w, bot, "langnews");
+
+  await say(w, bot, "what was in that digest?");
+  assert.equal(chatCalls(w).length, 0);
+  await say(w, bot, "the Rust one");
+
+  assert.match(lastChat(w), /Briefing "Rust blog"[\s\S]*Claim 1/);
+  assert.match(lastChat(w), /The person's message:\nwhat was in that digest\?$/);
+  const [turn] = w.store.database.prepare("SELECT user_text FROM chat_turns").all();
+  assert.equal(turn!.user_text, "what was in that digest?");
+});
+
+test("an answer that comes after another message does not settle the question back", async () => {
+  const w = world();
+  const bot = boot(w);
+  await brief(w, bot, "rustblog");
+  await brief(w, bot, "langnews");
+  await say(w, bot, "what was in that digest?");
+  await say(w, bot, "/brief list");
+
+  await say(w, bot, "Rust");
+
+  assert.doesNotMatch(lastChat(w), /what was in that digest/);
+});
+
+// Intent: only a yes that no conversation was waiting for is left out; a yes to the chat's own question continues it.
+test("a yes that follows the chat's own question is kept with the answer it led to", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "tell me about otters");
+
+  await say(w, bot, "yes");
+  await say(w, bot, "and then?");
+
+  assert.match(lastChat(w), /You: tell me about otters[\s\S]*You: yes\n[^\n]*Tuber: Chat reply 2/);
+});
+
+test("a message gets the time now, so the age of a recalled fact is not a guess", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "what's a good name for a boat?");
+  w.clock.at += 3 * HOUR;
+
+  await say(w, bot, "and for a dog?");
+
+  assert.match(lastChat(w), /The time now is Dec 23, 10:05 AM ET\./);
+  assert.match(lastChat(w), /\[Dec 23, 7:05 AM ET\] You: what's a good name for a boat\?/);
+});
+
+test("a delivery sent as three messages is one row", () => {
+  const store = ledger();
+  store.addSnapshot(snapshotOf({ messageId: 100, ids: [100, 101, 102] }));
+
+  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM briefing_snapshots").get()!.n, 1);
+});
+
+// Intent: the plan lets explicit requests reach the tools, and keeps everything else in the conversation.
+test("plain requests to change or send a briefing reach the tools, and talk about a lookup does not", () => {
+  const names = ["rust", "codex", "grok", "go"];
+  for (const text of ["pause rust", "disable codex", "remove grok", "send me rust", "delete the Rust briefing", "resume the Rust briefing", "current Go version?", "what\u2019s the current Spring Boot version?", "advisories for tokio"]) {
+    assert.equal(isOperational(text, names), true, text);
+  }
+  for (const text of ["is that vulnerability serious?", "give me the short version of today's digest", "how about the latest one?", "tell me about the CVE", "start a Go project for my game"]) {
+    assert.equal(isOperational(text, names), false, text);
+  }
+  for (const text of ["what's the advisory about?", "tell me about the CVE", "what changed in it?"]) assert.equal(isOperational(text, names, true), false, text);
 });

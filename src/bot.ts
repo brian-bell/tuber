@@ -11,10 +11,10 @@ import { expiryWarning } from "./expiry.js";
 import type { DeleteGate } from "./gate.js";
 import type { Mailbox } from "./gmail.js";
 import { formatImport, type Importer } from "./importer.js";
-import type { Ledger } from "./ledger.js";
+import type { BriefingSnapshot, Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { chatTurn } from "./chat/answer.js";
-import { render, select } from "./chat/context.js";
+import { pickOffered, render, select } from "./chat/context.js";
 import { ChatMemory } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
 import { isOperational } from "./chat/route.js";
@@ -91,6 +91,10 @@ class NotSetUp extends SetupFault {
 export class Bot {
   // Recent turns and topic references; see chat/memory.ts.
   private readonly memory: ChatMemory;
+  // Messages are counted as they are taken up, so a question back is answered only by the very next one.
+  private seq = 0;
+  private readonly seqs = new WeakMap<TelegramMessage, number>();
+  private waiting: { seq: number; chatId: number; text: string; offered: BriefingSnapshot[] } | undefined;
   // The ledger's own conversation store, which expiry and /new reach whatever the memory setting is.
   private readonly disk: ChatMemory;
   // Everything but plain imports runs one at a time, so the delete question a
@@ -177,6 +181,7 @@ export class Bot {
 
   private async respond(message: TelegramMessage, command: Command, intake: string | undefined): Promise<void> {
     const chatId = message.chat.id;
+    this.seqs.set(message, ++this.seq);
     try {
       if (command.kind !== "import" && command.kind !== "repair") {
         // Only the owner's own typing says yes to a deletion or a change: a
@@ -409,11 +414,21 @@ export class Bot {
     const { ledger } = this.deps;
     const now = this.now;
     const chatId = message.chat.id;
-    const chosen = select(this.memory, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text, now });
-    if ("ask" in chosen) return { text: chosen.ask };
+    // The answer to "Which briefing do you mean?" is the very next message; it settles the
+    // question that was put, not a new one.
+    const seq = this.seqs.get(message) ?? 0;
+    const waiting = this.waiting;
+    this.waiting = undefined;
+    const pick = waiting && waiting.chatId === chatId && waiting.seq === seq - 1 ? pickOffered(waiting.offered, message.reply_to_message?.message_id, text) : undefined;
+    const said = pick && waiting ? waiting.text : text;
+    const chosen = select(this.memory, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text: said, now, ...(pick ? { pick } : {}) });
+    if ("ask" in chosen) {
+      this.waiting = { seq, chatId, text: said, offered: chosen.offered };
+      return { text: chosen.ask };
+    }
     let reply: string;
     try {
-      reply = await chatTurn(this.model(spec), render(chosen), text);
+      reply = await chatTurn(this.model(spec), render(chosen), said, now);
     } catch (err) {
       // No other provider is tried: which company sees the conversation is the owner's choice.
       return { text: `Model unavailable: ${errorText(err)}` };
@@ -422,11 +437,11 @@ export class Bot {
     return {
       text: reply,
       remember: (replyMessage) => {
-        // A yes or no that no question was waiting for is not part of the conversation, and
-        // neither is what was forwarded or composed by an inline bot: it is not their typing.
-        if (!typed || CONFIRMATION.test(text.trim())) return;
+        // A yes or no that continues no conversation, with no question waiting for it, is not part
+        // of one; neither is what was forwarded or composed by an inline bot: it is not their typing.
+        if (!typed || (chosen.topic === null && CONFIRMATION.test(said.trim()))) return;
         const topic = chosen.topic ?? this.memory.openTopic(chatId, chosen.kind, chosen.snapshot?.messageId ?? null, now);
-        this.memory.record(chatId, topic, { userMessage: message.message_id, replyMessage, user: text, reply, at: now }, now);
+        this.memory.record(chatId, topic, { userMessage: message.message_id, replyMessage, user: said, reply, at: now }, now);
       },
     };
   }

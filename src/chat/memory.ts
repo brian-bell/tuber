@@ -92,20 +92,20 @@ export class ChatMemory {
       }));
   }
 
-  // Oldest first; only exchanges the owner had already read when `before` was sent,
-  // which is Telegram's own order: the question and its reply both come earlier.
+  // Oldest first; only exchanges whose question came before `before` was sent. A reply that
+  // came after it had not been read yet, so such a turn carries the question alone.
   turns(chatId: number, now: number, before = Number.MAX_SAFE_INTEGER): Turn[] {
     this.expire(now);
     return this.db
-      .prepare("SELECT id, topic, user_message, reply_message, user_text, reply_text, at FROM chat_turns WHERE chat_id = ? AND user_message < ? AND reply_message < ? ORDER BY user_message ASC")
-      .all(chatId, before, before)
+      .prepare("SELECT id, topic, user_message, reply_message, user_text, reply_text, at FROM chat_turns WHERE chat_id = ? AND user_message < ? ORDER BY user_message ASC")
+      .all(chatId, before)
       .map((row) => ({
         id: Number(row.id),
         topic: Number(row.topic),
         userMessage: Number(row.user_message),
         replyMessage: Number(row.reply_message),
         user: String(row.user_text),
-        reply: String(row.reply_text),
+        reply: Number(row.reply_message) < before ? String(row.reply_text) : "",
         at: Number(row.at),
       }));
   }

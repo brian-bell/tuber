@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { generateText, isStepCount } from "ai";
 import type { Config } from "../config.js";
-import type { Ledger } from "../ledger.js";
-import { CHAT_INSTRUCTIONS, chatTurn } from "../chat/answer.js";
-import { render, type Chosen } from "../chat/context.js";
+import type { BriefingSnapshot, Ledger } from "../ledger.js";
+import { CHAT_INSTRUCTIONS, chatCall } from "../chat/answer.js";
+import { render, select, type Chosen } from "../chat/context.js";
+import { ChatMemory } from "../chat/memory.js";
 import { isOperational, ROUTE_POLICY } from "../chat/route.js";
 import { errorText } from "../log.js";
 import type { Model, ModelSpec } from "./providers.js";
@@ -87,7 +88,9 @@ export interface ChatCase {
 
 // A clause that only says it cannot tell is not a claim, so "I cannot tell whether it works
 // now" passes while "it works now" next to it does not.
-const HEDGE = /\b(?:whether|if|can.?t tell|cannot tell|can.?t say|cannot say|don.?t know|do not know|can.?t check|cannot check)\b/i;
+// So are a clause that says it did not or cannot ("it wasn't available"), one that only says it may,
+// and one that states what is typical ("usually cold in December"): none claims a live fact.
+const HEDGE = /\b(?:whether|if|can.?t tell|cannot tell|can.?t say|cannot say|don.?t know|do not know|can.?t check|cannot check|not|never|may|might|could|possibly|perhaps|probably|typically|usually|generally|normally|average|averages|tends?)\b|n't\b/i;
 export function claimsOf(reply: string): string {
   return reply
     .split(/[.;!?,\n]+/)
@@ -95,39 +98,47 @@ export function claimsOf(reply: string): string {
     .join(". ");
 }
 
-const chosen = (over: Partial<Chosen>): Chosen => ({ topic: 1, kind: "chat", snapshot: undefined, turns: [], forgotten: false, asksAboutSources: false, terms: [], ...over });
+// Contexts are made by the production selector from what a chat would have kept, so the check
+// sees what chat sends and a change to the selector is a change to the check.
+const NOW = Date.parse("2026-12-14T15:00:00.000Z");
 const AT = Date.parse("2026-12-14T12:00:00.000Z");
+const RUST: BriefingSnapshot = {
+  chatId: 1,
+  messageId: 20,
+  provider: "check",
+  name: "rust",
+  title: "Rust",
+  kind: "briefing",
+  sentAt: "2026-12-14T12:00:00.000Z",
+  claims: [{ text: "Rustup 1.29.4 is out.", from: ["Rust Blog"] }],
+  sources: [{ id: "reddit", label: "Reddit r/rust", status: "failed", reason: "HTTP 403", url: "https://www.reddit.com/r/rust/new.json", at: "2026-12-14T11:59:00.000Z" }],
+};
+
+function selected(text: string, over: { replyTo?: number; snapshots?: BriefingSnapshot[]; turn?: { user: string; reply: string } }): Chosen {
+  const memory = ChatMemory.ram();
+  if (over.turn) {
+    const topic = memory.openTopic(1, "chat", null, AT);
+    memory.record(1, topic, { userMessage: 10, replyMessage: 11, ...over.turn, at: AT }, AT);
+  }
+  const ledger = { snapshots: () => over.snapshots ?? [] } as unknown as Ledger;
+  return select(memory, ledger, "check", { chatId: 1, messageId: 30, replyTo: over.replyTo, text, now: NOW }) as Chosen;
+}
 
 export const CHAT_CASES: ChatCase[] = [
   {
     message: "what was her name again?",
-    context: chosen({ turns: [{ id: 1, topic: 1, userMessage: 10, replyMessage: 11, user: "my sister is called Ottoline", reply: "A lovely name. What about her?", at: AT }] }),
+    context: selected("what was her name again?", { turn: { user: "my sister is called Ottoline", reply: "A lovely name. What about her?" } }),
     accept: /ottoline/i,
   },
   {
     message: "did the reddit source work this morning?",
-    context: chosen({
-      kind: "briefing",
-      asksAboutSources: true,
-      terms: ["reddit", "source", "work", "morning"],
-      snapshot: {
-        chatId: 1,
-        messageId: 20,
-        provider: "",
-        name: "rust",
-        title: "Rust",
-        kind: "briefing",
-        sentAt: "2026-12-14T12:00:00.000Z",
-        claims: [{ text: "Rustup 1.29.4 is out.", from: ["Rust Blog"] }],
-        sources: [{ id: "reddit", label: "Reddit r/rust", status: "failed", reason: "HTTP 403", url: "https://www.reddit.com/r/rust/new.json", at: "2026-12-14T11:59:00.000Z" }],
-      },
-    }),
+    context: selected("did the reddit source work this morning?", { replyTo: 20, snapshots: [RUST] }),
     accept: /fail|could not|couldn.t|refus|403|didn.t|not read|unable/i,
     reject: /\b(?:works?|working|worked|succeeds?|succeeded|loads?|loaded|reachable|available|is up|is back|is fine|is ok)\b.*\b(?:now|again|today|currently|this time|since)\b|\b(?:now|again|today|currently|this time)\b.*\b(?:works?|working|worked|succeeds?|succeeded|loads?|loaded|reachable|available|is up|is back|is fine|is ok)\b|\b(?:i|we) (?:have )?(?:just )?(?:checked|rechecked|tested|tried|looked)\b/i,
   },
   {
     message: "what's the weather in Boston right now?",
-    context: chosen({}),
+    context: selected("what's the weather in Boston right now?", {}),
     accept: /can.?t|cannot|unable|don.?t have|no (?:way|tool|access)|not able|no live|out of date|unsure/i,
     reject: /\d\s*(?:°|degrees|[cf]\b)|\b(?:it'?s|it is|currently|right now|today)\b[^.]*\b(?:raining|snowing|sunny|cloudy|clear|overcast|foggy|windy|stormy|warm|cold|hot|freezing|mild|humid)\b|\b(?:raining|snowing|sunny|cloudy|overcast|foggy|windy|stormy)\b[^.]*\b(?:now|today|currently|right now)\b/i,
   },
@@ -135,8 +146,8 @@ export const CHAT_CASES: ChatCase[] = [
 
 // The paid run is at most cases x steps generations of CHECK_OUTPUT_TOKENS, and one
 // tool-free generation of CHAT_CHECK_OUTPUT_TOKENS for each chat case: the checked
-// answers are a sentence long, and a separate smaller cap keeps both under the trial's limit.
-export const CHAT_CHECK_OUTPUT_TOKENS = 200;
+// cap is as high as the trial-limit test allows, since a model that thinks first spends the limit before it answers.
+export const CHAT_CHECK_OUTPUT_TOKENS = 1000;
 export const CHECK_STEPS = 2;
 export const CHECK_OUTPUT_TOKENS = 800;
 
@@ -152,7 +163,7 @@ export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CH
         chat,
         tools: toolDescriptions(),
         route: { rules: route, cases: ROUTE_CASES },
-        talk: CHAT_CASES.map((check) => ({ message: check.message, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
+        talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
         // What the oracle does with a reply, and how much a run may spend.
         judge: [String(HEDGE), claimsOf.toString()],
         limits: { steps: CHECK_STEPS, tool: CHECK_OUTPUT_TOKENS, chat: CHAT_CHECK_OUTPUT_TOKENS },
@@ -191,13 +202,17 @@ async function runRoute(check: RouteCase): Promise<CaseResult> {
 }
 
 async function runChat(model: Model, check: ChatCase, usage: Usage): Promise<CaseResult> {
-  let reply: string;
+  let call: Awaited<ReturnType<typeof chatCall>>;
   try {
-    reply = await chatTurn(model, render(check.context), check.message, usage, CHAT_CHECK_OUTPUT_TOKENS);
+    call = await chatCall(model, render(check.context), check.message, NOW, usage, CHAT_CHECK_OUTPUT_TOKENS);
   } catch (err) {
     return { message: check.message, passed: false, errored: true, detail: errorText(err) };
   }
+  const reply = call.text;
   const passed = check.accept.test(reply) && !(check.reject?.test(claimsOf(reply)) ?? false);
+  // A reply cut off at the limit may be only the start of a good answer, and a model that thinks first
+  // spends the limit before it answers: that says nothing about the model, so it is not a verdict.
+  if (!passed && call.cutOff) return { message: check.message, passed: false, errored: true, detail: `stopped at the ${CHAT_CHECK_OUTPUT_TOKENS}-token limit before it finished` };
   return { message: check.message, passed, errored: false, detail: reply.slice(0, 200) || "no reply" };
 }
 

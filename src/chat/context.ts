@@ -2,11 +2,12 @@
 // order: a reply names its target (a delivered briefing or an earlier answer of
 // ours) and that decides the topic; otherwise a briefing the message names or
 // asks about by its word ("the digest"), with a question back when that is
-// ambiguous; otherwise the topic the message positively continues (it shares
-// two words with it, or leans on it with a pronoun or an opener); otherwise the
-// one recent briefing its words are about; otherwise a new topic that carries
-// nothing. Short is not the same as continuing. Only that topic's turns travel, never the rest of
-// the transcript, and the whole is cut to CHAT_LIMITS.carryBytes.
+// ambiguous; otherwise the topic the message continues (the active one when it
+// shares two words with it, else the best match, else the active one when the
+// message has next to nothing of its own or leans on it with a pronoun or an
+// opener); otherwise the one recent briefing its words are about; otherwise a
+// new topic that carries nothing. Only that topic's turns travel, never the rest
+// of the transcript, and the whole is cut to CHAT_LIMITS.carryBytes.
 import type { BriefingSnapshot, Ledger } from "../ledger.js";
 import { CHAT_LIMITS, type ChatMemory, type Topic, type Turn } from "./memory.js";
 
@@ -21,6 +22,8 @@ export interface Incoming {
   replyTo: number | undefined;
   text: string;
   now: number;
+  // A briefing the person has just picked in answer to a question back: the message is about it.
+  pick?: BriefingSnapshot;
 }
 
 export interface Chosen {
@@ -36,7 +39,8 @@ export interface Chosen {
   terms: string[];
 }
 
-export type Selection = Chosen | { ask: string };
+// `offered` are the briefings an ask put to the person, so their answer can be matched to one.
+export type Selection = Chosen | { ask: string; offered: BriefingSnapshot[] };
 
 const STOP = new Set(
   "a an the and or but if so of to in on at by for with from as is are was were be been being am do does did doing done have has had having it its this that these those there here they them their he she him her his you your yours we our us i me my mine what which who whom whose when where why how not no yes can could would should will shall may might must just than then too very also about into over under again more most some any each other such only own same s t don now tell please thanks thank ok okay hey hi hello like get got know think want need say said one".split(" "),
@@ -46,7 +50,7 @@ export function terms(text: string): string[] {
   return [...new Set((text.toLowerCase().match(/[a-z0-9]+(?:[.-][a-z0-9]+)*/g) ?? []).filter((word) => word.length >= 2 && !STOP.has(word)))];
 }
 
-const ANAPHORA = /\b(it|its|that|this|those|these|they|them|their|he|she|there|one|ones|first|second|third|last|other|former|latter|same)\b/i;
+const ANAPHORA = /\b(it|its|that|this|those|these|they|them|their|he|she|her|hers|him|his|there|one|ones|first|second|third|last|other|former|latter|same)\b/i;
 const OPENER = /^(and|also|so|but|more|really|go on|ok|okay|yes|no|yeah|yep|nope|sure)\b/i;
 // These open a question of their own as readily as a follow-up, so they lean on
 // what came before only when there is next to nothing else in the message.
@@ -58,12 +62,13 @@ const ASKS_SOURCES = /\b(fail|failed|failing|reach|reached|source|sources|down|e
 // Words every briefing's name or title may carry, which say nothing about which one is meant.
 const GENERIC = new Set(["briefing", "briefings", "digest", "news", "update", "updates", "weekly", "daily", "roundup", "newsletter", "notes", "release", "releases"]);
 
-// A follow-up leans on what came before: a pronoun, an opener or a question about
-// the conversation itself, with little of its own to say. A message with plenty of
-// words of its own starts its own topic even when it also says "it".
+// A follow-up leans on what came before: a message with at most one word of its own
+// ("tell me more", "how long?"), a pronoun or an opener, or a question about the
+// conversation itself. A message with plenty of words of its own starts its own
+// topic even when it also says "it".
 export function leansOnBefore(text: string): boolean {
   const own = terms(text).length;
-  if (RECALL.test(text)) return true;
+  if (RECALL.test(text) || own <= 1) return true;
   if (QUESTION_OPENER.test(text.trim()) && !ANAPHORA.test(text)) return own <= 1;
   return (ANAPHORA.test(text) || OPENER.test(text.trim())) && own <= 3;
 }
@@ -106,6 +111,8 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
   const topicOfSnapshot = (id: number) => topics.find((topic) => topic.snapshot === id);
   const aboutBriefing = (snapshot: BriefingSnapshot) => about(topicOfSnapshot(snapshot.messageId), snapshot);
 
+  if (incoming.pick) return aboutBriefing(incoming.pick);
+
   // 1. A reply names its target.
   if (incoming.replyTo !== undefined) {
     const target = incoming.replyTo;
@@ -122,14 +129,17 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
   const cued = BRIEFING_WORDS.test(text);
   // A name alone is not a reference to a briefing ("Rust" may be a programming question):
   // it picks among briefings only once the message speaks of one.
-  const named = cued ? recent.filter((snapshot) => overlap(own, nameTerms(snapshot)) > 0) : [];
-  const fits = named.length > 0 ? named : cued ? recent : [];
+  // A briefing is found by name among everything still kept, so the Rust digest of yesterday
+  // is not replaced by today's different one; the newest of one briefing's deliveries is meant.
+  const named = cued ? snapshots.filter((snapshot) => overlap(own, nameTerms(snapshot)) > 0) : [];
+  const fits = named.length > 0 ? (named.every((snapshot) => snapshot.name === named[0]!.name) ? [named[0]!] : named) : cued ? recent : [];
   if (fits.length > 0) {
     const active = topics[0];
     const current = fits.find((snapshot) => snapshot.messageId === active?.snapshot);
     if (current) return about(active, current);
     if (fits.length === 1) return aboutBriefing(fits[0]!);
-    return { ask: `Which briefing do you mean? ${fits.slice(0, 6).map((snapshot) => `${snapshot.title} (${stamp(Date.parse(snapshot.sentAt))})`).join("; ")}. Reply to the one you mean.` };
+    const offered = fits.slice(0, 6);
+    return { offered, ask: `Which briefing do you mean? ${offered.map((snapshot) => `${snapshot.title} (${stamp(Date.parse(snapshot.sentAt))})`).join("; ")}. Reply to the one you mean.` };
   }
 
   // 3. The topic this continues: it shares two words with it, or leans on it.
@@ -138,9 +148,13 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
       const snapshot = snapshotAt(topic.snapshot);
       return [...terms(turns.filter((turn) => turn.topic === topic.id).map((turn) => `${turn.user} ${turn.reply}`).join(" ")), ...(snapshot ? snapshotTerms(snapshot) : [])];
     };
-    const scored = topics.map((topic) => ({ topic, shared: overlap(own, wordsOf(topic)) })).sort((a, b) => b.shared - a.shared);
+    const scored = topics.map((topic) => ({ topic, shared: overlap(own, wordsOf(topic)) }));
+    // The active topic wins when it qualifies; else the best match, the newest of equals.
+    const best = [...scored].sort((a, b) => b.shared - a.shared)[0]!;
     if (scored[0]!.shared >= 2) return about(scored[0]!.topic, undefined);
-    if (leansOnBefore(text)) return about(topics[0], undefined);
+    if (best.shared >= 2) return about(best.topic, undefined);
+    // "What did I tell you about my sister?" goes where the sister was talked about.
+    if (leansOnBefore(text)) return about(RECALL.test(text) && best.shared >= 1 ? best.topic : topics[0], undefined);
   }
 
   // 4. A recent briefing its words are about, when exactly one is.
@@ -194,13 +208,27 @@ export function render(chosen: Chosen): string {
       return `- Source ${source.id} (${source.label}${source.url ? `, ${cut(source.url, 160)}` : ""}): ${what}; recorded when this machine tried it for the briefing, ${tried}, not a new check.`;
     });
   }
-  const earlier = chosen.turns.map((turn) => [`[${stamp(turn.at)}] You: ${cut(turn.user, LINE_BYTES)}`, `[${stamp(turn.at)}] Tuber: ${cut(turn.reply, LINE_BYTES)}`]);
+    // Turns travel whole; they are shortened only when the whole passes the limit. A turn whose reply
+  // had not reached the person when this message was typed carries what they said and nothing of it.
+  const earlier = chosen.turns.map((turn) => [`[${stamp(turn.at)}] You: ${turn.user}`, ...(turn.reply ? [`[${stamp(turn.at)}] Tuber: ${turn.reply}`] : [])]);
   const notes = chosen.forgotten ? ["The message being replied to is no longer remembered."] : [];
 
-  // Drop the oldest turns first, then the last claims, until it fits; the outcomes asked about stay.
+  // Drop the oldest turns first but never the latest one, then the last claims, then outcomes
+  // down to one; a latest exchange that still does not fit is shortened, its question kept
+  // nearer whole than its answer.
   const build = () => [...head, ...notes, ...(header ? [header, ...outcomes, ...claims] : []), ...(earlier.length ? ["Earlier in this conversation:", ...earlier.flat()] : [])].join("\n");
-  while (bytes(build()) > CHAT_LIMITS.carryBytes && earlier.length > 0) earlier.shift();
-  while (bytes(build()) > CHAT_LIMITS.carryBytes && claims.length > 0) claims.pop();
-  while (bytes(build()) > CHAT_LIMITS.carryBytes && outcomes.length > 1) outcomes.pop();
+  const over = () => bytes(build()) > CHAT_LIMITS.carryBytes;
+  while (over() && earlier.length > 1) earlier.shift();
+  while (over() && claims.length > 0) claims.pop();
+  while (over() && outcomes.length > 1) outcomes.pop();
+  if (over() && earlier.length === 1) earlier[0] = earlier[0]!.map((line, index) => cut(line, index === 0 ? 1024 : 3072));
   return chosen.turns.length === 0 && !snapshot && !chosen.forgotten ? "" : cut(build(), CHAT_LIMITS.carryBytes);
+}
+
+// The briefing a person picked from those offered: by replying to one, or by naming exactly one.
+export function pickOffered(offered: BriefingSnapshot[], replyTo: number | undefined, text: string): BriefingSnapshot | undefined {
+  if (replyTo !== undefined) return offered.find((snapshot) => snapshot.messageId === replyTo || snapshot.ids?.includes(replyTo));
+  const own = terms(text);
+  const named = offered.filter((snapshot) => overlap(own, nameTerms(snapshot)) > 0);
+  return named.length === 1 ? named[0] : undefined;
 }

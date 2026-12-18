@@ -83,7 +83,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS briefings (name TEXT PRIMARY KEY, position INTEGER NOT NULL, definition TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS briefing_slots (name TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (name, day));
       ${CHAT_SCHEMA}
-      CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, delivery INTEGER NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
+      CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
   }
@@ -217,20 +217,14 @@ export class Ledger {
     this.db.prepare("DELETE FROM briefing_snapshots WHERE name = ?").run(name);
   }
 
-  // One delivery is one snapshot, found by any of the messages it was sent as. Keeps the
-  // newest SNAPSHOT_KEEP deliveries, none older than SNAPSHOT_DAYS. The key holds the
-  // scope, so another bot's or provider's entry with the same numbers is never replaced.
+  // One delivery is one row, keyed by the first message it was sent as; the snapshot lists every
+  // message of it, which is how a reply to any of them finds it. Keeps the newest
+  // SNAPSHOT_KEEP deliveries, none older than SNAPSHOT_DAYS. The key holds the
+  // scope, so another bot's or provider's entry with the same number is never replaced.
   addSnapshot(snapshot: BriefingSnapshot): void {
-    const ids = snapshot.ids?.length ? snapshot.ids : [snapshot.messageId];
-    const insert = this.db.prepare("INSERT OR REPLACE INTO briefing_snapshots (chat_id, message_id, provider, delivery, name, sent_at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)");
-    this.db.exec("BEGIN");
-    try {
-      for (const id of ids) insert.run(snapshot.chatId, id, snapshot.provider, snapshot.messageId, snapshot.name, snapshot.sentAt, JSON.stringify(snapshot));
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
+    this.db
+      .prepare("INSERT OR REPLACE INTO briefing_snapshots (chat_id, message_id, provider, name, sent_at, snapshot) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(snapshot.chatId, snapshot.messageId, snapshot.provider, snapshot.name, snapshot.sentAt, JSON.stringify(snapshot));
     this.pruneSnapshots(Date.parse(snapshot.sentAt));
   }
 
@@ -238,17 +232,14 @@ export class Ledger {
   pruneSnapshots(now: number): void {
     this.db.prepare("DELETE FROM briefing_snapshots WHERE sent_at < ?").run(new Date(now - SNAPSHOT_DAYS * 86_400_000).toISOString());
     this.db
-      .prepare(
-        `DELETE FROM briefing_snapshots WHERE (provider, chat_id, delivery) NOT IN
-           (SELECT provider, chat_id, delivery FROM (SELECT DISTINCT provider, chat_id, delivery, sent_at FROM briefing_snapshots ORDER BY sent_at DESC, delivery DESC LIMIT ?))`,
-      )
+      .prepare("DELETE FROM briefing_snapshots WHERE rowid NOT IN (SELECT rowid FROM briefing_snapshots ORDER BY sent_at DESC, message_id DESC LIMIT ?)")
       .run(SNAPSHOT_KEEP);
   }
 
-  // Newest first, of one scope only, each delivery once.
+  // Newest first, of one scope only.
   snapshots(chatId: number, scope: string, since: string): BriefingSnapshot[] {
     return this.db
-      .prepare("SELECT DISTINCT delivery, snapshot FROM briefing_snapshots WHERE chat_id = ? AND provider = ? AND sent_at >= ? ORDER BY sent_at DESC, delivery DESC")
+      .prepare("SELECT snapshot FROM briefing_snapshots WHERE chat_id = ? AND provider = ? AND sent_at >= ? ORDER BY sent_at DESC, message_id DESC")
       .all(chatId, scope, since)
       .map((row) => JSON.parse(String(row.snapshot)) as BriefingSnapshot);
   }

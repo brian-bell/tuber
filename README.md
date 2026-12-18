@@ -148,7 +148,7 @@ News and new GitHub repositories about its topic.
 `owner/name`), `release_notes` (summarized by the same tool-less writer and
 checked the same way) and `advisories` (GitHub advisories, OSV, the Go
 vulnerability database and RustSec) reply as code wrote them, with links. The
-chat model is told only identifiers, titles, versions, dates and links. The
+tool route's model is told only identifiers, titles, versions, dates and links. The
 check set has a case for each new tool, so each model passes its check again
 after this update.
 
@@ -176,7 +176,7 @@ question waiting for a yes. A provider change clears it for good: nothing carrie
 to another provider, even back again, and a change of the model setting made
 outside the chat does the same. The model check runs the tool cases, the routing
 policy (code, no model) and three tool-free chat cases through the same renderer and
-instructions chat uses, with a smaller output cap for each kind so the whole run
+instructions chat uses, with its own output cap for each kind so the whole run
 stays under the trial limit; a change to any of them means each model passes its
 check again.
 
