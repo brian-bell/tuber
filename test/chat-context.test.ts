@@ -1500,3 +1500,20 @@ test("an older digest asked about after the newest arrived keeps its claims, and
 test("the route policy that versions the model check carries the stop words the notes rule uses", () => {
   assert.ok(ROUTE_POLICY.includes([...STOP].sort().join(" ")));
 });
+
+// Intent: the digest asked about last keeps its claims; when that digest leaves with its only exchange, the digest that arrived before that question is the one the conversation is on again, with every claim.
+test("claims cut for the digest asked about last come back for the newest when the older one leaves", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  memory.record(OWNER, { snapshot: 90, userMessage: 10, replyMessage: 11, user: "question about go", reply: "answer about go", at: WEDNESDAY - HOUR });
+  for (let i = 1; i < 6; i++) memory.record(OWNER, { snapshot: null, userMessage: 10 + 2 * i, replyMessage: 11 + 2 * i, user: `question ${i}`, reply: `answer ${i} ${"z".repeat(1300)}`, at: WEDNESDAY - HOUR / 2 });
+  const older = bigDigest({ messageId: 90, name: "golang", title: "Go news", sentAt: new Date(WEDNESDAY - 30 * HOUR).toISOString() });
+  const newest = bigDigest({ messageId: 100, sentAt: new Date(WEDNESDAY - 2 * HOUR).toISOString() });
+
+  const rendered = renderOf([older, newest], memory.turns(OWNER, WEDNESDAY), 100);
+
+  assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
+  assert.doesNotMatch(rendered, /Briefing "Go news"/);
+  assert.equal(claimsIn(rendered), 10);
+});
