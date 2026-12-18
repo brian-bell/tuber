@@ -18,6 +18,7 @@ export type Dial = (address: string, port: number) => Socket;
 export async function startPublicProxy(resolve: ProbeDeps["resolve"], dial: Dial = (address, port) => connect({ host: address, port })): Promise<PublicProxy> {
   const refused: string[] = [];
   const open = new Set<Socket>();
+  let closing: Promise<void> | undefined;
   const server = createServer((req, res) => {
     // A plain http request is never public https.
     refused.push(`http ${req.url ?? ""}`);
@@ -67,10 +68,9 @@ export async function startPublicProxy(resolve: ProbeDeps["resolve"], dial: Dial
   return {
     port: (server.address() as AddressInfo).port,
     refused,
-    close: () =>
-      new Promise<void>((done) => {
-        for (const socket of open) socket.destroy();
-        server.close(() => done());
-      }),
+    close: () => (closing ??= new Promise<void>((done) => {
+      for (const socket of open) socket.destroy();
+      server.close(() => done());
+    })),
   };
 }

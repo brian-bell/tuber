@@ -140,7 +140,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       .map((url) => secureUrl("TUBER_INVIDIOUS_URLS", url)),
     youtubePlaylist: read("TUBER_YOUTUBE_PLAYLIST") ?? PLAYLIST_TITLE,
     browserSocket: read("TUBER_BROWSER_SOCKET") ?? "/run/tuber-browser.sock",
-    browserPublicSocket: read("TUBER_BROWSER_PUBLIC_SOCKET") ?? "/run/tuber-browser-public.sock",
+    browserPublicSocket: "/run/tuber-browser-public.sock",
     skillSocket: read("TUBER_SKILL_SOCKET") ?? "/run/tuber-skill.sock",
     build: build === "on",
     buildSetting: build,

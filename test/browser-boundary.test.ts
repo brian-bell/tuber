@@ -7,7 +7,7 @@ import { createServer as http, type Server } from "node:http";
 import { connect, createServer as tcp, type AddressInfo } from "node:net";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
+import { chromium, type Browser } from "playwright-core";
 import { proxiedLaunch, render } from "../src/repair/render.js";
 import { startPublicProxy } from "../src/research/proxy.js";
 
@@ -214,3 +214,41 @@ test("the browser service process stops rendering when its client closes the con
     server.close();
   }
 });
+
+test("a render whose signal ends while the browser is still starting closes its proxy at once and its late browser after", async () => {
+  const controller = new AbortController();
+  let proxyPort = 0;
+  let proxyClosed: Promise<void> | undefined;
+  let lateClosed = false;
+  let release: (browser: Browser) => void = () => {};
+  const launching = new Promise<Browser>((resolve) => (release = resolve));
+  const pending = render("https://page.example.com/", CHROMIUM, {
+    publicOnly: true,
+    signal: controller.signal,
+    resolve: async () => ["93.184.216.34"],
+    launch: () => launching,
+    startProxy: async (resolve) => {
+      const proxy = await startPublicProxy(resolve);
+      proxyPort = proxy.port;
+      const close = proxy.close.bind(proxy);
+      return { ...proxy, close: () => (proxyClosed = close()) };
+    },
+  });
+  await until("the proxy to be open", () => proxyPort > 0);
+  assert.equal(await listening(proxyPort), true);
+
+  controller.abort(new Error("stopped"));
+
+  await assert.rejects(pending, /stopped/);
+  await proxyClosed;
+  assert.equal(await listening(proxyPort), false);
+  release({ close: async () => void (lateClosed = true) } as unknown as Browser);
+  await until("the late browser to be closed", () => lateClosed);
+});
+
+const listening = (port: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const socket = connect({ host: "127.0.0.1", port });
+    socket.once("connect", () => (socket.destroy(), resolve(true)));
+    socket.once("error", () => resolve(false));
+  });

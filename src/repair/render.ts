@@ -31,24 +31,34 @@ export interface RenderOptions {
   // Ends the render and closes the browser at once; the service passes the connection's end.
   signal?: AbortSignal;
   resolve?: ProbeDeps["resolve"];
+  // Seams for tests of cancellation during a slow launch.
+  launch?: typeof chromium.launch;
+  startProxy?: typeof startPublicProxy;
 }
 
-export async function render(address: string, executablePath: string, { publicOnly = false, signal, resolve = resolveAll }: RenderOptions = {}): Promise<Page> {
+export async function render(address: string, executablePath: string, { publicOnly = false, signal, resolve = resolveAll, launch = (options) => chromium.launch(options), startProxy = startPublicProxy }: RenderOptions = {}): Promise<Page> {
   const url = new URL(address);
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("not a web link");
   if (publicOnly && url.protocol !== "https:") throw new Error("only https addresses are opened here");
   signal?.throwIfAborted();
   // In public-only mode all of the browser's traffic goes through the proxy, which judges and connects to each address itself.
-  const proxy = publicOnly ? await startPublicProxy(resolve) : undefined;
+  const proxy = publicOnly ? await startProxy(resolve) : undefined;
   let browser: Browser | undefined;
-  const stop = () => void browser?.close().catch(() => {});
+  // The proxy goes with the signal even while the browser is still starting, when there is no browser to close.
+  const stop = () => {
+    void browser?.close().catch(() => {});
+    void proxy?.close().catch(() => {});
+  };
   signal?.addEventListener("abort", stop, { once: true });
   try {
-    browser = await chromium.launch({
+    const starting = launch({
       executablePath,
       chromiumSandbox: true,
       ...(proxy ? proxiedLaunch(proxy.port) : {}),
     });
+    // A browser that arrives after the signal ended is closed, not leaked.
+    starting.then((late) => (signal?.aborted ? late.close().catch(() => {}) : undefined), () => {});
+    browser = await (signal ? Promise.race([starting, new Promise<never>((_, reject) => (signal.aborted ? reject(signal.reason) : signal.addEventListener("abort", () => reject(signal.reason), { once: true })))]) : starting);
     // The signal may have ended while the browser was starting, before it could close one.
     if (signal?.aborted) throw signal.reason;
     // The same browser, named as it is with a window: many sites refuse the
