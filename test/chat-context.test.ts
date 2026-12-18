@@ -1517,3 +1517,54 @@ test("claims cut for the digest asked about last come back for the newest when t
   assert.doesNotMatch(rendered, /Briefing "Go news"/);
   assert.equal(claimsIn(rendered), 10);
 });
+
+const turnsOf = (memory: ChatMemory, picks: (number | null)[], reply: number) =>
+  picks.forEach((snapshot, i) => memory.record(OWNER, { snapshot, userMessage: 110 + 2 * i, replyMessage: 111 + 2 * i, user: `question ${i}`, reply: `answer ${i} ${"z".repeat(reply)}`, at: WEDNESDAY - 2 * HOUR + i * 60_000 }));
+const carried = (store: Ledger, memory: ChatMemory, incoming: { replyTo?: number; text: string }) => {
+  const chosen = select(memory, store, "k", { chatId: OWNER, messageId: 300, replyTo: incoming.replyTo, text: incoming.text, now: WEDNESDAY });
+  assert.ok(!("ask" in chosen));
+  return render(chosen as Exclude<typeof chosen, { ask: string }>);
+};
+
+// Intent: "after a digest, i might want to ask questions": the digest a message replies to, or names, is never dropped for room, however long the talk since.
+test("a reply to the digest, or its name, still carries the digest after long answers pushed the question that first asked about it out", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  store.addSnapshot(bigDigest({ messageId: 100, sentAt: new Date(WEDNESDAY - 3 * HOUR).toISOString() }));
+  turnsOf(memory, [100, null, null, null, null], 1200);
+
+  for (const incoming of [{ replyTo: 100, text: "what else is in this?" }, { text: "what else is in the Rust digest?" }]) {
+    const rendered = carried(store, memory, incoming);
+    assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
+    assert.match(rendered, /Briefing "Rust blog"[\s\S]*Claim 10/, incoming.text);
+  }
+});
+
+// Intent: a reply's target comes first: replying to an answer about yesterday's digest, after today's arrived, keeps yesterday's claims and cuts today's first.
+test("a reply to an answer about an older digest keeps that digest's claims when a newer one has arrived", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  store.addSnapshot(bigDigest({ messageId: 90, name: "golang", title: "Go news", sentAt: new Date(WEDNESDAY - 30 * HOUR).toISOString() }));
+  store.addSnapshot(bigDigest({ messageId: 100, sentAt: new Date(WEDNESDAY - 3 * HOUR).toISOString() }));
+  turnsOf(memory, [90, null], 400);
+
+  const rendered = carried(store, memory, { replyTo: 111, text: "and the second item?" });
+
+  assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
+  assert.match(rendered, /Briefing "Go news"[\s\S]*Claim 10/);
+  assert.doesNotMatch(rendered.slice(rendered.indexOf('Briefing "Rust blog"')), /Claim 10/);
+});
+
+// Intent: the same: the digest a reply is about is carried even when the conversation asked about three older ones since.
+test("the digest a reply is about is carried when three older ones were asked about", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  [90, 91, 92].forEach((id, i) => store.addSnapshot(snapshotOf({ messageId: id, name: `n${id}`, title: `Digest ${id}`, sentAt: new Date(WEDNESDAY - (60 - i) * HOUR).toISOString() })));
+  store.addSnapshot(snapshotOf({ messageId: 100 }));
+  turnsOf(memory, [90, 91, 92], 20);
+
+  assert.match(carried(store, memory, { replyTo: 111, text: "and the second item?" }), /Briefing "Digest 90"/);
+});

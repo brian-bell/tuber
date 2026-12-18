@@ -102,7 +102,10 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
   // Otherwise the newest, and with it any older one a carried exchange picked, so what was asked of it stays answerable.
   const running = (extra: Partial<Chosen> = {}): Chosen => {
     const older = turns.flatMap((turn) => snapshotAt(turn.snapshot) ?? []).filter((snapshot, at, all) => snapshot.messageId !== newest?.messageId && all.findLastIndex((other) => other.messageId === snapshot.messageId) === at);
-    return { ...base, snapshots: [...older.slice(-2), ...(newest ? [newest] : [])], picked: undefined, ...(newest ? { newest: newest.messageId } : {}), ...extra };
+    // The briefing the message is about is always among those carried, even when three older ones were asked about.
+    const about = extra.picked && extra.picked.messageId !== newest?.messageId ? extra.picked : undefined;
+    const kept = about ? [...older.filter((snapshot) => snapshot.messageId !== about.messageId).slice(-1), about] : older.slice(-2);
+    return { ...base, snapshots: [...kept, ...(newest ? [newest] : [])], picked: undefined, ...(newest ? { newest: newest.messageId } : {}), ...extra };
   };
 
   if (incoming.pick) return aboutBriefing(incoming.pick);
@@ -232,7 +235,8 @@ export function render(chosen: Chosen): string {
   for (const block of blocks) block.outcomes = block.outcomes.filter((outcome) => !(over() && outcome.spare));
   const full = new Map(blocks.map((block) => [block.id, block.claims]));
   const lastUp = (block: (typeof blocks)[number]) => Math.max(block.sent, ...earlier.filter((entry) => entry.snapshot === block.id).map((entry) => entry.at));
-  const current = () => blocks.reduce<(typeof blocks)[number] | undefined>((best, block) => (best === undefined || lastUp(block) > lastUp(best) ? block : best), undefined);
+  // The digest the message is about is the one the conversation is on, and never leaves; otherwise the one that came up last.
+  const current = () => blocks.find((block) => block.id === chosen.picked?.messageId) ?? blocks.reduce<(typeof blocks)[number] | undefined>((best, block) => (best === undefined || lastUp(block) > lastUp(best) ? block : best), undefined);
   const fit = () => {
     for (const block of blocks) block.claims = [...full.get(block.id)!];
     const keeper = current();
@@ -244,7 +248,7 @@ export function render(chosen: Chosen): string {
     if (drop < 0) break;
     const [gone] = earlier.splice(drop, 1);
     const picked = gone!.snapshot;
-    if (picked !== null && picked !== chosen.newest && !earlier.some((entry) => entry.snapshot === picked)) {
+    if (picked !== null && picked !== chosen.newest && picked !== chosen.picked?.messageId && !earlier.some((entry) => entry.snapshot === picked)) {
       const at = blocks.findIndex((block) => block.id === picked);
       if (at >= 0) blocks.splice(at, 1);
     }
