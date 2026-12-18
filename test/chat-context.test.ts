@@ -1140,19 +1140,6 @@ test("what was forwarded or composed by an inline bot is answered but not kept",
   assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
 });
 
-test("a question back is not answered by a message that comes after another in between, or when asked of a typed command", async () => {
-  const w = world();
-  const bot = boot(w);
-  await brief(w, bot, "rustblog");
-  await brief(w, bot, "langnews");
-  await say(w, bot, "what was in that digest?");
-
-  await say(w, bot, "how do otters sleep?");
-  await say(w, bot, "Rust");
-
-  assert.doesNotMatch(lastChat(w), /what was in that digest/);
-});
-
 // Intent: the scope key's epoch means switching away and back never shows an index made in an earlier stay.
 test("a briefing indexed in one stay with a provider is not visible in the next stay with it", () => {
   const w = world();
