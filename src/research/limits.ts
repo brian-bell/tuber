@@ -1,0 +1,18 @@
+// What one lookup may spend. The per-turn caps are enforced where each call is made
+// (run.ts), the rolling cap by the ledger, so no path can search or open a page without
+// taking from them.
+export const RESEARCH_LIMITS = {
+  searchesPerTurn: 2,
+  fetchesPerTurn: 3,
+  searchesPerWindow: 100,
+  windowMs: 30 * 86_400_000,
+  // One lookup runs at a time, outside the chat queue, and is stopped after this.
+  deadlineMs: 30_000,
+  // Everything a model may read of public pages in one lookup, headers included.
+  evidenceBytes: 8 * 1024,
+  // A page older than this, for a question about now, is said to be old.
+  staleMs: 3 * 86_400_000,
+} as const;
+
+// Marks the facts a lookup leaves in the conversation, so a follow-up finds its topic.
+export const TOPIC_MARK = "Public search:";

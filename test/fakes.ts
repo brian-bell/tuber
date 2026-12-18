@@ -168,7 +168,7 @@ export class Gmail implements Mailbox {
 }
 
 export class FakeChat implements Chat {
-  readonly sent: { chatId: number; text: string; messageId: number; plain: boolean; html?: boolean }[] = [];
+  readonly sent: { chatId: number; text: string; messageId: number; plain: boolean; html?: boolean; replyTo?: number }[] = [];
   // Telegram numbers both sides of a chat from one counter.
   messageId = 100;
 
@@ -176,10 +176,10 @@ export class FakeChat implements Chat {
     return [];
   }
 
-  async sendMessage(chatId: number, text: string, options: { plain?: boolean; html?: boolean; ids?: number[] } = {}): Promise<number> {
+  async sendMessage(chatId: number, text: string, options: { plain?: boolean; html?: boolean; ids?: number[]; replyTo?: number } = {}): Promise<number> {
     const messageId = ++this.messageId;
     options.ids?.push(messageId);
-    this.sent.push({ chatId, text, messageId, plain: options.plain === true, ...(options.html ? { html: true } : {}) });
+    this.sent.push({ chatId, text, messageId, plain: options.plain === true, ...(options.html ? { html: true } : {}), ...(options.replyTo === undefined ? {} : { replyTo: options.replyTo }) });
     return messageId;
   }
 

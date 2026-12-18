@@ -1,3 +1,4 @@
+import { isFollowUp } from "../research/query.js";
 import { STOP, terms } from "./context.js";
 
 // Which model call a message tries first. A message that may ask Tuber to act (save,
@@ -85,6 +86,32 @@ function asksToLookUp(text: string, replying = false): boolean {
   return LOOKUP_WORDS.test(said) && (namesProject(said) || NAMED_VERSION.test(said) || (!replying && LATEST_NAME.test(said)));
 }
 
+// What asks for a fact that changes: the weather, a score, the news, whether a service is down, a price,
+// anything "right now" or "latest", or an explicit request to search. The words are rough on purpose, as the
+// route rules above are: a message sorted the wrong way is answered by the chat, which says what it cannot check.
+const QUESTION = /^(?:what|what's|whats|who|when|where|why|how|is|are|was|were|does|do|did|has|have|can|will|any|which|show|tell|give)\b|\?\s*$/i;
+const CREATIVE = /^(?:write|draft|compose|translate|summari[sz]e|rewrite|explain|code|implement|fix|debug|refactor|generate)\b/i;
+const CURRENT_FACT = /\b(?:weather|forecast|temperature|rain(?:ing)?|snow(?:ing)?|score[sd]?|standings|fixtures?|kick-?off|who (?:won|is winning|scored)|did (?:the )?[\w. ]{2,30} (?:win|lose|play)|(?:game|match|race|fight) (?:today|tonight|tomorrow|now|result)|news|headlines?|breaking|outage|incident|status page|exchange rate|stock price|share price|election results?)\b/i;
+const NOW_WORDS = /\b(?:right now|currently|at the moment|as of now|still|latest|newest|up to date)\b/i;
+const IS_DOWN = /\b(?:is|are|was|were)\b.{1,40}\b(?:down|up|working|resolved|fixed|back up|unavailable|degraded)\b/i;
+const EXPLICIT_SEARCH = /\b(?:search (?:the )?(?:web|online|internet|for)|look (?:it|that|this|them)? ?up online|google (?:it|that|this|for)|find (?:me )?(?:an? |the )?(?:official |new |current |working |replacement )+(?:link|page|site|url|feed|address)|official (?:link|page|site|feed))\b/i;
+
+export function asksForCurrent(raw: string, replying = false): boolean {
+  const said = plain(raw).trim().replace(POLITE, "");
+  if (CREATIVE.test(said) && !EXPLICIT_SEARCH.test(said)) return false;
+  if (EXPLICIT_SEARCH.test(said)) return true;
+  if (BRIEFING_WORD.test(said) || READING_OR_LINK.test(said)) return false;
+  // In a reply "now" and "still" are about what was replied to, so a reply needs a fact that changes.
+  if (replying && !CURRENT_FACT.test(said) && !IS_DOWN.test(said)) return false;
+  if (CURRENT_FACT.test(said) && QUESTION.test(said)) return true;
+  // "is it fixed now?" names nothing: only after a lookup, which gives it a topic, is it a question to search.
+  if (IS_DOWN.test(said) && QUESTION.test(said) && terms(said).length >= 2) return true;
+  return NOW_WORDS.test(said) && QUESTION.test(said) && asksAboutThings(said);
+}
+
+// "what is the latest iPhone?" names a thing; "what is the latest?" names none.
+const asksAboutThings = (said: string): boolean => terms(said.replace(NOW_WORDS, " ")).length >= 1;
+
 export function isOperational(raw: string, names: string[] = [], replying = false): boolean {
   const text = plain(raw);
   if (asksToAct(text, names)) return true;
@@ -98,7 +125,7 @@ export function isOperational(raw: string, names: string[] = [], replying = fals
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK].map(String),
+  ...[QUESTION, CREATIVE, CURRENT_FACT, NOW_WORDS, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK].map(String),
   String(terms), [...STOP].sort().join(" "),
-  ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational].map(String),
+  ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, asksForCurrent, asksAboutThings, isFollowUp].map(String),
 ].join("\n");

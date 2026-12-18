@@ -10,7 +10,7 @@ the tests; `npm run build` only builds.
   typed message can confirm. A forwarded or inline-bot message can neither ask for a
   deletion nor confirm one.
 - Article and transcript text never passes through a model, and nothing invents
-  it. The one exception is captions burned into a video, which a model reads from
+  it. The exceptions are the current-question reader below and captions burned into a video, which a model reads from
   frames, with no tools, and the staged item says so.
 - Briefing sources are the one other text a model reads: the briefings' writer
   gets the excerpts code fetched from the listed sources, with no tools, and
@@ -20,6 +20,26 @@ the tests; `npm run build` only builds.
   browser service. With no usable model, a trial, or nothing verified, the dated
   item list is sent instead; there is no provider fallback. The same writer, with
   the same checks, also summarizes one release's notes for `release_notes`.
+- Current questions are the narrow exception to "fetched text never reaches a
+  model". A typed question about something that changes goes, only when
+  `TUBER_SEARCH=on` with a Brave key and never in a paid trial, to a lookup that runs
+  outside the command queue for at most 30 seconds. Code makes the query from that one
+  message, or its topic and a short follow-up, and refuses one with a link, an email, an
+  id, a key or a long number: the provider never sees a transcript, a briefing or a secret.
+  A turn makes at most two searches and opens three public https pages, only through the
+  browser service in its public-only mode (every request and redirect is judged); the
+  ledger allows 100 searches in any 30 days, spent when made. There is one provider and no
+  fallback. With `TUBER_SEARCH_EVIDENCE=excerpts` (the default) one tool-free call, the
+  reader, may be sent up to 8 KiB of passages code chose from those pages, each with its
+  publication date as the page gives it; it returns JSON citing passage ids, and code
+  keeps a claim only when every figure in it stands in a cited passage, a disagreement only
+  when it cites two pages, and writes every link itself. With `metadata` no model reads a
+  page at all: code lists the checked links. The reader's words are never kept in the
+  conversation or shown to the tool route; what stays is the query, titles, dates and links
+  code wrote. The result is sent as a reply to its own question and is dropped, unsent and
+  unkept, after `/new` or a provider change. A page never authorizes an edit: an official
+  replacement link is only a suggestion, and a saved source changes only on the owner's own
+  typed, confirmed request.
 - The tool route's model never edits the briefings and never sends one. Its
   `propose_briefing_change` and `run_briefing` only put a question; a change or a
   one-off run happens only when the owner's own next typed message is yes, and a
@@ -31,7 +51,8 @@ the tests; `npm run build` only builds.
 - Chat has two routes. A message that may ask Tuber to act or look up a project goes
   first to the tool route, whose model sees only that one message: no earlier turn,
   briefing text or confirmation. When that model calls no tool, the same message goes
-  on to the chat route. Every other message goes there directly. The chat route's model
+  on to the lookup, when search is on and it asks about something that changes, and
+  otherwise to the chat route. Every other message goes there directly. The chat route's model
   has no tools and sees only recalled context that code chose: the recent exchanges
   and the newest delivered briefing, with up to two older ones the conversation asked about (their claims and recorded source outcomes, never
   fetched bodies), each with when it was observed, at most 8 KiB; code names only what

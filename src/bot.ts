@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { BuildService } from "./build/service.js";
 import { BriefingChat, NOT_TYPED } from "./briefings/chat.js";
 import { briefingScope, briefingWriter } from "./briefings/model.js";
-import type { ProbeDeps } from "./briefings/probe.js";
+import { resolveAll, type ProbeDeps } from "./briefings/probe.js";
 import { ChangeGate } from "./briefings/gate.js";
 import { parseCommand, type Command } from "./command.js";
 import { BUILD_LIMITS } from "./build/limits.js";
@@ -15,10 +15,10 @@ import type { BriefingSnapshot, Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { chatTurn } from "./chat/answer.js";
 import { factsReply, savedFacts } from "./chat/facts.js";
-import { pickOffered, render, select } from "./chat/context.js";
+import { pickOffered, render, select, terms } from "./chat/context.js";
 import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
-import { isOperational } from "./chat/route.js";
+import { asksForCurrent, isOperational } from "./chat/route.js";
 import { runTurn, type AgentDeps } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
@@ -34,6 +34,11 @@ import { recordRun, SetupFault } from "./record.js";
 import { sweep } from "./sweep.js";
 import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
 import { trialFetch } from "./trial.js";
+import { braveSearch, type Search } from "./research/brave.js";
+import { RESEARCH_LIMITS } from "./research/limits.js";
+import { isFollowUp, topicOf } from "./research/query.js";
+import { modelReader } from "./research/reader.js";
+import { research } from "./research/run.js";
 
 const HELP = `Send a link to import it.
 delete <reading link>: delete a reading, after you confirm
@@ -48,12 +53,14 @@ model: which model reads your messages; model <provider:name> changes it
 /build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>, /build diff <id>; where publishing is on, /build publish <id> <start of its digest> opens one draft pull request
 /brief: the briefings, when they go out, and how to change them; or just say it, like "move Rust to 8am"
 /new: start a fresh conversation; I forget what we said and drop any question waiting for a yes
-Anything else is a conversation with the model; reply to a briefing to ask about it.`;
+Anything else is a conversation with the model; reply to a briefing to ask about it. Where search is on, a question about something that changes, such as the weather, a score or whether a service is down, is looked up in public sources and answered with links.`;
 
 // What the chat did with a message: what to send, and how to remember it once it is sent.
 interface Answer {
   text: string;
   remember?: (replyMessage: number) => void;
+  // Run once the text is sent, for work that must not answer before its own acknowledgement.
+  after?: (replyMessage: number) => void;
 }
 
 const CONFIRMATION = /^(yes|no)[.!]*$/i;
@@ -77,7 +84,9 @@ export interface BotDeps {
   build?: BuildService;
   // How the briefings reach the web: this machine's fetch and the browser service,
   // unless given. The probe's name lookup is given only by tests.
-  web?: { fetch?: typeof fetch; page?: Fetch; resolve?: ProbeDeps["resolve"] };
+  web?: { fetch?: typeof fetch; page?: Fetch; resolve?: ProbeDeps["resolve"]; search?: Search; researchPage?: Fetch };
+  // How long a lookup may run before it is stopped; 30 seconds unless a test sets it.
+  deadlineMs?: number;
   // Called once, when the bot first reads from the chat.
   ready?: () => void;
   now?: () => number;
@@ -116,6 +125,8 @@ export class Bot {
   // A change to the briefings waits here for the owner's own typed yes.
   private readonly changes = new ChangeGate(() => this.now);
   private readonly briefings: BriefingChat;
+  // The one lookup running outside the queue, and the conversation it began in.
+  private lookup: { controller: AbortController } | undefined;
 
   constructor(private readonly deps: BotDeps) {
     const { config, ledger, chat, ownerId, web } = deps;
@@ -221,6 +232,7 @@ export class Bot {
       case "new":
         // Any message has already closed a waiting question before it gets here.
         this.memory.clear();
+        this.stopLookup();
         // In RAM mode what an earlier disk run left is part of the conversation too.
         this.disk.clear();
         await send("Started a new conversation. I no longer carry what we said before; the briefings I sent stay available to reply to.");
@@ -287,6 +299,7 @@ export class Bot {
         // The reply is out: a failure to keep it is not a failure to answer.
         try {
           answer.remember?.(sent);
+          answer.after?.(sent);
         } catch (err) {
           log(`could not keep the exchange in the conversation: ${errorText(err)}`);
         }
@@ -428,7 +441,98 @@ export class Bot {
       const done = await runTurn(this.model(spec), this.agentDeps(typed), text, facts);
       if (done !== undefined) return { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) };
     }
+    const lookup = this.planLookup(message, text, spec, scope, typed, guard);
+    if (lookup) return lookup;
     return this.converse(message, text, spec, scope, typed, waiting, guard);
+  }
+
+  private get searching(): boolean {
+    return this.deps.config.search && !this.deps.config.trial;
+  }
+
+  // A typed question about something that changes goes to a public lookup when search is on; with it off, or in a
+  // paid trial, nothing is sent out and the chat answers as it always did.
+  private planLookup(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean, guard: Guard): Answer | undefined {
+    if (!typed || !this.searching) return undefined;
+    const { ledger } = this.deps;
+    const chatId = message.chat.id;
+    const topic = topicOf(this.memory.turns(chatId, this.now, message.message_id).map((turn) => turn.reply));
+    const replying = message.reply_to_message !== undefined;
+    if (!asksForCurrent(text, replying) && !(topic && isFollowUp(text))) return undefined;
+    if (this.lookup) return { text: "I am still looking something up for you. Ask again once it answers." };
+    // A reply to a briefing whose source failed is a question about replacing that source.
+    const snapshot = replying ? ledger.snapshots(chatId, scope, new Date(this.now - 7 * 86_400_000).toISOString()).find((held) => held.messageId === message.reply_to_message!.message_id || held.ids?.includes(message.reply_to_message!.message_id)) : undefined;
+    const words = terms(text);
+    const broken = snapshot?.sources.filter((source) => source.status !== "read") ?? [];
+    const named = broken.find((source) => terms(`${source.id} ${source.label}`).some((word) => words.includes(word))) ?? (broken.length === 1 ? broken[0] : undefined);
+    const failed = named ? { label: named.label, url: named.url } : undefined;
+    return {
+      text: "Looking that up in public sources. I will answer this message when I have it, within 30 seconds.",
+      after: () => this.beginLookup(message, text, spec, guard, topic, failed),
+    };
+  }
+
+  private stopLookup(): void {
+    this.lookup?.controller.abort();
+    this.lookup = undefined;
+  }
+
+  // Runs beside the queue: later messages are answered in their own order while this one waits for the web.
+  private beginLookup(message: TelegramMessage, text: string, spec: ModelSpec, guard: Guard, topic: string | undefined, failed: { label: string; url: string | undefined } | undefined): void {
+    const { config, ledger, web } = this.deps;
+    const controller = new AbortController();
+    this.lookup = { controller };
+    const deadline = AbortSignal.timeout(this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs);
+    const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
+    const chatId = message.chat.id;
+    const done = (async () => {
+      let reply: string;
+      let facts: string[] = [];
+      try {
+        const out = await research(
+          {
+            search: web?.search ?? braveSearch(config.braveKey!),
+            page: web?.researchPage ?? browserFetch(config.browserSocket, { publicOnly: true }),
+            resolve: web?.resolve ?? resolveAll,
+            reserve: () => (ledger.reserveSearch(this.now, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.windowMs) ? { ok: true } : { ok: false, freeAt: ledger.nextSearchFree(this.now, RESEARCH_LIMITS.windowMs) }),
+            read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec)) : undefined,
+            now: () => this.now,
+          },
+          { text, topic, failed },
+          signal,
+        );
+        reply = out.text;
+        facts = out.facts;
+      } catch (err) {
+        // Stopped by /new, a provider change or the service stopping: nothing is said.
+        if (!deadline.aborted && signal.aborted) return;
+        reply = deadline.aborted ? "That lookup took longer than 30 seconds, so I stopped it and have no answer." : `That lookup failed: ${errorText(err)}`;
+      }
+      // The conversation it began in is still the one: after /new or a provider change nothing is sent or kept.
+      if (!this.holds(guard, chatId)) return;
+      const sent = await this.deps.chat.sendMessage(chatId, reply, { plain: true, replyTo: message.message_id });
+      if (facts.length > 0) {
+        try {
+          this.memory.record(chatId, { snapshot: null, userMessage: message.message_id, replyMessage: sent, user: text, reply: factsReply(facts), at: this.now }, guard);
+        } catch (err) {
+          log(`could not keep the lookup in the conversation: ${errorText(err)}`);
+        }
+      }
+    })()
+      .catch((err) => log(`lookup failed: ${errorText(err)}`))
+      .finally(() => {
+        if (this.lookup?.controller === controller) this.lookup = undefined;
+      });
+    this.running.add(done);
+    void done.finally(() => this.running.delete(done));
+  }
+
+  // Whether the conversation a slow answer began in is still the one held: no /new since, and the same provider identity.
+  private holds(guard: Guard, chatId: number): boolean {
+    const { config, ledger } = this.deps;
+    const spec = parseSpec(activeModel(config, ledger));
+    if (!spec || guard.epoch !== this.memory.epoch) return false;
+    return chatScope(config, ledger, chatId, spec.provider) === guard.scope;
   }
 
   // What Tuber saved or looked up, as the facts a later question may lean on: the person's own message
@@ -513,6 +617,7 @@ export class Bot {
     const switched = parseSpec(activeModel(config, ledger))?.provider !== spec.provider;
     ledger.setSetting("model", spec.id);
     reconcileChat(config, ledger);
+    if (switched) this.stopLookup();
     return `Model: ${spec.id}${switched ? ". This starts a new conversation." : ""}`;
   }
 

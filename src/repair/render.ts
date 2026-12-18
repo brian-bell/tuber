@@ -1,4 +1,6 @@
 import { chromium, type Page as Tab } from "playwright-core";
+import { resolveAll } from "../briefings/probe.js";
+import { publicRequestGuard } from "../research/guard.js";
 import type { Page } from "./browser.js";
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
@@ -20,9 +22,10 @@ async function content(page: Tab): Promise<string> {
   }
 }
 
-export async function render(address: string, executablePath: string): Promise<Page> {
+export async function render(address: string, executablePath: string, publicOnly = false): Promise<Page> {
   const url = new URL(address);
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("not a web link");
+  if (publicOnly && url.protocol !== "https:") throw new Error("only https addresses are opened here");
   const browser = await chromium.launch({ executablePath, chromiumSandbox: true });
   try {
     // The same browser, named as it is with a window: many sites refuse the
@@ -32,6 +35,12 @@ export async function render(address: string, executablePath: string): Promise<P
       userAgent: `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
       acceptDownloads: false,
     });
+    if (publicOnly) {
+      // Every request is judged, the page's own and each redirect's and script's: an address that
+      // is public when asked for must not lead the browser to this machine's own network.
+      const allowed = publicRequestGuard(resolveAll);
+      await context.route("**/*", async (route) => ((await allowed(route.request().url())) ? route.continue() : route.abort("blockedbyclient")));
+    }
     const page = await context.newPage();
     // A challenge page answers with an error and then loads the real one, so the
     // last navigation is the one that counts.

@@ -30,7 +30,8 @@ export interface Chat {
   // plain sends the text exactly as given: no link is made from its markdown.
   // html sends Telegram HTML as made, which the caller has already escaped.
   // ids, when given, collects the number of every part sent, in order.
-  sendMessage(chatId: number, markdown: string, options?: { plain?: boolean; html?: boolean; ids?: number[] }): Promise<number>;
+  // replyTo sends the first part as a reply to that message, which a slow answer uses to stay with its question.
+  sendMessage(chatId: number, markdown: string, options?: { plain?: boolean; html?: boolean; ids?: number[]; replyTo?: number }): Promise<number>;
   sendTyping(chatId: number): Promise<void>;
 }
 
@@ -93,18 +94,21 @@ export class TelegramClient implements Chat {
     );
   }
 
-  async sendMessage(chatId: number, markdown: string, options: { plain?: boolean; html?: boolean; ids?: number[] } = {}): Promise<number> {
+  async sendMessage(chatId: number, markdown: string, options: { plain?: boolean; html?: boolean; ids?: number[]; replyTo?: number } = {}): Promise<number> {
     let messageId = 0;
+    let first = true;
     for (const part of splitMessage(markdown)) {
       const sent = await this.call<{ message_id: number }>(
         "sendMessage",
         {
           chat_id: chatId,
           link_preview_options: { is_disabled: true },
+          ...(first && options.replyTo !== undefined ? { reply_parameters: { message_id: options.replyTo, allow_sending_without_reply: true } } : {}),
           ...(options.plain ? { text: part } : { text: options.html ? part : toTelegramHtml(part), parse_mode: "HTML" }),
         },
         AbortSignal.timeout(30_000),
       );
+      first = false;
       messageId = sent.message_id;
       options.ids?.push(messageId);
     }

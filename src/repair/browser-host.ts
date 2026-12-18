@@ -3,7 +3,7 @@
 // an account that cannot read the agent's secrets.
 import { createInterface } from "node:readline";
 import { errorText } from "../log.js";
-import type { PageAnswer } from "./browser.js";
+import { PUBLIC_PREFIX, type PageAnswer } from "./browser.js";
 import { render } from "./render.js";
 
 async function main(): Promise<void> {
@@ -14,7 +14,8 @@ async function main(): Promise<void> {
   }
   let answer: PageAnswer;
   try {
-    answer = await render(address, process.env.TUBER_CHROMIUM ?? "/usr/bin/chromium");
+    const publicOnly = address.startsWith(PUBLIC_PREFIX);
+    answer = await render(publicOnly ? address.slice(PUBLIC_PREFIX.length).trim() : address, process.env.TUBER_CHROMIUM ?? "/usr/bin/chromium", publicOnly);
   } catch (err) {
     answer = { error: errorText(err) };
   }
