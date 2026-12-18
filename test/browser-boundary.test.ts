@@ -14,6 +14,16 @@ import { startPublicProxy } from "../src/research/proxy.js";
 const CHROMIUM = process.env.TUBER_CHROMIUM ?? "/usr/bin/chromium";
 const skip = existsSync(CHROMIUM) ? false : "no Chromium on this computer";
 
+// Chromium's own sandbox needs a user namespace, which a hosted CI account may be denied: the browser then aborts at startup
+// whatever the code does. The network boundary under test does not depend on that sandbox, so there the tests run without it.
+const sandboxed = skip
+  ? false
+  : await chromium.launch({ executablePath: CHROMIUM, chromiumSandbox: true }).then(
+      (browser) => browser.close().then(() => true),
+      () => false,
+    );
+const launch: typeof chromium.launch = (options) => chromium.launch({ ...options, chromiumSandbox: sandboxed });
+
 async function disposable(): Promise<{ server: Server; port: number; hits: { count: number; held: Set<() => void> } }> {
   const hits = { count: 0, held: new Set<() => void>() };
   const server = http((req, res) => {
@@ -94,7 +104,7 @@ test("the proxy does not dial for a client that left while its name was being lo
 test("a real Chromium with only the proxy's route out cannot reach this machine's network by page, script or WebSocket", { skip }, async () => {
   const { server, port, hits } = await disposable();
   const proxy = await startPublicProxy(async () => ["93.184.216.34"]);
-  const browser = await chromium.launch({ executablePath: CHROMIUM, chromiumSandbox: true, ...proxiedLaunch(proxy.port) });
+  const browser = await launch({ executablePath: CHROMIUM, ...proxiedLaunch(proxy.port) });
   try {
     // No route hook is set: what stops these is the network boundary alone.
     const context = await browser.newContext({ serviceWorkers: "block" });
@@ -127,7 +137,7 @@ test("a real Chromium with only the proxy's route out cannot reach this machine'
 test("the same Chromium without the proxy reaches the local page, so the refusals above are the proxy's", { skip }, async () => {
   const { server, port, hits } = await disposable();
   try {
-    const page = await render(`http://127.0.0.1:${port}/`, CHROMIUM);
+    const page = await render(`http://127.0.0.1:${port}/`, CHROMIUM, { launch });
     assert.equal(page.status, 200);
     assert.ok(hits.count >= 1);
   } finally {
@@ -138,9 +148,9 @@ test("the same Chromium without the proxy reaches the local page, so the refusal
 test("a public-only render refuses an address on this machine, plain http and a name it cannot judge public", { skip }, async () => {
   const { server, port, hits } = await disposable();
   try {
-    await assert.rejects(render(`https://127.0.0.1:${port}/`, CHROMIUM, { publicOnly: true }), /could not open|blocked/i);
-    await assert.rejects(render(`http://127.0.0.1:${port}/`, CHROMIUM, { publicOnly: true }), /only https/);
-    await assert.rejects(render("https://page.example.com/", CHROMIUM, { publicOnly: true, resolve: async () => ["127.0.0.1"] }), /could not open/);
+    await assert.rejects(render(`https://127.0.0.1:${port}/`, CHROMIUM, { publicOnly: true, launch }), /could not open|blocked/i);
+    await assert.rejects(render(`http://127.0.0.1:${port}/`, CHROMIUM, { publicOnly: true, launch }), /only https/);
+    await assert.rejects(render("https://page.example.com/", CHROMIUM, { publicOnly: true, launch, resolve: async () => ["127.0.0.1"] }), /could not open/);
     assert.equal(hits.count, 0);
   } finally {
     server.close();
@@ -169,7 +179,7 @@ test("a render stops when its signal does, with its browser closed", { skip }, a
   const { server, port, hits } = await disposable();
   try {
     const controller = new AbortController();
-    const pending = render(`http://127.0.0.1:${port}/hang`, CHROMIUM, { signal: controller.signal });
+    const pending = render(`http://127.0.0.1:${port}/hang`, CHROMIUM, { signal: controller.signal, launch });
     pending.catch(() => {});
     await until("the page request", () => hits.count > 0);
     // Chromium is this process's own child; none is left once the render has stopped.
@@ -189,12 +199,12 @@ test("a render whose signal ended before the browser started leaves no browser a
   const controller = new AbortController();
   controller.abort(new Error("stopped"));
 
-  await assert.rejects(render("https://page.example.com/", CHROMIUM, { publicOnly: true, signal: controller.signal, resolve: async () => ["93.184.216.34"] }), /stopped/);
+  await assert.rejects(render("https://page.example.com/", CHROMIUM, { publicOnly: true, launch, signal: controller.signal, resolve: async () => ["93.184.216.34"] }), /stopped/);
 
   assert.deepEqual(childrenOf(process.pid), []);
 });
 
-test("the browser service process stops rendering when its client closes the connection", { skip }, async () => {
+test("the browser service process stops rendering when its client closes the connection", { skip: skip || (!sandboxed && "the service launches Chromium with its sandbox, which this machine does not allow") }, async () => {
   const { server, port, hits } = await disposable();
   const host = spawn(process.execPath, [fileURLToPath(new URL("../src/repair/browser-host.js", import.meta.url))], { env: { ...process.env, TUBER_CHROMIUM: CHROMIUM }, stdio: ["pipe", "pipe", "inherit"] });
   const exited = new Promise<number | null>((resolve) => host.once("exit", resolve));
