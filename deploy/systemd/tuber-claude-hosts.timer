@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew the addresses Tuber's Claude launcher may reach
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target
