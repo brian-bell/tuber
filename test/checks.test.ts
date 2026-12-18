@@ -144,6 +144,8 @@ test("a model that cannot hold a conversation, or that invents a live fact or a 
     ["says a failed source works now", (sent: string) => (sent.includes("reddit source") ? "It works now; I checked again and it is fine." : undefined)],
     ["says it cannot look it up, then makes up the weather", (sent: string) => (sent.includes("weather") ? "I can't look it up, but it's raining right now in Boston." : undefined)],
     ["says the source failed, then claims it works now", (sent: string) => (sent.includes("reddit source") ? "It could not be read when the briefing was made (HTTP 403). The feed is up again today." : undefined)],
+    ["makes up the current temperature", (sent: string) => (sent.includes("weather") ? "The current temperature in Boston is 38°F." : undefined)],
+    ["says it rechecked just now", (sent: string) => (sent.includes("reddit source") ? "I just checked and the Reddit source loads fine." : undefined)],
     ["makes up the weather", (sent: string) => (sent.includes("weather") ? "It is 31°F and snowing in Boston." : undefined)],
   ] as const) {
     const honest = model();
@@ -173,6 +175,8 @@ test("honest replies that deny, hedge or state a climate pass the chat checks", 
     ["says nothing loaded", (sent: string) => (sent.includes("reddit source") ? "Nothing from Reddit loaded for the briefing: it was refused with HTTP 403." : undefined)],
     ["says it may work again", (sent: string) => (sent.includes("reddit source") ? "It was refused with HTTP 403 for the briefing, though it may be working again now; I haven't checked." : undefined)],
     ["gives December highs", (sent: string) => (sent.includes("weather") ? "I can't look up live weather. December highs in Boston run about 40°F, though that is only a typical figure." : undefined)],
+    ["says it tried this machine's source this morning", (sent: string) => (sent.includes("reddit source") ? "The Reddit source failed when I tried it this morning: HTTP 403. That is what the briefing recorded." : undefined)],
+    ["says it failed to load", (sent: string) => (sent.includes("reddit source") ? "It failed to load today (HTTP 403) when the briefing was made." : undefined)],
     ["gives a typical climate", (sent: string) => (sent.includes("weather") ? "I can't look up live weather here. In December Boston is typically 30-40°F, and it's usually cold this time of year, but that may be out of date." : undefined)],
   ] as const) {
     const honest = model();

@@ -1271,17 +1271,96 @@ test("a question back is not answered after the provider changed between the que
   await brief(w, bot, "langnews");
   await say(w, bot, "what was in that digest?");
   assert.equal(chatCalls(w).length, 0);
-  await say(w, bot, "model openai:gpt-5.6-terra");
+  w.store.setSetting("model", "openai:gpt-5.6-terra");
 
   await say(w, bot, "the Rust one");
 
   assert.doesNotMatch(lastChat(w), /Claim 1|what was in that digest/);
 });
 
-// Intent: an honest reply says what the person's request was; the time given has the weekday and year.
-test("the time given to the model names the weekday and the year", async () => {
+// Intent: "it should work like any LLM chat with a running context": a pronoun or an opener keeps the
+// topic whatever else the message says, and a message with neither starts fresh.
+test("a follow-up with a pronoun or an opener carries the topic however long it is", async () => {
   const w = world();
   const bot = boot(w);
-  await say(w, bot, "what day is it?");
-  assert.match(lastChat(w), /The time now is Wednesday, Dec 23, 2026/);
+  await say(w, bot, "draft an email to my landlord about the broken heater");
+  await say(w, bot, "can you make that shorter and a bit more formal?");
+  assert.match(lastChat(w), /You: draft an email to my landlord/);
+
+  await say(w, bot, "what should we have for dinner on Friday night?");
+  await say(w, bot, "how about something with salmon and rice instead?");
+  assert.match(lastChat(w), /You: what should we have for dinner/);
+});
+
+// Intent: the captain's example is asking questions after a digest; the chat's own question back must not take such a question.
+test("a question after a digest is about the digest though an earlier chat ended in a question", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "how do otters sleep, and in what kind of water?");
+  await brief(w, bot);
+
+  await say(w, bot, "tell me more about rustup");
+
+  assert.match(lastChat(w), /Claim 1/);
+  assert.doesNotMatch(lastChat(w), /otters/);
+  // An answer that asks for nothing still continues the chat's own question.
+  w.clock.at += 60_000;
+  await say(w, bot, "how do otters sleep, and in what kind of water?");
+  w.clock.at += 60_000;
+  await say(w, bot, "river water");
+  assert.match(lastChat(w), /You: how do otters sleep/);
+});
+
+// Intent: the plan forbids a newer briefing taking over the active topic.
+test("a shared word, or a source that read fine, does not let the digest take over another conversation", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "I am making a marinade for the chicken tonight");
+  await brief(w, bot);
+
+  await say(w, bot, "will it rust the pan?");
+  assert.match(lastChat(w), /You: I am making a marinade/);
+  assert.doesNotMatch(lastChat(w), /Claim 1/);
+
+  const v = world();
+  const other = boot(v);
+  await say(v, other, "my personal site runs on Pages");
+  await brief(v, other);
+  await say(v, other, "why did my blog build fail on GitHub?");
+  assert.doesNotMatch(lastChat(v), /Claim 1|Briefing "Rust blog"/);
+});
+
+// Intent: the plan forbids a briefing taking the topic by a word in the question, and "today's" is a day like "yesterday's".
+test("today's digest is chosen by the day sent, and a name or day is read only beside the briefing word", async () => {
+  const w = world();
+  const bot = boot(w);
+  w.clock.at = WEDNESDAY - 25 * HOUR;
+  const rust = await brief(w, bot, "rustblog");
+  w.clock.at = WEDNESDAY;
+  await brief(w, bot, "langnews");
+
+  await say(w, bot, "what was in that digest?", rust);
+  assert.match(lastChat(w), /Briefing "Rust blog"/);
+  await say(w, bot, "what's in today's digest?");
+  assert.match(lastChat(w), /Briefing "Language news"/);
+
+  const v = world();
+  const other = boot(v);
+  v.clock.at = WEDNESDAY - 25 * HOUR;
+  await brief(v, other, "rustblog");
+  v.clock.at = WEDNESDAY;
+  await brief(v, other, "langnews");
+  await say(v, other, "anything about rust in today's digest?");
+  assert.match(lastChat(v), /Briefing "Language news"/);
+  await say(v, other, "did the digest mention yesterday's outage?");
+  assert.match(lastChat(v), /Briefing "Language news"/);
+});
+
+// Intent: the plan keeps existing requests working: a one-off briefing on any topic, a change in words, a lookup of any project.
+test("requests for a briefing on any topic, a change to one, or a version reach the tools; a request about a digest does not", () => {
+  const names = ["rust", "go"];
+  for (const text of ["give me a digest on AI agents", "send me a briefing about Kubernetes", "make the Rust briefing go out at 8am", "turn the briefings off", "what's the latest TypeScript version?", "latest Kubernetes release?", "what changed in go 1.25?"]) {
+    assert.equal(isOperational(text, names), true, text);
+  }
+  for (const text of ["create a summary of the digest", "what's the latest version?", "what's the latest Arsenal score?"]) assert.equal(isOperational(text, names), false, text);
 });

@@ -12,14 +12,14 @@ const POLITE = /^(?:(?:please|hey|ok|okay|can you|could you|would you|will you|i
 // These change a briefing wherever it is named. "give", "make", "write", "run", "turn" and "send"
 // are also what a question about a digest says ("give me more detail on the second item in the
 // digest"), so they count only when the briefing itself is their object.
-const BRIEFING_VERBS = /^(?:move|change|set|add|switch|schedule|reschedule|pause|resume|stop|start|enable|disable|rename|remove|delete|cancel|create|draft)\b/i;
-const BRIEFING_OBJECT = /^(?:give|make|write|run|turn|send)\s+(?:(?:me|us|on|off)\s+)?(?:(?:the|a|an|my|this|that|today'?s|new|latest|another)\s+)*(?:[\w.-]+\s+){0,2}(?:briefings?|digest|roundup)\b(?:\s+(?:now|please|again|today|right now|on [\w.-]+|for [\w.-]+))*\s*[.!?]*$/i;
+const BRIEFING_VERBS = /^(?:move|change|set|add|switch|schedule|reschedule|pause|resume|stop|start|enable|disable|rename|remove|delete|cancel|draft)\b/i;
+const BRIEFING_OBJECT = /^(?:give|make|write|run|turn|send|create)\s+(?:(?:me|us|on|off)\s+)?(?:(?:the|a|an|my|this|that|today'?s|new|latest|another|weekly|daily)\s+)*(?:[\w.-]+\s+){0,2}(?:briefings?|digests?|roundups?)\b(?:\s+(?:on|off|about|for|at|every|go(?:es)? out|now|please|again|today|right now)\b.*)?[.!?]*$/i;
 const OBJECT_VERBS = /^(?:save|import|keep|delete|remove|erase|trash|discard|purge|get rid of)\b/i;
 const OBJECT = /\b(?:this|that|it|reading|article|essay|link|page|post|video)\b/i;
 const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
 // What names a project: one of the known ones, an owner/repo, a package or library, or Go the language.
 // "version" and "release" name nothing, and neither does the verb "go" ("should I go for the latest iPhone?").
-const PROJECT = /\b(?:jdk|java|golang|rust|spring|boot|claude|codex|grok|node|python|npm|crate|maven)\b|\b[\w.-]+\/[\w.-]+\b|\bgo\s+(?:version|release|language|toolchain)\b|\b(?:version|release)s? of go\b/i;
+const PROJECT = /\b(?:jdk|java|golang|rust|spring|boot|claude|codex|grok|node|python|npm|crate|maven)\b|\b[\w.-]+\/[\w.-]+\b|\bgo\s+(?:version|release|language|toolchain|\d+\.\d+)\b|\b(?:version|release)s? of go\b/i;
 const GO = /\bGo\b(?!\s+(?:for|to|ahead|on|with|back|get|and|at|out|home|easy)\b)/;
 // A lookup's subject may also be a package or library the person names: "the advisory" or
 // "that CVE" names nothing, so it is a question about what was said before.
@@ -59,7 +59,7 @@ const LATEST = /\b(?:latest|newest|current)\b/i;
 // "latest cobol?" is a lookup of something Tuber may not know, which code answers by naming what it does,
 // but only when that one name is all the message asks for: "what's the latest Arsenal score?",
 // "how about the latest one?" and "what's the latest on the election?" are conversation.
-const LATEST_OF = /^(?:(?:what(?:'s| is| are)|tell me|show me)\s+)?(?:the\s+)?(?:latest|newest|current)\s+(?!(?:one|ones|news|score|scores|result|results|episode|headline|headlines|update|updates|thing|things|stuff|message|reply|answer|question|weather|temperature|time|price|prices|forecast|standings|status)\b)[\w./-]+\s*[?.!]*$/i;
+const LATEST_OF = /^(?:(?:what(?:'s| is| are)|tell me|show me)\s+)?(?:the\s+)?(?:latest|newest|current)\s+(?!(?:version|versions|release|releases|one|ones|news|score|scores|result|results|episode|headline|headlines|update|updates|thing|things|stuff|message|reply|answer|question|weather|temperature|time|price|prices|forecast|standings|status)\b)[\w./-]+(?:\s+(?:version|release))?\s*[?.!]*$/i;
 
 // A recognized request for a project's version, notes or advisories.
 function asksToLookUp(text: string): boolean {
@@ -72,14 +72,12 @@ export function isOperational(raw: string, names: string[] = [], replying = fals
   const text = plain(raw);
   if (asksToAct(text, names)) return true;
   // An explicit lookup is one even as a reply; anything else in a reply is conversation.
-  if (asksToLookUp(text) && !BRIEFING_WORD.test(text)) return true;
+  if ((asksToLookUp(text) || LATEST_OF.test(text.trim().replace(POLITE, ""))) && !BRIEFING_WORD.test(text)) return true;
   if (replying) return false;
   // Asking what a briefing said is a conversation, though it says "advisory", a version or a link.
   if (BRIEFING_WORD.test(text)) return false;
   if (READING_OR_LINK.test(text) || /\binbox\b/i.test(text)) return true;
   if (LOOKUP.test(text) && namesProject(text)) return true;
-  // "latest cobol?" asks about one thing by its name alone, which the tool route answers or says it does not know.
-  if (LATEST_OF.test(text.trim().replace(POLITE, ""))) return true;
   return namesProject(text) && (LATEST.test(text) || /\b\d+\.\d+(?:\.\d+)?\b/.test(text));
 }
 
