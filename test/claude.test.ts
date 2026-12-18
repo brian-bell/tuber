@@ -82,11 +82,14 @@ const clean = { PATH: process.env.PATH ?? "" };
 const run = (fake: ReturnType<typeof fakeClaude>, scenario: string, options: { environment?: NodeJS.ProcessEnv; timeoutMs?: number; signal?: AbortSignal; token?: string } = {}) =>
   runClaude(request(scenario, options.timeoutMs), { bin: fake.bin, home: home(), markFile: markFor(options.token ?? TOKEN), token: options.token ?? TOKEN, environment: options.environment ?? clean, signal: options.signal ?? new AbortController().signal });
 
+// A reply without what the provider said, which a test of its own covers.
+const decision = ({ provider: _, ...reply }: LauncherReply) => reply;
+
 test("a call runs Claude Code in restricted print mode, tools and settings off, with only its own environment", async () => {
   const fake = fakeClaude();
   const outcome = await run(fake, "ok", { token: "sub-token-for-claude-only" });
 
-  assert.deepEqual(outcome, { ok: true, output: { slug: "x", files: [] } });
+  assert.deepEqual(decision(outcome), { ok: true, output: { slug: "x", files: [] } });
   const seen = fake.record()!;
   for (const flag of ["--print", "--restricted", "--safe-mode", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"]) {
     assert.ok(seen.argv.includes(flag), flag);
@@ -191,7 +194,7 @@ test("over the socket: an answer comes back, and closing the connection ends the
   try {
     const call = socketLauncher(path);
     const answered: LauncherReply = await call(request("ok"), new AbortController().signal);
-    assert.deepEqual(answered, { ok: true, output: { slug: "x", files: [] } });
+    assert.deepEqual(decision(answered), { ok: true, output: { slug: "x", files: [] } });
 
     const hung = fakeClaude();
     server.close();
@@ -294,7 +297,7 @@ test("a 30-day confirmation holds only while each reply shows paid use off; a re
     return runClaude(request(scenario), { bin: fake.bin, home: home(), markFile, token: TOKEN, environment: clean, signal: new AbortController().signal });
   };
 
-  assert.deepEqual(await call("proven", confirmedDaysAgo(20)), { ok: true, output: { slug: "x", files: [] } });
+  assert.deepEqual(decision(await call("proven", confirmedDaysAgo(20))), { ok: true, output: { slug: "x", files: [] } });
   assert.equal(((await call("ok", confirmedDaysAgo(20))) as { stop: string }).stop, "overage", "no field on day 20");
   assert.equal(((await call("noreason", confirmedDaysAgo(20))) as { stop: string }).stop, "overage", "a refusal with no reason on day 20");
   assert.equal((await call("ok", confirmedDaysAgo(0)) as { ok: boolean }).ok, true, "no field within the first 24 hours");
@@ -306,6 +309,38 @@ test("a 30-day confirmation holds only while each reply shows paid use off; a re
     assert.ok(Date.now() - started < 8_000, "the call was ended at once");
   }
   assert.equal((await call("proven", confirmedDaysAgo(31)) as { ok: boolean }).ok, false, "past its 30 days");
+});
+
+// Intent: the rollout's pilot must show the provider's own words about paid use, not
+// the launcher's reading of them. The fields are the ones the real service sent on this route.
+test("a reply carries the provider's own fields as it sent them, also when the call was stopped, and says when nothing was sent", async () => {
+  const said = async (scenario: string, options: Parameters<typeof run>[2] = {}) => {
+    const { provider } = await run(fakeClaude(), scenario, options);
+    const { ms, ...rest } = provider!;
+    assert.ok(Number.isInteger(ms) && ms >= 0);
+    return rest;
+  };
+
+  assert.deepEqual(await said("proven"), {
+    sent: true,
+    signIn: "oauth",
+    limits: [{ status: "allowed", isUsingOverage: false, overageStatus: "rejected", overageDisabledReason: "org_level_disabled" }],
+  });
+  assert.deepEqual(await said("allowed"), { sent: true, signIn: "oauth", limits: [{ status: "allowed", isUsingOverage: false, overageStatus: "allowed" }] });
+  assert.deepEqual(await said("ok"), { sent: true, signIn: "oauth", limits: [{ status: "allowed", isUsingOverage: false }] }, "a field not sent is left out, not filled in");
+  assert.deepEqual(await said("key"), { sent: true, signIn: "user", limits: [] });
+  assert.deepEqual(await said("ok", { environment: { ...clean, ANTHROPIC_API_KEY: "x" } }), { sent: false, limits: [] });
+});
+
+test("nothing but short plain words is kept of what the provider sent, and the newest of many answers stay", () => {
+  const judge = new StreamJudge();
+  const event = (rate_limit_info: unknown) => judge.push(JSON.stringify({ type: "rate_limit_event", rate_limit_info, session_id: "5d0c1c1e-session", uuid: "u-1" }));
+  event({ status: "allowed", rateLimitType: "five_hour", resetsAt: 1766000000, overageStatus: "rejected", overageDisabledReason: "see https://example.com/account/42" });
+  assert.deepEqual(judge.limits, [{ status: "allowed", rateLimitType: "five_hour", overageStatus: "rejected", overageDisabledReason: "(other)" }]);
+
+  for (let at = 0; at < 10; at++) event({ status: "allowed", rateLimitType: `window_${at}` });
+  event({ status: "allowed", rateLimitType: "window_9" });
+  assert.deepEqual(judge.limits.map((limit) => limit.rateLimitType), ["window_2", "window_3", "window_4", "window_5", "window_6", "window_7", "window_8", "window_9"]);
 });
 
 // A stand-in for qemu: it records how it was started, reads the edits through

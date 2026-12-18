@@ -39,6 +39,8 @@ export interface Config {
   buildSetting: string | undefined;
   // The commit of main the offline check's image was made from; required with the route.
   buildBase: string | undefined;
+  // The ticket of a rollout's one-build pilot, which TUBER_BUILD=pilot needs: see build/pilot.ts.
+  buildPilot: string | undefined;
   claudeSocket: string;
   buildCheckSocket: string;
   // Publication of a checked build as a draft pull request: off unless
@@ -123,6 +125,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     build: build === "on",
     buildSetting: build,
     buildBase,
+    buildPilot: read("TUBER_BUILD_PILOT"),
     claudeSocket: read("TUBER_CLAUDE_SOCKET") ?? "/run/tuber-claude.sock",
     buildCheckSocket: read("TUBER_BUILD_CHECK_SOCKET") ?? "/run/tuber-build-check.sock",
     publishSetting: read("TUBER_PUBLISH"),

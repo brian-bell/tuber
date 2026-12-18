@@ -20,11 +20,48 @@ export const REQUEST = z.strictObject({
 });
 export type LauncherRequest = z.infer<typeof REQUEST>;
 
+// What Claude Code itself said about one call, as it said it, for the rollout's
+// pilot to keep: the launcher's own decision hides which field it was made from.
+// Every value is a short plain word, a yes or no, or a duration, so no prompt,
+// answer, account, session or address can be in it; a field left out was not sent,
+// and a value of any other shape reads "(other)".
+const WORD = z.string().regex(/^(?:[A-Za-z][A-Za-z0-9_]{0,63}|\(other\))$/);
+export const PROVIDER_LIMIT = z.strictObject({
+  status: WORD.optional(),
+  rateLimitType: WORD.optional(),
+  isUsingOverage: z.boolean().optional(),
+  overageStatus: WORD.optional(),
+  overageDisabledReason: WORD.optional(),
+});
+export type ProviderLimit = z.infer<typeof PROVIDER_LIMIT>;
+const LIMITS_KEPT = 8;
+export const PROVIDER = z.strictObject({
+  // False when the call was refused before Claude Code was asked anything.
+  sent: z.boolean(),
+  signIn: WORD.optional(),
+  limits: z.array(PROVIDER_LIMIT).max(LIMITS_KEPT),
+  // From the request being handed over to Claude Code ending.
+  ms: z.number().int().nonnegative(),
+});
+export type Provider = z.infer<typeof PROVIDER>;
+
 export const REPLY = z.union([
-  z.strictObject({ ok: z.literal(true), output: z.unknown() }),
-  z.strictObject({ ok: z.literal(false), stop: z.enum(STOPS), message: z.string().max(300) }),
+  z.strictObject({ ok: z.literal(true), output: z.unknown(), provider: PROVIDER.optional() }),
+  z.strictObject({ ok: z.literal(false), stop: z.enum(STOPS), message: z.string().max(300), provider: PROVIDER.optional() }),
 ]);
 export type LauncherReply = z.infer<typeof REPLY>;
+
+const word = (value: unknown): string | undefined => (value === undefined || value === null ? undefined : WORD.safeParse(value).success ? String(value) : "(other)");
+
+function providerLimit(info: Record<string, unknown> | undefined): ProviderLimit {
+  const out: ProviderLimit = {};
+  for (const name of ["status", "rateLimitType", "overageStatus", "overageDisabledReason"] as const) {
+    const said = word(info?.[name]);
+    if (said !== undefined) out[name] = said;
+  }
+  if (typeof info?.isUsingOverage === "boolean") out.isUsingOverage = info.isUsingOverage;
+  return out;
+}
 
 const stop = (kind: Stop, message: string): LauncherReply => ({ ok: false, stop: kind, message: message.slice(0, 300) });
 
@@ -74,6 +111,9 @@ export function claudeEnv(home: string, token: string | undefined): NodeJS.Proce
 // first sign that the call is leaving the subscription or the allowance.
 export class StreamJudge {
   verdict: LauncherReply | undefined;
+  signIn: string | undefined;
+  // The latest are kept, so the one a stop was decided on is always among them.
+  readonly limits: ProviderLimit[] = [];
   // An answer counts only after Claude Code said how it signed in.
   private signedIn = false;
   // Whether this reply itself showed that paid use is off for the account.
@@ -95,6 +135,7 @@ export class StreamJudge {
     }
     switch (event.type) {
       case "system":
+        if (event.subtype === "init") this.signIn = word(event.apiKeySource);
         // Only a signed-in subscription session is used; a key source of any
         // other kind, or none said, is refused.
         if (event.subtype === "init" && event.apiKeySource !== "oauth" && event.apiKeySource !== "none") {
@@ -105,6 +146,9 @@ export class StreamJudge {
         return;
       case "rate_limit_event": {
         const info = event.rate_limit_info as Record<string, unknown> | undefined;
+        const said = providerLimit(info);
+        if (JSON.stringify(said) !== JSON.stringify(this.limits.at(-1))) this.limits.push(said);
+        if (this.limits.length > LIMITS_KEPT) this.limits.shift();
         if (info?.isUsingOverage === true) this.verdict = stop("overage", "the call would use paid overage");
         else if (info?.overageStatus === "allowed" || info?.overageStatus === "allowed_warning") this.verdict = stop("overage", "the account allows paid overage");
         else if (info?.status === "rejected") this.verdict = stop("quota", "the plan allowance is used up");
@@ -263,6 +307,11 @@ function waitFor(
 }
 
 export async function runClaude(request: LauncherRequest, options: RunOptions): Promise<LauncherReply> {
+  const provider: Provider = { sent: false, limits: [], ms: 0 };
+  return { ...(await call(request, options, provider)), provider };
+}
+
+async function call(request: LauncherRequest, options: RunOptions, provider: Provider): Promise<LauncherReply> {
   const environment = options.environment ?? process.env;
   const foreign = foreignVariables(environment);
   if (foreign.length > 0) return stop("apikey", `the launcher's environment holds ${foreign[0]}, which could change how Claude Code signs in`);
@@ -279,9 +328,11 @@ export async function runClaude(request: LauncherRequest, options: RunOptions): 
 
   // An empty folder of its own: nothing of the launcher's is the working directory.
   const cwd = mkdtempSync(join(tmpdir(), "tuber-claude-"));
+  const judge = new StreamJudge({ unprovenUntil: mark.confirmedAt + OVERAGE_VALID_MS, now });
+  const started = performance.now();
   try {
+    provider.sent = true;
     const child = spawn(options.bin, claudeArgs(request.schema), { env, cwd, detached: true, stdio: ["pipe", "pipe", "pipe"] });
-    const judge = new StreamJudge({ unprovenUntil: mark.confirmedAt + OVERAGE_VALID_MS, now });
     child.stderr!.resume();
     child.stdin!.on("error", () => {});
     child.stdin!.end(request.prompt);
@@ -299,6 +350,9 @@ export async function runClaude(request: LauncherRequest, options: RunOptions): 
     if (waited.overflow) return stop("failed", "Claude Code gave too much output");
     return stop("failed", "Claude Code ended without an answer");
   } finally {
+    provider.ms = Math.round(performance.now() - started);
+    provider.limits = judge.limits;
+    if (judge.signIn !== undefined) provider.signIn = judge.signIn;
     rmSync(cwd, { recursive: true, force: true });
   }
 }

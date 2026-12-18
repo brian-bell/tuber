@@ -50,7 +50,9 @@ export type Enqueued =
   | { kind: "queued"; job: Job }
   // The same Telegram update, or the same ask while its job is still live.
   | { kind: "existing"; job: Job }
-  | { kind: "full" };
+  | { kind: "full" }
+  // The pilot's one build was already asked for, as this job.
+  | { kind: "used"; job: Job };
 
 export type Claimed =
   | { kind: "job"; job: Job }
@@ -98,6 +100,17 @@ export class BuildQueue {
         reason TEXT NOT NULL DEFAULT '',
         updated_at INTEGER NOT NULL
       );
+      -- The one job each rollout pilot may make, and what became of each of its calls and checks.
+      CREATE TABLE IF NOT EXISTS build_pilots (pilot TEXT PRIMARY KEY, job_id TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS build_pilot_steps (
+        id INTEGER PRIMARY KEY,
+        pilot TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        ms INTEGER,
+        outcome TEXT NOT NULL,
+        provider TEXT
+      );
     `);
   }
 
@@ -115,14 +128,20 @@ export class BuildQueue {
     }
   }
 
-  // source names the Telegram update, such as telegram:<bot>:<update id>.
-  enqueue(input: { source: string; ownerId: number; chatId: number; ask: string }, now: number): Enqueued {
+  // source names the Telegram update, such as telegram:<bot>:<update id>. With a
+  // pilot, the job is that pilot's one job: any later request finds it used, and no
+  // job waiting from another time is joined.
+  enqueue(input: { source: string; ownerId: number; chatId: number; ask: string }, now: number, pilot?: string): Enqueued {
     const hash = createHash("sha256").update(input.ask.toLowerCase()).digest("hex");
     return this.atomic<Enqueued>(() => {
       const mapped = this.db.prepare("SELECT job_id FROM build_updates WHERE source = ?").get(input.source);
       const same = mapped ? this.read(String(mapped.job_id)) : undefined;
       if (same) return { kind: "existing", job: same };
-      const live = this.db
+      if (pilot !== undefined) {
+        const used = this.db.prepare("SELECT job_id FROM build_pilots WHERE pilot = ?").get(pilot);
+        if (used) return { kind: "used", job: this.read(String(used.job_id))! };
+      }
+      const live = pilot === undefined && this.db
         .prepare(`SELECT ${COLUMNS} FROM build_jobs WHERE owner_id = ? AND ask_hash = ? AND state IN ('queued','running')`)
         .get(input.ownerId, hash);
       if (live) {
@@ -130,7 +149,7 @@ export class BuildQueue {
         return { kind: "existing", job: toJob(live) };
       }
       const waiting = Number(this.db.prepare("SELECT COUNT(*) AS n FROM build_jobs WHERE state = 'queued'").get()!.n);
-      if (waiting >= BUILD_LIMITS.waiting) return { kind: "full" };
+      if (pilot === undefined && waiting >= BUILD_LIMITS.waiting) return { kind: "full" };
       const id = `bj_${randomBytes(6).toString("hex")}`;
       this.db
         .prepare(
@@ -138,8 +157,14 @@ export class BuildQueue {
         )
         .run(id, input.ownerId, input.chatId, input.ask, hash, now);
       this.db.prepare("INSERT INTO build_updates (source, job_id) VALUES (?, ?)").run(input.source, id);
+      if (pilot !== undefined) this.db.prepare("INSERT INTO build_pilots (pilot, job_id) VALUES (?, ?)").run(pilot, id);
       return { kind: "queued", job: this.read(id)! };
     });
+  }
+
+  // Whether this Telegram update already came to a job.
+  handled(source: string): boolean {
+    return this.db.prepare("SELECT 1 FROM build_updates WHERE source = ?").get(source) !== undefined;
   }
 
   private read(id: string): Job | undefined {
@@ -154,10 +179,13 @@ export class BuildQueue {
   }
 
   // Starts the oldest waiting job if nothing runs and a start is left in the
-  // rolling day. A start counts from here on, whatever the job comes to.
-  claim(now: number): Claimed {
+  // rolling day. A start counts from here on, whatever the job comes to. With a
+  // pilot, only that pilot's job is started.
+  claim(now: number, pilot?: string): Claimed {
     return this.atomic<Claimed>(() => {
-      const next = this.db.prepare(`SELECT ${COLUMNS} FROM build_jobs WHERE state = 'queued' ORDER BY created_at, rowid LIMIT 1`).get();
+      const next = this.db
+        .prepare(`SELECT ${COLUMNS} FROM build_jobs WHERE state = 'queued' AND (? IS NULL OR id = (SELECT job_id FROM build_pilots WHERE pilot = ?)) ORDER BY created_at, rowid LIMIT 1`)
+        .get(pilot ?? null, pilot ?? null);
       if (!next) return { kind: "none" };
       if (this.db.prepare("SELECT 1 FROM build_jobs WHERE state = 'running'").get()) return { kind: "busy" };
       const starts = this.db
@@ -185,12 +213,23 @@ export class BuildQueue {
 
   // Takes one of the job's launcher calls, only while it is running. False when
   // the calls are used or the job was cancelled, and then no call is made.
-  takeCall(id: string): boolean {
+  takeCall(id: string, limit: number = BUILD_LIMITS.calls): boolean {
     return (
       this.db
         .prepare("UPDATE build_jobs SET calls = calls + 1 WHERE id = ? AND state = 'running' AND calls < ?")
-        .run(id, BUILD_LIMITS.calls).changes === 1
+        .run(id, limit).changes === 1
     );
+  }
+
+  // A pilot's job ends with its pilot: one still waiting or cut off is closed, so
+  // that turning the route on later can never start it. `current` is the pilot whose
+  // ticket this process holds, whose job the route itself looks after.
+  endPilots(current: string | undefined, now: number): void {
+    this.db
+      .prepare(
+        "UPDATE build_jobs SET state = 'stopped', reason = 'its pilot ended; not run again', finished_at = ?, ask = '', ask_hash = '' WHERE state IN ('queued','running') AND id IN (SELECT job_id FROM build_pilots WHERE pilot <> ?)",
+      )
+      .run(now, current ?? "");
   }
 
   // Only a running job ends this way: a cancelled one stays cancelled.
@@ -238,6 +277,8 @@ export class BuildQueue {
         this.db.prepare("DELETE FROM build_updates WHERE job_id = ?").run(id);
         this.db.prepare("DELETE FROM build_publications WHERE job_id = ?").run(id);
         this.db.prepare("DELETE FROM build_previews WHERE job_id = ?").run(id);
+        this.db.prepare("DELETE FROM build_pilot_steps WHERE pilot IN (SELECT pilot FROM build_pilots WHERE job_id = ?)").run(id);
+        this.db.prepare("DELETE FROM build_pilots WHERE job_id = ?").run(id);
         this.db.prepare("DELETE FROM build_jobs WHERE id = ?").run(id);
       }
       return ids;
