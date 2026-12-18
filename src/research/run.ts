@@ -82,6 +82,12 @@ function usable(results: SearchResult[]): SearchResult[] {
   });
 }
 
+// Where a page ended, without the scheme, a leading www or a closing slash.
+const sourceKey = (url: string) => {
+  const u = new URL(url);
+  return `${u.hostname.replace(/^www\./, "")}${u.pathname.replace(/\/$/, "")}${u.search}`;
+};
+
 const dayOf = (iso: string) => iso.slice(0, 10);
 
 function describe(page: OpenedPage, n: number, now: number): string {
@@ -114,10 +120,14 @@ function render(opened: OpenedPage[], failures: string[], read: Read | undefined
 export async function research(deps: ResearchDeps, request: Request, signal: AbortSignal): Promise<Outcome> {
   const now = deps.now();
   const named = withTopic(request.text, request.topic);
-  // A replacement is looked for by the failed source's own name, which is public: it is one of the sources the briefing lists.
-  const asked = publicQuery(request.failed && !named.toLowerCase().includes(request.failed.label.toLowerCase()) ? `${named} ${request.failed.label}` : named);
+  // A replacement is looked for by the failed source's site, which was saved only as a public https address;
+  // its label is whatever the owner chose to call it, so it is never sent.
+  const host = request.failed?.url ? siteOf(request.failed.url) : undefined;
+  const asked = publicQuery(host && !named.toLowerCase().includes(host) ? `${named} ${host}` : named);
   if ("refused" in asked) return { text: asked.refused, facts: [] };
   const query = asked.query;
+  // What a later follow-up is about: the subject as first asked, never a question stacked on it.
+  const subject = named === request.text ? query : (request.topic ?? query);
   let searches = 0;
   const answerLimit = (freeAt: number | undefined) => `I have used all ${RESEARCH_LIMITS.searchesPerWindow} searches for this month, so I did not look that up${freeAt ? `; the next one is free after ${stamp(freeAt)}` : ""}.`;
 
@@ -144,18 +154,39 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
     else if (more.stop && ranked.length === 0) return { text: more.stop, facts: [] };
   }
-  if (ranked.length === 0) return { text: `The search found no public page for “${query}”, so I have no answer.`, facts: [`${TOPIC_MARK} "${query}" (searched ${stamp(now)}; no result)`] };
+  if (ranked.length === 0) return { text: `The search found no public page for “${query}”, so I have no answer.`, facts: [`${TOPIC_MARK} "${subject}" (searched ${stamp(now)}; no result)`] };
 
-  // The three best-ranked pages are opened together, each once; a failure is reported and none is retried.
-  const chosen = ranked.slice(0, RESEARCH_LIMITS.fetchesPerTurn);
-  const settled = await Promise.all(chosen.map((result) => openPage(deps.page, deps.resolve, result.url, now, signal)));
+  // Two pages are opened first, together. The third is kept back: after a failure it goes to an official alternative the
+  // second search finds, and with no failure it is the next-best page. A failure is reported and nothing is retried.
   const opened: OpenedPage[] = [];
   const failures: string[] = [];
-  settled.forEach((result, at) => {
-    if ("page" in result) opened.push(result.page);
-    else failures.push(`${new URL(chosen[at]!.url).hostname}: ${result.failed}`);
-  });
+  const tried = new Set<string>();
+  const openBatch = async (list: SearchResult[]) => {
+    for (const result of list) tried.add(result.url);
+    const settled = await Promise.all(list.map((result) => openPage(deps.page, deps.resolve, result.url, deps.now, signal)));
+    let failed = 0;
+    settled.forEach((result, at) => {
+      if ("page" in result) {
+        // Two addresses that end on one page are one source, not two that agree.
+        const key = sourceKey(result.page.url);
+        if (opened.some((page) => sourceKey(page.url) === key)) return;
+        opened.push(result.page);
+      } else {
+        failed++;
+        failures.push(`${new URL(list[at]!.url).hostname}: ${result.failed}`);
+      }
+    });
+    return failed;
+  };
+  const failedFirst = await openBatch(ranked.slice(0, RESEARCH_LIMITS.fetchesPerTurn - 1));
+  if (failedFirst > 0 && searches < RESEARCH_LIMITS.searchesPerTurn) {
+    const more = await run(`${query} official`);
+    if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
+  }
+  const rest = ranked.filter((result) => !tried.has(result.url)).slice(0, RESEARCH_LIMITS.fetchesPerTurn - tried.size);
+  if (rest.length > 0) await openBatch(rest);
 
+  const done = deps.now();
   const note: string[] = [];
   if (request.failed) note.push(`These are suggestions only: I changed nothing${request.failed.url ? ` about ${request.failed.label}` : ""}. To replace a saved source, say so plainly.`);
   const sameSite = request.failed?.url ? opened.filter((page) => siteOf(page.url) === siteOf(request.failed!.url!)) : [];
@@ -163,7 +194,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
 
   let read: Read | undefined;
   if (deps.read && opened.length > 0) {
-    const evidence = buildEvidence(query, opened, now);
+    const evidence = buildEvidence(query, opened, done);
     try {
       read = verifyReading(parseReaderOutput(await deps.read(evidence.text, signal)), evidence);
     } catch (err) {
@@ -171,11 +202,13 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
       note.push(`The reader could not be used (${err instanceof Error ? err.message : "it failed"}), so there is no written answer.`);
     }
   }
-  // When no page carries a date, or all are old, the answer says so beside its sources.
-  if (opened.length > 0 && opened.every((page) => !page.published)) note.push("No page gives a publication date, so I cannot say how current this is.");
-  else if (opened.length > 0 && opened.every((page) => page.published && now - Date.parse(page.published) > RESEARCH_LIMITS.staleMs)) note.push("Every page with a date is more than 3 days old, so this may be out of date.");
+  // The freshness note is about the pages the answer stands on: those it cites, or all that opened when it states nothing.
+  const cited = read ? [...new Set([...read.claims, ...read.conflicts].flatMap((claim) => claim.pages))].map((n) => opened[n - 1]!) : [];
+  const standing = cited.length > 0 ? cited : opened;
+  if (standing.length > 0 && standing.every((page) => !page.published)) note.push("No page gives a publication date, so I cannot say how current this is.");
+  else if (standing.length > 0 && standing.every((page) => page.published && done - Date.parse(page.published) > RESEARCH_LIMITS.staleMs)) note.push("Every page with a date is more than 3 days old, so this may be out of date.");
 
-  const facts = [`${TOPIC_MARK} "${query}" (retrieved ${stamp(now)})`, ...opened.map((page) => `"${page.title || new URL(page.url).hostname}" (${page.published ? `published ${dayOf(page.published)}` : "undated"}) ${page.url}`)];
+  const facts = [`${TOPIC_MARK} "${subject}" (retrieved ${stamp(done)})`, ...opened.map((page) => `"${page.title || new URL(page.url).hostname}" (${page.published ? `published ${dayOf(page.published)}` : "undated"}) ${page.url}`)];
   const mode = deps.read ? "excerpts" : "metadata";
-  return { text: render(opened, failures, read, mode, note, now), facts };
+  return { text: render(opened, failures, read, mode, note, done), facts };
 }

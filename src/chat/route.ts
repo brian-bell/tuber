@@ -91,8 +91,17 @@ function asksToLookUp(text: string, replying = false): boolean {
 // route rules above are: a message sorted the wrong way is answered by the chat, which says what it cannot check.
 const QUESTION = /^(?:what|what's|whats|who|when|where|why|how|is|are|was|were|does|do|did|has|have|can|will|any|which|show|tell|give)\b|\?\s*$/i;
 const CREATIVE = /^(?:write|draft|compose|translate|summari[sz]e|rewrite|explain|code|implement|fix|debug|refactor|generate)\b/i;
-const CURRENT_FACT = /\b(?:weather|forecast|temperature|rain(?:ing)?|snow(?:ing)?|score[sd]?|standings|fixtures?|kick-?off|who (?:won|is winning|scored)|did (?:the )?[\w. ]{2,30} (?:win|lose|play)|(?:game|match|race|fight) (?:today|tonight|tomorrow|now|result)|news|headlines?|breaking|outage|incident|status page|exchange rate|stock price|share price|election results?)\b/i;
-const NOW_WORDS = /\b(?:right now|currently|at the moment|as of now|still|latest|newest|up to date)\b/i;
+// Subjects that are about now whenever they are asked about, and subjects that are about now only with a time beside them:
+// "what is the weather in Boston?" is a lookup, "at what temperature does water boil?" is not, and "what time does the
+// Louvre close today?" is one because of "today".
+const LIVE_TOPIC = /\b(?:weather|forecast|scores?|standings|who (?:won|is winning|scored)|did (?:the )?[\w. ]{2,30} (?:win|lose|play)|news|headlines?|breaking|outage|status page|exchange rate|stock price|share price|election results?|kick-?off)\b/i;
+const SOFT_TOPIC = /\b(?:temperature|rain(?:ing)?|snow(?:ing)?|incident|fixtures?|(?:game|match|race|fight)(?: result)?)\b/i;
+const TIME_ANCHOR = /\b(?:today|tonight|tomorrow|yesterday|last night|right now|currently|at the moment|as of now|this (?:morning|afternoon|evening|week|weekend)|still|latest|newest|up to date)\b/i;
+// "why does it rain" and "how does a forecast work" ask for an explanation, which stays with the chat.
+const EXPLAINER = /^(?:why|how (?:do|does|did)|what causes|explain)\b/i;
+// What is about the owner is not public: "what should I eat today?" or "when does my flight leave?".
+const PERSONAL = /\b(?:i|i'm|i'll|my|we|our)\b/i;
+const CURRENT_FACT = new RegExp(`${LIVE_TOPIC.source}|${SOFT_TOPIC.source}`, "i");
 const IS_DOWN = /\b(?:is|are|was|were)\b.{1,40}\b(?:down|up|working|resolved|fixed|back up|unavailable|degraded)\b/i;
 const EXPLICIT_SEARCH = /\b(?:search (?:the )?(?:web|online|internet|for)|look (?:it|that|this|them)? ?up online|google (?:it|that|this|for)|find (?:me )?(?:an? |the )?(?:official |new |current |working |replacement )+(?:link|page|site|url|feed|address)|official (?:link|page|site|feed))\b/i;
 
@@ -103,14 +112,19 @@ export function asksForCurrent(raw: string, replying = false): boolean {
   if (BRIEFING_WORD.test(said) || READING_OR_LINK.test(said)) return false;
   // In a reply "now" and "still" are about what was replied to, so a reply needs a fact that changes.
   if (replying && !CURRENT_FACT.test(said) && !IS_DOWN.test(said)) return false;
-  if (CURRENT_FACT.test(said) && QUESTION.test(said)) return true;
+  const asking = QUESTION.test(said);
+  const anchored = TIME_ANCHOR.test(said);
+  if (asking && LIVE_TOPIC.test(said) && (anchored || !EXPLAINER.test(said))) return true;
+  if (asking && SOFT_TOPIC.test(said) && anchored) return true;
   // "is it fixed now?" names nothing: only after a lookup, which gives it a topic, is it a question to search.
-  if (IS_DOWN.test(said) && QUESTION.test(said) && terms(said).length >= 2) return true;
-  return NOW_WORDS.test(said) && QUESTION.test(said) && asksAboutThings(said);
+  if (IS_DOWN.test(said) && asking && terms(said).length >= 2) return true;
+  // A time word with a subject of its own: "what time does the Louvre close today?", but not "what day is it today?".
+  return asking && anchored && !EXPLAINER.test(said) && !PERSONAL.test(said) && terms(said.replace(new RegExp(`${TIME_ANCHOR.source}|\\b(?:day|date|time|week|month|year)\\b`, "gi"), " ")).length >= 1;
 }
 
-// "what is the latest iPhone?" names a thing; "what is the latest?" names none.
-const asksAboutThings = (said: string): boolean => terms(said.replace(NOW_WORDS, " ")).length >= 1;
+// Whether a message is one for a public lookup: it asks about something that changes, or it is a bare follow-up
+// ("is it fixed now?") to the exchange just before it, whose lookup left `topic`.
+export const asksForLookup = (raw: string, replying: boolean, topic: string | undefined): boolean => asksForCurrent(raw, replying) || (topic !== undefined && isFollowUp(raw));
 
 export function isOperational(raw: string, names: string[] = [], replying = false): boolean {
   const text = plain(raw);
@@ -125,7 +139,7 @@ export function isOperational(raw: string, names: string[] = [], replying = fals
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[QUESTION, CREATIVE, CURRENT_FACT, NOW_WORDS, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK].map(String),
+  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK].map(String),
   String(terms), [...STOP].sort().join(" "),
-  ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, asksForCurrent, asksAboutThings, isFollowUp].map(String),
+  ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, asksForCurrent, asksForLookup, isFollowUp].map(String),
 ].join("\n");

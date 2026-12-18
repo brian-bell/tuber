@@ -3,6 +3,7 @@
 // follows the page's instructions; the text is data for code and, in excerpts mode, for the reader.
 import { parseHTML } from "linkedom";
 import { assertPublic, type ProbeDeps } from "../briefings/probe.js";
+import { parseFeed } from "../briefings/readers.js";
 import type { Fetch } from "../repair/browser.js";
 
 export interface OpenedPage {
@@ -24,8 +25,12 @@ const BLOCKS = "p,li,h1,h2,h3,h4,h5,h6,tr,td,th,dd,dt,div,section,article,br,blo
 
 const clean = (text: string) => text.replace(/[\u00a0\s]+/g, " ").trim();
 
-// A date a page gives for itself, read from the places publishers put it. The first that parses, is not in the future and is
-// not before 1990 is used; the page's own claim, not a check.
+// A date a page gives for itself, read from the places publishers name as the publication date: article meta tags,
+// JSON-LD and a time element marked as published. A bare time element is not one, since pages show many times
+// (an update, a forecast hour). The first that parses, is not in the future and is not before 1990 is used; it is the
+// page's own claim, not a check.
+const TIME_PUBLISHED = 'time[itemprop="datePublished"],time[pubdate],time.published,time.entry-date,time.dt-published';
+
 function publishedOf(document: Document, now: number): string | undefined {
   const candidates: string[] = [];
   for (const name of ["article:published_time", "og:article:published_time", "datePublished", "date", "dc.date", "dcterms.created", "pubdate", "publish-date", "parsely-pub-date"]) {
@@ -36,10 +41,10 @@ function publishedOf(document: Document, now: number): string | undefined {
   for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
     for (const match of (script.textContent ?? "").matchAll(/"datePublished"\s*:\s*"([^"]+)"/g)) candidates.push(match[1]!);
   }
-  for (const time of document.querySelectorAll("time[datetime]")) candidates.push(time.getAttribute("datetime") ?? "");
+  for (const time of document.querySelectorAll(TIME_PUBLISHED)) candidates.push(time.getAttribute("datetime") ?? "");
   for (const raw of candidates) {
     const at = Date.parse(raw.trim());
-    if (Number.isFinite(at) && at <= now + 86_400_000 && at >= Date.parse("1990-01-01")) return new Date(at).toISOString();
+    if (Number.isFinite(at) && at <= now && at >= Date.parse("1990-01-01")) return new Date(at).toISOString();
   }
   return undefined;
 }
@@ -62,11 +67,25 @@ export function readHtml(html: string, now: number): Omit<OpenedPage, "url" | "r
 }
 
 const TEXT = new Set(["text/html", "application/xhtml+xml", "text/plain"]);
+const FEED = new Set(["application/rss+xml", "application/atom+xml", "application/xml", "text/xml", "application/rdf+xml"]);
 
-// The page is opened only after its address is judged, and the address it ended on is judged again.
-export async function openPage(fetchPage: Fetch, resolve: ProbeDeps["resolve"], address: string, now: number, signal: AbortSignal): Promise<Opened> {
+// A feed is read with the parser the briefings use; what it yields is each entry's title, date and start of text.
+function readFeed(body: string, base: string): Omit<OpenedPage, "url" | "retrievedAt"> | undefined {
+  const items = parseFeed(body.slice(0, 2_000_000), base);
+  if (items.length === 0) return undefined;
+  const dates = items.flatMap((item) => (item.date ? [Date.parse(item.date)] : [])).filter(Number.isFinite);
+  const title = /<title[^>]*>([^<]{1,160})<\/title>/i.exec(body)?.[1]?.trim() ?? "";
+  return {
+    title,
+    passages: items.slice(0, 20).map((item) => clean(`${item.title}${item.date ? ` (${item.date.slice(0, 10)})` : ""}${item.text ? `: ${item.text.slice(0, 200)}` : ""}`)),
+    ...(dates.length > 0 ? { published: new Date(Math.max(...dates)).toISOString() } : {}),
+  };
+}
+
+// The page is opened only after its address is judged, and the address it ended on is judged again. Every wait,
+// the name lookups included, ends when the signal does; the service is told to stop with it.
+export async function openPage(fetchPage: Fetch, resolve: ProbeDeps["resolve"], address: string, now: () => number, signal: AbortSignal): Promise<Opened> {
   try {
-    await assertPublic(address, { resolve });
     const raced = <T,>(work: Promise<T>) =>
       Promise.race([
         work,
@@ -75,13 +94,19 @@ export async function openPage(fetchPage: Fetch, resolve: ProbeDeps["resolve"], 
           signal.addEventListener("abort", () => reject(signal.reason), { once: true });
         }),
       ]);
-    const page = await raced(fetchPage(address));
-    await assertPublic(page.url, { resolve });
+    await raced(assertPublic(address, { resolve }));
+    const page = await raced(fetchPage(address, signal));
+    const retrievedAt = now();
+    await raced(assertPublic(page.url, { resolve }));
     if (page.status >= 400) return { failed: `it answered HTTP ${page.status}` };
-    if (!TEXT.has(page.contentType)) return { failed: "it is not a web page" };
-    const read = page.contentType === "text/plain" ? { title: "", passages: page.body.split("\n").map(clean).filter((line) => line.length >= MIN_PASSAGE).slice(0, MAX_PASSAGES) } : readHtml(page.body, now);
+    let read: Omit<OpenedPage, "url" | "retrievedAt"> | undefined;
+    if (FEED.has(page.contentType)) {
+      read = readFeed(page.body, page.url);
+      if (!read) return { failed: "it is not a feed or a web page" };
+    } else if (!TEXT.has(page.contentType)) return { failed: "it is not a web page" };
+    else read = page.contentType === "text/plain" ? { title: "", passages: page.body.split("\n").map(clean).filter((line) => line.length >= MIN_PASSAGE).slice(0, MAX_PASSAGES) } : readHtml(page.body, retrievedAt);
     if (read.passages.length === 0) return { failed: "it had no readable text" };
-    return { page: { url: page.url, retrievedAt: now, ...read } };
+    return { page: { url: page.url, retrievedAt, ...read } };
   } catch (err) {
     if (signal.aborted) throw err;
     return { failed: err instanceof Error ? err.message.split("\n")[0]!.slice(0, 160) : "it could not be opened" };

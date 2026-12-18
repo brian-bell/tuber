@@ -12,7 +12,7 @@ the tests; `npm run build` only builds.
 - Article and transcript text never passes through a model, and nothing invents
   it. The exceptions are the current-question reader below and captions burned into a video, which a model reads from
   frames, with no tools, and the staged item says so.
-- Briefing sources are the one other text a model reads: the briefings' writer
+- Briefing sources are, with current-question pages below, the only fetched text a model reads: the briefings' writer
   gets the excerpts code fetched from the listed sources, with no tools, and
   returns JSON that cites item numbers. Code checks every link, version, date and
   advisory ID against the fetched items before anything is sent, and links come
@@ -48,11 +48,13 @@ the tests; `npm run build` only builds.
   Lookups (`latest_version`, `release_notes`, `advisories`) are answered as code
   wrote them; the tool route's model sees only identifiers, titles, versions, dates and links.
 - yt-dlp, Deno and ffmpeg run with no token or key in their environment.
-- Chat has two routes. A message that may ask Tuber to act or look up a project goes
+- Chat has three routes. A message that may ask Tuber to act or look up a project goes
   first to the tool route, whose model sees only that one message: no earlier turn,
-  briefing text or confirmation. When that model calls no tool, the same message goes
-  on to the lookup, when search is on and it asks about something that changes, and
-  otherwise to the chat route. Every other message goes there directly. The chat route's model
+  briefing text or confirmation. When that model calls no tool, or the message never
+  went there, it goes on to the lookup if search is on and a typed message asks about
+  something that changes (or is a bare follow-up to the exchange just before it, or to
+  the answer it replies to), and otherwise to the chat route. A stable explanation
+  stays with the chat route. The chat route's model
   has no tools and sees only recalled context that code chose: the recent exchanges
   and the newest delivered briefing, with up to two older ones the conversation asked about (their claims and recorded source outcomes, never
   fetched bodies), each with when it was observed, at most 8 KiB; code names only what

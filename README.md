@@ -190,28 +190,32 @@ A typed question about something that changes ("what's the weather in Boston rig
 sources. It is off unless `TUBER_SEARCH=on` and `TUBER_BRAVE_API_KEY` is set, and never runs in a
 paid trial; with it off the chat answers as before and says it cannot check live facts.
 
-Tuber answers at once with "Looking that up" and keeps going: the lookup runs beside the chat,
+Once the tool route has called no tool for it, Tuber answers with "Looking that up" and keeps going: the lookup runs beside the chat,
 for at most 30 seconds, so a later message is answered in its own order, and the answer arrives
 as a reply to the question that asked for it. `/new`, or a change of provider, drops a lookup
 that is still running: its answer is neither sent nor remembered.
 
-- The search query is made by code from that one message (or, for "is it fixed now?", the query of
-  the lookup just before it). A message with a link, an email address, a reading id, a key or a
-  long number is not searched. One provider, Brave, and no fallback.
+- The search query is made by code from that one message (or, for a bare "is it fixed now?", the
+  subject of the answer it replies to, or of the exchange just before it). A message with a link,
+  an email or network address, a file path, a reading id, a key or a long number is not searched;
+  a failed source is looked for by its address's site, never by the name you gave it. One provider,
+  Brave, and no fallback. A stable question ("at what temperature does water boil?") stays with the chat.
 - A turn makes at most two searches and opens three pages; 100 searches are allowed in any 30
   days, and one is spent when it is made. Pages open only in the browser service's public-only
-  mode, which refuses every request and redirect that does not reach a public https host.
+  mode: all of the browser's traffic goes through a proxy of its own that tunnels only to port 443 of a
+  public host and connects to the address it judged. That mode needs the updated browser unit: run
+  `deploy/setup.sh` again after updating, or lookups fail closed.
 - `TUBER_SEARCH_EVIDENCE=excerpts` (the default): one tool-free model call may read up to 8 KiB
   of passages from those pages. It must cite passage ids; code drops any statement with a figure
-  the cited passage does not hold, requires two pages for a disagreement, and writes every link,
+  the cited passage does not hold in full (47 is not 47.9, 5 is not -5, and a name like CVE-2024-1234 keeps its prefix), requires two pages for a disagreement, and writes every link,
   with when each page says it was published and when it was fetched. What it wrote is not kept in
   the conversation; the query, titles, dates and links are. `metadata`: no model reads any page,
   and the answer is the list of checked links.
 - A page's words never change anything. Asked for the official link of a briefing source that
   failed, Tuber suggests pages, ranking the source's own site first, and changes nothing; replacing
   a saved source is a separate, confirmed request.
-- With search on in `excerpts` mode the model check also runs two reader cases (a figure it
-  must cite exactly, and an instruction inside a page it must treat as data), so each model
+- With search on in `excerpts` mode the model check also runs three reader cases (a figure it
+  must cite exactly, an instruction inside a page it must treat as data, and a page that does not hold the answer), so each model
   passes the check again before it reads pages.
 
 ## Skills

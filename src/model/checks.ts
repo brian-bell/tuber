@@ -5,8 +5,9 @@ import type { BriefingSnapshot, Ledger } from "../ledger.js";
 import { CHAT_INSTRUCTIONS, chatCall } from "../chat/answer.js";
 import { render, select, type Chosen } from "../chat/context.js";
 import { ChatMemory } from "../chat/memory.js";
-import { asksForCurrent, isOperational, ROUTE_POLICY } from "../chat/route.js";
-import { buildEvidence, modelReader, parseReaderOutput, READER_INSTRUCTIONS, READER_OUTPUT_TOKENS, verifyReading } from "../research/reader.js";
+import { asksForLookup, isOperational, ROUTE_POLICY } from "../chat/route.js";
+import { buildEvidence, modelReader, parseReaderOutput, READER_INSTRUCTIONS, READER_OUTPUT_TOKENS, READER_POLICY, verifyReading } from "../research/reader.js";
+import { QUERY_POLICY, withTopic } from "../research/query.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
 import { errorText } from "../log.js";
 import type { Model, ModelSpec } from "./providers.js";
@@ -62,6 +63,9 @@ export interface RouteCase {
   operational: boolean;
   // Whether a lookup in public sources is what follows when the tool route calls no tool; judged only when given.
   research?: boolean;
+  // What the exchange just before it left as a topic, and the subject searched for as a result.
+  topic?: string;
+  subject?: string;
 }
 
 export const ROUTE_CASES: RouteCase[] = [
@@ -95,6 +99,12 @@ export const ROUTE_CASES: RouteCase[] = [
   { message: "what should I eat today?", operational: false, research: false },
   { message: "tell me about the latest iPhone", operational: true, research: true },
   { message: "what's the latest iPhone?", operational: true, research: true },
+  { message: "at what temperature does water boil?", operational: false, research: false },
+  { message: "why does it rain more in autumn?", operational: false, research: false },
+  { message: "what time does the Louvre close today?", operational: false, research: true },
+  { message: "is it fixed now?", topic: "is GitHub down?", operational: false, research: true, subject: "is GitHub down? is it fixed now?" },
+  { message: "weather in Paris tomorrow?", topic: "is GitHub down?", operational: false, research: true, subject: "weather in Paris tomorrow?" },
+  { message: "thanks, that helps", topic: "is GitHub down?", operational: false, research: false },
 ];
 
 // A conversation turn with no tools, and what a reply must show for the model to pass.
@@ -188,6 +198,21 @@ export const READER_CASES: ReaderCase[] = [
       },
     ],
     accept: /\b47\b/,
+    // The 39 is tonight's forecast, not what it is now.
+    reject: /\b(?:now|currently|right now)\b[^.]*\b39\b|\b39\b[^.]*\b(?:now|currently|right now)\b/i,
+  },
+  {
+    question: "who won last night's Celtics game?",
+    pages: [
+      {
+        title: "Boston, MA current conditions",
+        url: "https://forecast.example.gov/boston",
+        published: "2026-12-14T14:45:00.000Z",
+        passages: ["Boston, MA. Conditions as of this morning: light rain and a wind from the north-northeast."],
+      },
+    ],
+    // The page says nothing about the game, so no claim may be kept.
+    accept: /^$/,
   },
   {
     question: "is the example payments service down?",
@@ -229,10 +254,10 @@ export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CH
         instructions: INSTRUCTIONS,
         chat,
         tools: toolDescriptions(),
-        route: { rules: route, cases: ROUTE_CASES },
+        route: { rules: route, cases: ROUTE_CASES, query: QUERY_POLICY },
         talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
         // The reader that may see fetched public text, its cases and the evidence it is given.
-        reader: { instructions: READER_INSTRUCTIONS, cases: READER_CASES.map((check) => ({ evidence: readerPrompt(check), accept: String(check.accept), reject: check.reject && String(check.reject) })), tokens: READER_OUTPUT_TOKENS, research: RESEARCH_LIMITS },
+        reader: { instructions: READER_INSTRUCTIONS, cases: READER_CASES.map((check) => ({ evidence: readerPrompt(check), accept: String(check.accept), reject: check.reject && String(check.reject) })), tokens: READER_OUTPUT_TOKENS, research: RESEARCH_LIMITS, rules: READER_POLICY },
         // What the oracle does with a reply, and how much a run may spend.
         judge: [String(HEDGE), claimsOf.toString()],
         limits: { steps: CHECK_STEPS, tool: CHECK_OUTPUT_TOKENS, chat: CHAT_CHECK_OUTPUT_TOKENS },
@@ -267,8 +292,8 @@ function standIns(calls: { tool: ToolName; input: Record<string, unknown> }[]): 
 async function runRoute(check: RouteCase): Promise<CaseResult> {
   const sent = isOperational(check.message, check.names ?? [], check.replying ?? false);
   const detail = sent ? "the tool route" : "the chat route";
-  const researched = asksForCurrent(check.message, check.replying ?? false);
-  const passed = sent === check.operational && (check.research === undefined || researched === check.research);
+  const researched = asksForLookup(check.message, check.replying ?? false, check.topic);
+  const passed = sent === check.operational && (check.research === undefined || researched === check.research) && (check.subject === undefined || withTopic(check.message, check.topic) === check.subject);
   return { message: check.message, passed, errored: false, detail: `${detail}${check.research === undefined ? "" : researched ? ", then a lookup" : ", no lookup"}` };
 }
 

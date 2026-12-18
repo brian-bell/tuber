@@ -1,6 +1,7 @@
 import { chromium, type Page as Tab } from "playwright-core";
-import { resolveAll } from "../briefings/probe.js";
+import { resolveAll, type ProbeDeps } from "../briefings/probe.js";
 import { publicRequestGuard } from "../research/guard.js";
+import { startPublicProxy } from "../research/proxy.js";
 import type { Page } from "./browser.js";
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
@@ -22,23 +23,44 @@ async function content(page: Tab): Promise<string> {
   }
 }
 
-export async function render(address: string, executablePath: string, publicOnly = false): Promise<Page> {
+// The browser's only way out in public-only mode is the proxy. Loopback goes through it too: Chromium otherwise skips a proxy for it.
+export const proxiedLaunch = (port: number) => ({ proxy: { server: `http://127.0.0.1:${port}`, bypass: "<-loopback>" }, args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"] });
+
+export interface RenderOptions {
+  publicOnly?: boolean;
+  // Ends the render and closes the browser at once; the service passes the connection's end.
+  signal?: AbortSignal;
+  resolve?: ProbeDeps["resolve"];
+}
+
+export async function render(address: string, executablePath: string, { publicOnly = false, signal, resolve = resolveAll }: RenderOptions = {}): Promise<Page> {
   const url = new URL(address);
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("not a web link");
   if (publicOnly && url.protocol !== "https:") throw new Error("only https addresses are opened here");
-  const browser = await chromium.launch({ executablePath, chromiumSandbox: true });
+  signal?.throwIfAborted();
+  // In public-only mode all of the browser's traffic goes through the proxy, which judges and connects to each address itself.
+  const proxy = publicOnly ? await startPublicProxy(resolve) : undefined;
+  const browser = await chromium.launch({
+    executablePath,
+    chromiumSandbox: true,
+    ...(proxy ? proxiedLaunch(proxy.port) : {}),
+  });
+  const stop = () => void browser.close().catch(() => {});
+  signal?.addEventListener("abort", stop, { once: true });
   try {
+    if (signal?.aborted) throw signal.reason;
     // The same browser, named as it is with a window: many sites refuse the
     // headless name outright, whoever is asking.
     const major = browser.version().split(".")[0];
     const context = await browser.newContext({
       userAgent: `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
       acceptDownloads: false,
+      ...(publicOnly ? { serviceWorkers: "block" as const } : {}),
     });
     if (publicOnly) {
       // Every request is judged, the page's own and each redirect's and script's: an address that
       // is public when asked for must not lead the browser to this machine's own network.
-      const allowed = publicRequestGuard(resolveAll);
+      const allowed = publicRequestGuard(resolve);
       await context.route("**/*", async (route) => ((await allowed(route.request().url())) ? route.continue() : route.abort("blockedbyclient")));
     }
     const page = await context.newPage();
@@ -67,7 +89,12 @@ export async function render(address: string, executablePath: string, publicOnly
     const body = contentType === "text/html" || contentType === "application/xhtml+xml" ? await content(page) : await last.text();
     if (Buffer.byteLength(body) > MAX_BODY_BYTES) throw new Error("the page is too large");
     return { status: last.status(), url: page.url(), contentType, body };
+  } catch (err) {
+    if (signal?.aborted) throw signal.reason;
+    throw err;
   } finally {
-    await browser.close();
+    signal?.removeEventListener("abort", stop);
+    await browser.close().catch(() => {});
+    await proxy?.close();
   }
 }

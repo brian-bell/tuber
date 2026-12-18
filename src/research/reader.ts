@@ -114,20 +114,20 @@ export function parseReaderOutput(text: string): ReaderOutput {
   return parsed.data;
 }
 
-const FIGURE = /\d+(?:[.,:/]\d+)*/g;
+// A signed or decimal number, a time, a date or a score, taken whole: 47 is not 47.9 and 5 is not -5.
+const FIGURE = /(?:(?<=^|[\s(])[-+])?\d+(?:[.,:/]\d+)*/g;
+// A name that carries both letters and digits (v1.90.0, CVE-2024-1234, S3) must stand in the passage whole, prefix included.
+const IDENTIFIER = /[A-Za-z][\w.-]*\d[\w.-]*|\d[\w.-]*[A-Za-z][\w.-]*/g;
 const normal = (text: string) => text.replace(/[\u2212\u2013]/g, "-").replace(/\u00a0/g, " ");
 const ADDRESS = /https?:\/\/|www\.|\b[a-z0-9-]+\.(?:com|org|net|io|dev|gov|edu)\b/i;
+const figures = (text: string) => (normal(text).match(FIGURE) ?? []).map((figure) => figure.replace(/(?<=\d),(?=\d{3}(?!\d))/g, ""));
+const identifiers = (text: string) => (normal(text).match(IDENTIFIER) ?? []).map((id) => id.replace(/[.-]+$/, "").toLowerCase());
 
-// Every number, score, time and date in a claim must stand in the passages it cites, as a whole figure.
+// Every number, score, time, date and identifier in a claim must stand in the passages it cites, whole.
 function grounded(text: string, cited: string): boolean {
-  const source = normal(cited);
-  const bare = source.replace(/(?<=\d),(?=\d{3})/g, "");
-  for (const figure of normal(text).match(FIGURE) ?? []) {
-    const escaped = figure.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-    const found = new RegExp(`(?<![\\d])${escaped}(?![\\d])`);
-    if (!found.test(source) && !found.test(bare)) return false;
-  }
-  return true;
+  const figureHeld = new Set(figures(cited));
+  const identifierHeld = new Set(identifiers(cited));
+  return figures(text).every((figure) => figureHeld.has(figure)) && identifiers(text).every((id) => identifierHeld.has(id));
 }
 
 function check(raw: { text: string; spans: string[] }, evidence: Evidence, distinct: number): Checked | undefined {
@@ -175,3 +175,6 @@ export function modelReader(model: Model, tally?: { input: number; output: numbe
     return result.text;
   };
 }
+
+// Part of the check set's version: the rules that keep a claim, with the code that applies them.
+export const READER_POLICY = [FIGURE, IDENTIFIER, ADDRESS, READER_INSTRUCTIONS].map(String).concat([figures, identifiers, grounded, check, verifyReading, parseReaderOutput, buildEvidence].map(String)).join("\n");

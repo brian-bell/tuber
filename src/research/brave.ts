@@ -4,10 +4,7 @@
 import { USER_AGENT } from "../sources/web.js";
 
 export interface SearchResult {
-  title: string;
   url: string;
-  // When the provider says the page was published, as it says it.
-  age?: string;
 }
 
 export type Search = (query: string, signal: AbortSignal) => Promise<SearchResult[]>;
@@ -22,11 +19,13 @@ export function braveSearch(key: string, send: typeof fetch = fetch): Search {
     const url = `${ENDPOINT}?${new URLSearchParams({ q: query, count: String(RESULTS_ASKED), safesearch: "moderate", text_decorations: "false" })}`;
     let res: Response;
     try {
-      res = await send(url, { headers: { accept: "application/json", "x-subscription-token": key, "user-agent": USER_AGENT }, signal });
+      res = await send(url, { headers: { accept: "application/json", "x-subscription-token": key, "user-agent": USER_AGENT }, signal, redirect: "manual" });
     } catch (err) {
       if (signal.aborted) throw err;
       throw new SearchError("the search provider did not answer");
     }
+    // The key travels in a header that fetch would send on to another origin; a redirect from this fixed address is a failure.
+    if (res.status >= 300 && res.status < 400) throw new SearchError("the search provider answered with a redirect");
     if (res.status === 401 || res.status === 403) throw new SearchError("the search provider refused the key");
     if (res.status === 429) throw new SearchError("the search provider says its limit is used up");
     if (!res.ok) throw new SearchError(`the search provider answered HTTP ${res.status}`);
@@ -39,8 +38,7 @@ export function braveSearch(key: string, send: typeof fetch = fetch): Search {
     const rows = (body as { web?: { results?: unknown } })?.web?.results;
     if (!Array.isArray(rows)) return [];
     return rows.flatMap((row: Record<string, unknown>) => {
-      if (typeof row?.url !== "string" || typeof row.title !== "string") return [];
-      return [{ title: row.title.replace(/\s+/g, " ").trim().slice(0, 200), url: row.url, ...(typeof row.age === "string" ? { age: row.age.slice(0, 40) } : {}) }];
+      return typeof row?.url === "string" ? [{ url: row.url }] : [];
     });
   };
 }

@@ -18,7 +18,7 @@ import { factsReply, savedFacts } from "./chat/facts.js";
 import { pickOffered, render, select, terms } from "./chat/context.js";
 import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
-import { asksForCurrent, isOperational } from "./chat/route.js";
+import { asksForLookup, isOperational } from "./chat/route.js";
 import { runTurn, type AgentDeps } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
@@ -36,7 +36,7 @@ import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
 import { trialFetch } from "./trial.js";
 import { braveSearch, type Search } from "./research/brave.js";
 import { RESEARCH_LIMITS } from "./research/limits.js";
-import { isFollowUp, topicOf } from "./research/query.js";
+import { topicOf } from "./research/query.js";
 import { modelReader } from "./research/reader.js";
 import { research } from "./research/run.js";
 
@@ -456,15 +456,20 @@ export class Bot {
     if (!typed || !this.searching) return undefined;
     const { ledger } = this.deps;
     const chatId = message.chat.id;
-    const topic = topicOf(this.memory.turns(chatId, this.now, message.message_id).map((turn) => turn.reply));
     const replying = message.reply_to_message !== undefined;
-    if (!asksForCurrent(text, replying) && !(topic && isFollowUp(text))) return undefined;
+    // A follow-up is about the answer replied to, or else the exchange just before it; never one further back.
+    const turns = this.memory.turns(chatId, this.now, message.message_id);
+    const basis = replying ? turns.find((turn) => turn.replyMessage === message.reply_to_message!.message_id) : turns.at(-1);
+    const topic = basis ? topicOf([basis.reply]) : undefined;
+    if (!asksForLookup(text, replying, topic)) return undefined;
     if (this.lookup) return { text: "I am still looking something up for you. Ask again once it answers." };
     // A reply to a briefing whose source failed is a question about replacing that source.
     const snapshot = replying ? ledger.snapshots(chatId, scope, new Date(this.now - 7 * 86_400_000).toISOString()).find((held) => held.messageId === message.reply_to_message!.message_id || held.ids?.includes(message.reply_to_message!.message_id)) : undefined;
     const words = terms(text);
     const broken = snapshot?.sources.filter((source) => source.status !== "read") ?? [];
-    const named = broken.find((source) => terms(`${source.id} ${source.label}`).some((word) => words.includes(word))) ?? (broken.length === 1 ? broken[0] : undefined);
+    const matching = broken.filter((source) => terms(`${source.id} ${source.label}`).some((word) => words.includes(word)));
+    if (matching.length > 1) return { text: `More than one source failed that fits: ${matching.map((source) => source.label).join(", ")}. Which one do you mean?` };
+    const named = matching[0] ?? (broken.length === 1 ? broken[0] : undefined);
     const failed = named ? { label: named.label, url: named.url } : undefined;
     return {
       text: "Looking that up in public sources. I will answer this message when I have it, within 30 seconds.",
