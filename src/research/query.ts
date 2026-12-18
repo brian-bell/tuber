@@ -23,6 +23,9 @@ export type Query = { query: string } | { refused: string };
 const CONTEXT = /\b(?:because|since|so that|in case|asking for|on behalf of|for a friend|for someone|for a client)\b/i;
 // A public question is a subject and a few search words; more than this carries context that cannot be told from the subject.
 export const MAX_QUERY_TERMS = 6;
+// A capitalized name after for, with, to, from, about or by is who the question is for or about, which a search cannot tell
+// from a public subject: "is GitHub down for Dana Whitfield?". A place or team follows in, at, near or against, or stands as the subject.
+const NAMED = /\b(?:for|with|to|from|about|by)\s+(?!the\b)[A-Z][\w'-]*/;
 const ASK_AGAIN = "Ask again with only the public subject in a few words, such as a place, a team or a service's name.";
 
 // What is sent is never the owner's wording: it is the content words of the one question (and of the topic it follows up or the
@@ -32,9 +35,12 @@ export function publicQuery(text: string, extra: string[] = []): Query {
   for (const [pattern, what] of PRIVATE) if (pattern.test(said)) return { refused: `Your message has ${what} in it, so I did not send it to a search. Ask again with only public words, such as a place, a team or a service's name.` };
   const own = terms(said);
   if (own.length === 0) return { refused: "There is nothing there I can look up." };
-  if (own.length > MAX_QUERY_TERMS || CONTEXT.test(said)) return { refused: `That has more in it than a search needs, and I cannot tell the subject from the rest, so I did not send it. ${ASK_AGAIN}` };
+  if (own.length > MAX_QUERY_TERMS || CONTEXT.test(said) || NAMED.test(said)) return { refused: `That has more in it than a search needs, and I cannot tell the subject from the rest, so I did not send it. ${ASK_AGAIN}` };
   return { query: [...new Set([...extra.flatMap(terms), ...own])].join(" ").slice(0, MAX_QUERY_CHARS).trim() };
 }
+
+// A question about this moment, whose answer a forecast or an old page cannot be. Carried to the reader beside the terms that were sent.
+export const asksForNow = (text: string): boolean => /\b(?:right now|currently|now|today|tonight|at the moment|as of now|latest|current|live|still)\b/i.test(text);
 
 // "is it fixed now?" names nothing by itself: after a lookup it is about that lookup's topic.
 const FOLLOW = /\b(?:still|yet|now|fixed|resolved|update|updated|anymore|tomorrow|tonight|today|latest|newer|changed)\b/i;
@@ -48,4 +54,4 @@ export function withTopic(text: string, topic: string | undefined): string {
 }
 
 // Part of the check set's version: the words that decide what may be sent and what a follow-up is, with the code that applies them.
-export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(MAX_QUERY_TERMS), String(CONTEXT), String(publicQuery), String(isFollowUp), String(withTopic)].join("\n");
+export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(asksForNow), String(MAX_QUERY_TERMS), String(CONTEXT), String(NAMED), String(publicQuery), String(isFollowUp), String(withTopic)].join("\n");

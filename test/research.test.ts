@@ -197,7 +197,7 @@ test("the reader is sent at most 8 KiB of public passages and none of the owner'
   assert.equal(w.readers.length, 1);
   assert.ok(Buffer.byteLength(w.readers[0]!) <= RESEARCH_LIMITS.evidenceBytes, `${Buffer.byteLength(w.readers[0]!)} bytes`);
   assert.doesNotMatch(w.readers[0]!, /Ottoline/);
-  assert.match(w.readers[0]!, /^Question: weather boston right\nRetrieved: Dec 18, 3:00 PM ET\n\[S1\]/);
+  assert.match(w.readers[0]!, /^Question: weather boston right \(asked about this moment: only an observation with its time answers it, never a forecast\)\nRetrieved: Dec 18, 3:00 PM ET\n\[S1\]/);
 });
 
 test("a claim whose figure is not in its passage is left out, and with none left no answer is stated", async () => {
@@ -275,7 +275,7 @@ test("a briefing's failed source is looked up by name and the same-site page com
   await say(w, "find the official link for the Rust blog feed", 20);
   await w.bot.idle();
 
-  assert.deepEqual(w.searched, ["rust-lang.org find official link rust blog feed"]);
+  assert.deepEqual(w.searched, ["rust-lang.org official feed"]);
   const text = w.chat.texts.at(-1)!;
   assert.ok(text.indexOf("blog.rust-lang.org/feed/atom.xml") < text.indexOf("reddit.com"), text);
   assert.match(text, /These are suggestions only: I changed nothing about Rust Blog\. To replace a saved source, say so plainly\./);
@@ -1002,7 +1002,7 @@ test("when more than one failed source fits the question, Tuber asks which and l
   w.results.next = () => [];
   await say(w, "the news one");
   await w.bot.idle();
-  assert.equal(w.searched[0], "example.com find official link rust feed");
+  assert.equal(w.searched[0], "example.com official feed");
 
   // The label the question offered, typed whole, picks its own source though "Rust" is shared with the other.
   const typed = world();
@@ -1014,7 +1014,7 @@ test("when more than one failed source fits the question, Tuber asks which and l
   await typed.bot.idle();
   await say(typed, "Rust News");
   await typed.bot.idle();
-  assert.equal(typed.searched[0], "example.net find official link rust feed");
+  assert.equal(typed.searched[0], "example.net official feed");
   assert.equal(toolCalls(typed).length, 0);
   // A question that is not a replacement never looks at the failed sources.
   const other = world();
@@ -1034,7 +1034,7 @@ test("the owner's own label for a source is never sent to the search, only the p
   await say(w, "find the official link for the blog feed", 20);
   await w.bot.idle();
 
-  assert.deepEqual(w.searched.slice(0, 1), ["rust-lang.org find official link blog feed"]);
+  assert.deepEqual(w.searched.slice(0, 1), ["rust-lang.org official feed"]);
   for (const query of w.searched) assert.doesNotMatch(query, /medical|4417/);
   for (const private_ of ["is 10.0.0.5 down?", "what is at localhost today?", "weather near /home/me/notes/plan.txt", "is nas.local down?", "is my token sk_live_abcdef down?"]) assert.equal("refused" in publicQuery(private_), true, private_);
 });
@@ -1149,6 +1149,100 @@ test("a request that only looks something up is not given a tool that changes an
   await say(act, `save ${url} to my library`);
   await act.bot.idle();
   assert.ok(toolCalls(act)[0]!.tools!.some((tool) => tool.name === "import_url"));
+});
+
+test("a lookup whose reply is not yet visible to a queued follow-up does not become its topic", async () => {
+  const w = world();
+  const memory = w.bot["memory"];
+  memory.scope(chatScope(w.settings, w.store, OWNER, "anthropic"));
+  // Message numbers share one counter; the next typed message is numbered around 100, so 60 is already visible and 900 is not.
+  memory.record(OWNER, { snapshot: null, userMessage: 50, replyMessage: 900, user: "is GitHub down?", reply: 'facts\nPublic search: "github down" (retrieved now)', at: NOW, subject: "github down" });
+
+  await say(w, "is it fixed now?");
+  await w.bot.idle();
+  assert.deepEqual(w.searched, []);
+  assert.equal(memory.turns(OWNER, NOW, 100)[0]!.subject, null);
+
+  memory.clear();
+  memory.scope(chatScope(w.settings, w.store, OWNER, "anthropic"));
+  memory.record(OWNER, { snapshot: null, userMessage: 50, replyMessage: 60, user: "is GitHub down?", reply: 'facts\nPublic search: "github down" (retrieved now)', at: NOW, subject: "github down" });
+  await say(w, "is it fixed now?");
+  await w.bot.idle();
+  assert.deepEqual((w.searched as string[]).filter((query) => !query.endsWith(" official")), ["github down fixed"]);
+});
+
+test("a price keeps its currency: the same digits in dollars do not support a claim in euros, and a matching currency does", () => {
+  const evidence = buildEvidence("bitcoin price", [{ title: "t", url: "https://a.example.com/", retrievedAt: NOW, passages: ["Bitcoin trades at $97,250 today.", "A coffee costs 4 euros here.", "Revenue was $4k last year."] }], NOW);
+  const kept = (text: string, span: string) => verifyReading({ claims: [{ text, spans: [span] }], conflicts: [] }, evidence).claims.length;
+
+  assert.equal(kept("Bitcoin trades at $97,250.", "S1.1"), 1);
+  assert.equal(kept("Bitcoin trades at 97250 USD.", "S1.1"), 1);
+  assert.equal(kept("Bitcoin trades at €97,250.", "S1.1"), 0);
+  assert.equal(kept("Coffee costs €4.", "S1.2"), 1);
+  assert.equal(kept("Coffee costs $4.", "S1.2"), 0);
+  assert.equal(kept("Revenue was $4.", "S1.3"), 0);
+  assert.equal(kept("Revenue was $4k.", "S1.3"), 1);
+});
+
+test("a future time with another label stays on the page; only a future observation stamp fails it", () => {
+  const page = (stamp: string) => `<html><head><title>Match</title></head><body><p>Kickoff: 18 Dec 8:00 pm EST at the stadium for the home side.</p><p>Current conditions: Fair 44°F</p><p>${stamp}</p></body></html>`;
+  const at = Date.parse("2026-12-18T20:00:00Z");
+
+  const read = readHtml(page("Last update 18 Dec 2:54 pm EST"), at);
+  assert.ok(read.passages.some((line) => line.includes("Kickoff: 18 Dec 8:00 pm EST")));
+  assert.throws(() => readHtml(page("Last update 18 Dec 4:54 pm EST"), at), /dates its readings after/);
+});
+
+test("a source named in a replacement is searched by its site and fixed words only, whatever the owner typed with it", async () => {
+  const w = world();
+  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  w.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Blog"] }], sources: [{ id: "blog", label: "Blog", status: "failed", reason: "HTTP 404", url: "https://blog.rust-lang.org/feed.xml", at: "2026-12-18T11:59:00.000Z" }] });
+  w.results.next = () => [];
+
+  await say(w, "find the official link for Dana Whitfield's blog feed", 20);
+  await w.bot.idle();
+
+  assert.deepEqual(w.searched.slice(0, 1), ["rust-lang.org official feed"]);
+  for (const query of w.searched) assert.doesNotMatch(query, /dana|whitfield/i);
+});
+
+test("a name after for or with is not sent, even on a short public question", async () => {
+  const w = world();
+
+  await say(w, "Is GitHub down for Dana Whitfield?");
+  await w.bot.idle();
+
+  assert.deepEqual(w.searched, []);
+  assert.match(w.chat.texts.at(-1)!, /did not send it/);
+});
+
+test("a pending which-one question ends with the next message, whatever it is: a command in between leaves no stale lookup", async () => {
+  const w = world();
+  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const failed = (id: string, label: string) => ({ id, label, status: "failed" as const, reason: "HTTP 404", url: `https://${id}.example.com/feed.xml`, at: "2026-12-18T11:59:00.000Z" });
+  w.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [failed("rustblog", "Rust Blog"), failed("rustnews", "Rust News")] });
+  w.results.next = () => [];
+
+  await say(w, "find the official link for the Rust feed", 20);
+  await say(w, "/status");
+  await say(w, "Rust News");
+  await w.bot.idle();
+
+  assert.deepEqual(w.searched, []);
+});
+
+test("a read-only request that mentions a link or an inbox item is offered no tool that changes anything", async () => {
+  for (const text of ["what does https://example.com/some-article say about the latest iPhone?", "what is the latest iPhone in inbox item in_9?"]) {
+    const w = world();
+    w.attempt.tool = "import_url";
+    w.attempt.input = { url: "https://example.com/some-article" };
+
+    await say(w, text);
+    await w.bot.idle();
+
+    for (const call of toolCalls(w)) assert.equal(call.tools!.some((tool) => ["import_url", "ask_to_delete_reading", "propose_briefing_change", "run_briefing"].includes(tool.name)), false, text);
+    assert.deepEqual(w.library.submitted, [], text);
+  }
 });
 
 test("a lookup's subject is the one code stored with that exchange: a model's reply that mimics the facts line is never one, and a bare recheck keeps its subject", async () => {

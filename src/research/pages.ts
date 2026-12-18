@@ -74,10 +74,11 @@ function passagesOf(lines: string[]): string[] {
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const ZONES: Record<string, number> = { est: -5, edt: -4, cst: -6, cdt: -5, mst: -7, mdt: -6, pst: -8, pdt: -7, utc: 0, gmt: 0, z: 0 };
-const STAMP = /(?:\b(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?|\b([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}))(?:,?\s+(\d{4}))?[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})\s*([ap]m)\s*(est|edt|cst|cdt|mst|mdt|pst|pdt|utc|gmt)\b/gi;
+const STAMP = /\b(?:last\s+updated?|updated|as\s+of|observed(?:\s+at)?|observations?(?:\s+(?:time|at))?|reported(?:\s+at)?)[\s:,-]*(?:\b(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?|\b([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}))(?:,?\s+(\d{4}))?[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})\s*([ap]m)\s*(est|edt|cst|cdt|mst|mdt|pst|pdt|utc|gmt)\b/gi;
 
-// A stamp written on the page, such as "Last update 18 Dec 2:54 pm EST", that is later than the retrieval: the page's
-// readings are dated after the time it was fetched, so none of them is an observation.
+// A stamp labelled as an observation or update time, such as "Last update 18 Dec 2:54 pm EST", that is later than the
+// retrieval: the page's readings are dated after the time it was fetched, so none of them is an observation. A future time
+// with another label (a kickoff, a forecast period) is an event, not a reading, and stays.
 export function stampAfter(text: string, now: number): boolean {
   for (const found of text.matchAll(STAMP)) {
     const month = MONTHS.indexOf((found[2] ?? found[3])!.toLowerCase());

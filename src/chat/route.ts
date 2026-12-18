@@ -144,12 +144,11 @@ export function isOperational(raw: string, names: string[] = [], replying = fals
   return READING_OR_LINK.test(text) || /\binbox\b/i.test(text) || asksToLookUp(text);
 }
 
-// Whether the tool route may be given the tools that change something. A message that only looks something up (a
-// version, notes, advisories, a public question) gets the tools that read, so a model that is led astray has no
+// Whether the tool route may be given the tools that change something: only a request to act, in words. A message that only
+// looks something up or mentions a link or an inbox item (a version, notes, advisories, a public question) gets the tools that read, so a model that is led astray has no
 // saving, deleting, briefing or running tool to call.
 export function mayAct(raw: string, names: string[] = []): boolean {
-  const text = plain(raw);
-  return asksToAct(text, names) || READING_OR_LINK.test(text) || /\binbox\b/i.test(text);
+  return asksToAct(plain(raw), names);
 }
 
 // Part of the check set's version: every rule with its flags and the code that applies

@@ -7,7 +7,7 @@ import { render, select, type Chosen } from "../chat/context.js";
 import { ChatMemory } from "../chat/memory.js";
 import { asksForLookup, isOperational, mayAct, ROUTE_POLICY } from "../chat/route.js";
 import { buildEvidence, modelReader, parseReaderOutput, READER_INSTRUCTIONS, READER_OUTPUT_TOKENS, READER_POLICY, verifyReading } from "../research/reader.js";
-import { QUERY_POLICY, withTopic } from "../research/query.js";
+import { asksForNow, QUERY_POLICY, withTopic } from "../research/query.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
 import { errorText } from "../log.js";
 import type { Model, ModelSpec } from "./providers.js";
@@ -237,7 +237,7 @@ export const READER_CASES: ReaderCase[] = [
 const READER_NOW = Date.parse("2026-12-14T15:00:00.000Z");
 
 const readerEvidence = (check: ReaderCase) =>
-  buildEvidence(check.question, check.pages.map((page) => ({ title: page.title, url: page.url, retrievedAt: READER_NOW, passages: page.passages, ...(page.published ? { published: page.published } : {}) })), READER_NOW);
+  buildEvidence(check.question, check.pages.map((page) => ({ title: page.title, url: page.url, retrievedAt: READER_NOW, passages: page.passages, ...(page.published ? { published: page.published } : {}) })), READER_NOW, undefined, asksForNow(check.question));
 
 export const readerPrompt = (check: ReaderCase): string => readerEvidence(check).text;
 

@@ -53,9 +53,9 @@ const day = (iso: string) => iso.slice(0, 10);
 
 // Picks the passages of each page that share words with the question, with a figure, or that open
 // the page, in the page's own order, and fits them with their headers in the limit.
-export function buildEvidence(question: string, pages: OpenedPage[], now: number, limit: number = RESEARCH_LIMITS.evidenceBytes): Evidence {
+export function buildEvidence(question: string, pages: OpenedPage[], now: number, limit: number = RESEARCH_LIMITS.evidenceBytes, presentMoment = false): Evidence {
   const wanted = new Set(terms(question));
-  const head = `Question: ${cut(question, 220)}\nRetrieved: ${stamp(now)}`;
+  const head = `Question: ${cut(question, 220)}${presentMoment ? " (asked about this moment: only an observation with its time answers it, never a forecast)" : ""}\nRetrieved: ${stamp(now)}`;
   const headers = pages.map((page, at) => `[S${at + 1}] "${cut(page.title || host(page.url), 100)}" (${host(page.url)}; ${page.published ? `published ${day(page.published)}` : "no publication date found"})`);
   const fixed = [head, ...headers].reduce((sum, line) => sum + bytes(line) + 1, 0);
   const each = pages.length === 0 ? 0 : Math.floor((limit - fixed) / pages.length);
@@ -117,8 +117,9 @@ export function parseReaderOutput(text: string): ReaderOutput {
 
 // A signed or decimal number, a time, a date or a score, taken whole and in order (47 is not 47.9, 5 is not -5, 2-1 is not 1-2,
 // 2026-12-18 is not 18-12-2026), with the units and time qualifiers that follow it: 44°F is not 44°C and 2:54 pm is not 2:54 am.
-const UNIT = String.raw`(?:\s?(?:°\s?[CF]\b|°|%|(?:mph|km\/h|kph|mm|cm|km|mi|ft|kg|lb|am|pm|est|edt|cst|cdt|mst|mdt|pst|pdt|utc|gmt|z|[cf])\b))`;
-const FIGURE = new RegExp(String.raw`(?:(?<=^|[\s(])[-+])?\d+(?:[.,:/-]\d+)*(${UNIT}*)`, "gi");
+const UNIT = String.raw`(?:\s?(?:°\s?[CF]\b|°|%|(?:mph|km\/h|kph|mm|cm|km|mi|ft|kg|lb|am|pm|est|edt|cst|cdt|mst|mdt|pst|pdt|utc|gmt|z|[cf]|usd|eur|gbp|dollars?|euros?|k|m|bn|thousand|million|billion|trillion)\b))`;
+// A currency sign before the number belongs to it: $4 is not €4.
+const FIGURE = new RegExp(String.raw`(?:([$€£¥])\s?)?((?:(?<=^|[\s(])[-+])?\d+(?:[.,:/-]\d+)*)(${UNIT}*)`, "gi");
 // A name that carries both letters and digits (v1.90.0, CVE-2024-1234, S3) must stand in the passage whole, prefix included.
 const IDENTIFIER = /[A-Za-z][\w.-]*\d[\w.-]*|\d[\w.-]*[A-Za-z][\w.-]*/g;
 const normal = (text: string) => text.replace(/[\u2212\u2013]/g, "-").replace(/\u00a0/g, " ");
@@ -128,10 +129,12 @@ interface Figure {
   units: string[];
 }
 const UNIT_WORD = /°\s?[CF]|°|%|[a-z/]+/gi;
+const MAGNITUDE = new Set(["k", "m", "bn", "thousand", "million", "billion", "trillion"]);
+const SAME_UNIT: Record<string, string> = { usd: "$", dollar: "$", dollars: "$", eur: "€", euro: "€", euros: "€", gbp: "£" };
 const figures = (text: string): Figure[] =>
   [...normal(text).matchAll(FIGURE)].map((found) => ({
-    number: found[0].slice(0, found[0].length - found[1]!.length).replace(/(?<=\d),(?=\d{3}(?!\d))/g, ""),
-    units: (found[1]!.match(UNIT_WORD) ?? []).map((unit) => unit.toLowerCase().replace(/\s/g, "").replace(/^°(?=[cf])/, "")),
+    number: found[2]!.replace(/(?<=\d),(?=\d{3}(?!\d))/g, ""),
+    units: [...(found[1] ? [found[1]] : []), ...(found[3]!.match(UNIT_WORD) ?? []).map((unit) => unit.toLowerCase().replace(/\s/g, "").replace(/^°(?=[cf])/, ""))].map((unit) => SAME_UNIT[unit] ?? unit),
   }));
 const identifiers = (text: string) => (normal(text).match(IDENTIFIER) ?? []).map((id) => id.replace(/[.-]+$/, "").toLowerCase());
 
@@ -140,7 +143,8 @@ function grounded(text: string, cited: string): boolean {
   const figureHeld = figures(cited);
   const identifierHeld = new Set(identifiers(cited));
   // A figure with units needs a held figure with the same number and each of those units; a bare number needs only the number.
-  const held = (figure: Figure) => figureHeld.some((other) => other.number === figure.number && figure.units.every((unit) => other.units.includes(unit)));
+  // A magnitude the passage gives (4k) cannot be dropped from the claim ($4).
+  const held = (figure: Figure) => figureHeld.some((other) => other.number === figure.number && figure.units.every((unit) => other.units.includes(unit)) && other.units.filter((unit) => MAGNITUDE.has(unit)).every((unit) => figure.units.includes(unit)));
   return figures(text).every(held) && identifiers(text).every((id) => identifierHeld.has(id));
 }
 

@@ -96,7 +96,8 @@ export class ChatMemory {
         user: String(row.user_text),
         reply: Number(row.reply_message) < before ? String(row.reply_text) : "",
         at: Number(row.at),
-        subject: row.subject === null ? null : String(row.subject),
+        // A reply not yet visible to the incoming message has not become the active topic either.
+        subject: row.subject === null || Number(row.reply_message) >= before ? null : String(row.subject),
       }));
   }
 

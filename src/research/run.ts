@@ -9,7 +9,7 @@ import type { Search, SearchResult } from "./brave.js";
 import { RESEARCH_LIMITS, TOPIC_MARK } from "./limits.js";
 import { openPage, type OpenedPage } from "./pages.js";
 import { buildEvidence, parseReaderOutput, verifyReading, type Read, type Read1 } from "./reader.js";
-import { isFollowUp, publicQuery } from "./query.js";
+import { asksForNow, isFollowUp, publicQuery } from "./query.js";
 
 export type Reserve = () => { ok: true } | { ok: false; freeAt: number | undefined };
 
@@ -137,7 +137,8 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   // A replacement is looked for by the failed source's site, which was saved only as a public https address;
   // its label is whatever the owner chose to call it, so it is never sent.
   const host = request.failed?.url ? siteOf(request.failed.url) : undefined;
-  const asked = publicQuery(request.text, [...(follows ? [request.topic!] : []), ...(host ? [host] : [])]);
+  // Naming a source to replace sends only its site and fixed words: what the owner typed may hold their own label for it.
+  const asked = host ? publicQuery(`${host} official feed`, []) : publicQuery(request.text, follows ? [request.topic!] : []);
   if ("refused" in asked) return { text: asked.refused, facts: [] };
   const query = asked.query;
   // What a later follow-up is about: the subject as first asked, never a question stacked on it.
@@ -225,7 +226,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
 
   let read: Read | undefined;
   if (deps.read && opened.length > 0) {
-    const evidence = buildEvidence(query, opened, done);
+    const evidence = buildEvidence(query, opened, done, undefined, asksForNow(request.text));
     const soft = optionalSignal();
     try {
       read = verifyReading(parseReaderOutput(await deps.read(evidence.text, soft)), evidence);

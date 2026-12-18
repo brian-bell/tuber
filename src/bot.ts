@@ -131,6 +131,8 @@ export class Bot {
   // The one lookup running outside the queue, and the conversation it began in.
   private lookup: { controller: AbortController } | undefined;
   // A question about which failed source is meant, waiting for the owner's next typed message to name one.
+  // The question put to a message's owner, kept for the one message that follows it.
+  private readonly offered = new Map<number, NonNullable<Bot["which"]>>();
   private which: { chatId: number; text: string; guard: Guard; options: { id: string; label: string; url: string | undefined; words: string[] }[] } | undefined;
 
   constructor(private readonly deps: BotDeps) {
@@ -207,6 +209,11 @@ export class Bot {
     // Any message, of whatever kind, takes the waiting question: only the very next one can answer it.
     const waiting = this.waiting;
     this.waiting = undefined;
+    // The same holds for "Which one do you mean?": a command or a confirmation that comes first also ends it.
+    if (this.which) {
+      this.offered.set(message.message_id, this.which);
+      this.which = undefined;
+    }
     try {
       if (command.kind !== "import" && command.kind !== "repair") {
         // Only the owner's own typing says yes to a deletion or a change: a
@@ -221,6 +228,8 @@ export class Bot {
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
       await this.deps.chat.sendMessage(chatId, `That failed: ${errorText(err)}`).catch((sendErr) => log(errorText(sendErr)));
+    } finally {
+      this.offered.delete(message.message_id);
     }
   }
 
@@ -455,9 +464,9 @@ export class Bot {
 
   // The owner's answer to "Which one do you mean?": naming exactly one carries that source into the lookup the question asked for.
   private resumeWhich(message: TelegramMessage, text: string, spec: ModelSpec, typed: boolean): Answer | undefined {
-    const pending = this.which;
+    const pending = this.offered.get(message.message_id);
+    this.offered.delete(message.message_id);
     if (!pending || pending.chatId !== message.chat.id) return undefined;
-    this.which = undefined;
     if (!typed || !this.holds(pending.guard, pending.chatId) || this.lookup) return undefined;
     const said = terms(text);
     // The name or id of one option, whole, settles it; otherwise only words that one option alone has can, never a word the options share.
