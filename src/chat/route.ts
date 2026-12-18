@@ -30,7 +30,13 @@ const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
 // The verb governs the briefing when only plain words stand between them ("add the rust feed at example.org to the rust briefing"),
 // not when a preposition or a second verb does: "start by explaining the Rust briefing".
 const NOT_OBJECT_WORD = /^(?:by|how|why|what|when|whether|if|about|from|so|and|then|explain|summari[sz]e|describe|show|tell|read|list|review|understand|check|see|look|learn|compare|analy[sz]e|discuss|outline)$|(?<!morn|even)ing$/i;
-const explains = (said: string): boolean => said.split(/\s+/).slice(1).some((word) => NOT_OBJECT_WORD.test(word.replace(/[^\w']/g, "")));
+// Only the words between the verb and the briefing's name tell what the verb governs; what follows the name is the change asked for
+// ("change Rust scope to include async programming").
+const explains = (said: string, names: string[]): boolean => {
+  const words = said.split(/\s+/).slice(1);
+  const at = words.findIndex((word) => nameIn(word, names));
+  return words.slice(0, at >= 0 ? at : words.length).some((word) => NOT_OBJECT_WORD.test(word.replace(/[^\w']/g, "")));
+};
 function governsBriefing(said: string): boolean {
   const words = said.split(/\s+/).slice(1);
   const at = words.findIndex((word) => BRIEFING_WORD.test(word));
@@ -71,7 +77,7 @@ export function asksToAct(text: string, names: string[]): boolean {
   // Nobody creates a briefing that exists, so whatever follows is its description: "create a briefing that covers Kubernetes".
   if (object && (/^create\b/i.test(said) || OBJECT_TAIL.test(object[1]!) || SCHEDULE.test(object[1]!))) return true;
   if (!NAME_VERBS.test(said)) return false;
-  return !explains(said) && (onlyName(said, names) || (nameIn(said, names) && SCHEDULE.test(said)));
+  return !explains(said, names) && (onlyName(said, names) || (nameIn(said, names) && SCHEDULE.test(said)));
 }
 
 // What asks for a lookup: a project's version, notes, advisories or whether a release is out.

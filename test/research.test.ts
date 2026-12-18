@@ -1212,6 +1212,11 @@ test("a dated forecast is not an observation, and a kickoff time answers a reque
   const read = (now: boolean, forecast: boolean) => verifyReading({ claims: [{ text: "Tonight is 39°F.", spans: ["S1.1"] }], conflicts: [] }, reported, now, forecast).claims.length;
   assert.equal(read(true, false), 0);
   assert.equal(read(false, true), 1);
+
+  const hedged = buildEvidence("weather boston", [{ title: "t", url: "https://a.example.com/", retrievedAt: NOW, passages: ["Boston temperatures are currently expected to fall to 39°F tonight.", "Current conditions: Fair 44°F."] }], NOW);
+  const out = verifyReading({ claims: [{ text: "It is 39°F.", spans: ["S1.1"] }, { text: "It is Fair at 44°F.", spans: ["S1.2"] }], conflicts: [] }, hedged, true, false);
+  assert.deepEqual(out.claims.map((claim) => claim.text), ["It is Fair at 44°F."]);
+  assert.equal(out.dropped, 1);
 });
 
 test("a short name that stands apart from the subject is asked again, and a two-word subject is sent", () => {
@@ -1329,6 +1334,7 @@ test("an explanation of a briefing is a conversation with no acting tool, and a 
   assert.equal(asksToAct("Start by explaining the Rust briefing now", ["rust"]), false);
   assert.equal(asksToAct("Start to summarize rust every day", ["rust"]), false);
   assert.equal(asksToAct("move Rust to 8am", ["rust"]), true);
+  assert.equal(asksToAct("Change Rust scope to include async programming", ["rust"]), true);
   assert.equal(asksToAct("pause the daily briefing", ["rust"]), true);
   assert.equal(asksToAct("move the briefing to 8am", ["rust"]), true);
   assert.equal(asksToAct("Start my rust briefing at 7am", ["rust"]), true);

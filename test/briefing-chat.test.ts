@@ -263,6 +263,10 @@ test("a request to explain a configured briefing gets no acting tools, and a sch
   const question = await setup(model).say("move Rust to 8am");
   assert.ok(model.doGenerateCalls.some((call) => call.tools?.length));
   assert.match(question, /8/);
+
+  const scoped = modelThat(["propose_briefing_change", { action: "set_scope", name: "rust", scope: "async programming" }]);
+  await setup(scoped).say("Change Rust scope to include async programming");
+  assert.ok(scoped.doGenerateCalls.some((call) => call.tools?.length));
 });
 
 test("an added briefing needs a day and a time, and reads the topic's community sources", async () => {

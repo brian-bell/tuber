@@ -163,7 +163,7 @@ function check(raw: { text: string; spans: string[] }, evidence: Evidence, disti
 // A claim that reports a disagreement must stand on at least two pages.
 const FORECAST = /\b(?:tonight|tomorrow|forecast|chance of|expected|likely|high near|low around|this (?:afternoon|evening|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|kick-?off|fixtures?|scheduled)\b/i;
 // What a passage reports is told by its facts, not by a timestamp or a reporting verb: "Forecast updated 3:00 PM" and "reported: tonight 39°F" are forecasts, and "the match starts at 3:00 PM" is a schedule with no forecast word in it.
-const OBSERVATION = /\b(?:observed|observations?|current conditions|currently|final score|full[- ]time)\b/i;
+const OBSERVATION = /\b(?:observed|observations?|current conditions|final score|full[- ]time)\b/i;
 const SCHEDULE = /\b(?:starts?|kicks? off|begins?|opens?|closes?)\s+(?:at|on)\b|\bstarting (?:at|on)\b/i;
 const planned = (text: string) => FORECAST.test(text) || SCHEDULE.test(text);
 
