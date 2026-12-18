@@ -115,20 +115,33 @@ export function parseReaderOutput(text: string): ReaderOutput {
   return parsed.data;
 }
 
-// A signed or decimal number, a time, a date or a score, taken whole and in order: 47 is not 47.9, 5 is not -5, a score of 2-1 is not 1-2 and 2026-12-18 is not 18-12-2026.
-const FIGURE = /(?:(?<=^|[\s(])[-+])?\d+(?:[.,:/-]\d+)*/g;
+// A signed or decimal number, a time, a date or a score, taken whole and in order (47 is not 47.9, 5 is not -5, 2-1 is not 1-2,
+// 2026-12-18 is not 18-12-2026), with the units and time qualifiers that follow it: 44°F is not 44°C and 2:54 pm is not 2:54 am.
+const UNIT = String.raw`(?:\s?(?:°\s?[CF]\b|°|%|(?:mph|km\/h|kph|mm|cm|km|mi|ft|kg|lb|am|pm|est|edt|cst|cdt|mst|mdt|pst|pdt|utc|gmt|z|[cf])\b))`;
+const FIGURE = new RegExp(String.raw`(?:(?<=^|[\s(])[-+])?\d+(?:[.,:/-]\d+)*(${UNIT}*)`, "gi");
 // A name that carries both letters and digits (v1.90.0, CVE-2024-1234, S3) must stand in the passage whole, prefix included.
 const IDENTIFIER = /[A-Za-z][\w.-]*\d[\w.-]*|\d[\w.-]*[A-Za-z][\w.-]*/g;
 const normal = (text: string) => text.replace(/[\u2212\u2013]/g, "-").replace(/\u00a0/g, " ");
 const ADDRESS = /https?:\/\/|www\.|\b[a-z0-9-]+\.(?:com|org|net|io|dev|gov|edu)\b/i;
-const figures = (text: string) => (normal(text).match(FIGURE) ?? []).map((figure) => figure.replace(/(?<=\d),(?=\d{3}(?!\d))/g, ""));
+interface Figure {
+  number: string;
+  units: string[];
+}
+const UNIT_WORD = /°\s?[CF]|°|%|[a-z/]+/gi;
+const figures = (text: string): Figure[] =>
+  [...normal(text).matchAll(FIGURE)].map((found) => ({
+    number: found[0].slice(0, found[0].length - found[1]!.length).replace(/(?<=\d),(?=\d{3}(?!\d))/g, ""),
+    units: (found[1]!.match(UNIT_WORD) ?? []).map((unit) => unit.toLowerCase().replace(/\s/g, "").replace(/^°(?=[cf])/, "")),
+  }));
 const identifiers = (text: string) => (normal(text).match(IDENTIFIER) ?? []).map((id) => id.replace(/[.-]+$/, "").toLowerCase());
 
 // Every number, score, time, date and identifier in a claim must stand in the passages it cites, whole.
 function grounded(text: string, cited: string): boolean {
-  const figureHeld = new Set(figures(cited));
+  const figureHeld = figures(cited);
   const identifierHeld = new Set(identifiers(cited));
-  return figures(text).every((figure) => figureHeld.has(figure)) && identifiers(text).every((id) => identifierHeld.has(id));
+  // A figure with units needs a held figure with the same number and each of those units; a bare number needs only the number.
+  const held = (figure: Figure) => figureHeld.some((other) => other.number === figure.number && figure.units.every((unit) => other.units.includes(unit)));
+  return figures(text).every(held) && identifiers(text).every((id) => identifierHeld.has(id));
 }
 
 function check(raw: { text: string; spans: string[] }, evidence: Evidence, distinct: number): Checked | undefined {

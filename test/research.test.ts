@@ -821,6 +821,23 @@ test("a figure counts only when it is whole and in order in what it cites: 47 is
   assert.equal(kept("GHSA-2024-1234 describes it.", "S1.4"), 0);
 });
 
+test("a figure keeps its unit and time qualifier: 44°F is not 44°C, 2:54 pm is not 2:54 am, and a supported quantity still passes", () => {
+  const passages = ["Fair 44°F 7°C, wind 12 mph.", "Last update 18 Dec 2:54 pm EST.", "Humidity 63%."];
+  const evidence = buildEvidence("weather", [{ title: "t", url: "https://a.example.com/", retrievedAt: NOW, passages }], NOW);
+  const kept = (text: string, span: string) => verifyReading({ claims: [{ text, spans: [span] }], conflicts: [] }, evidence).claims.length;
+
+  assert.equal(kept("It is 44°F, which is 7°C.", "S1.1"), 1);
+  assert.equal(kept("It is 44 F.", "S1.1"), 1);
+  assert.equal(kept("It is 44°C.", "S1.1"), 0);
+  assert.equal(kept("The wind is 12 km/h.", "S1.1"), 0);
+  assert.equal(kept("The wind is 12 mph.", "S1.1"), 1);
+  assert.equal(kept("Updated at 2:54 pm EST.", "S1.2"), 1);
+  assert.equal(kept("Updated at 2:54 am.", "S1.2"), 0);
+  assert.equal(kept("Updated at 2:54 pm PST.", "S1.2"), 0);
+  assert.equal(kept("Humidity is 63%.", "S1.3"), 1);
+  assert.equal(kept("Humidity is 63 mm.", "S1.3"), 0);
+});
+
 test("a page's date is only what it marks as published, never a bare time or a day that has not come", () => {
   const dated = (head: string, body = "") => readHtml(`<html><head>${head}</head><body><p>${"x".repeat(30)}</p>${body}</body></html>`, NOW).published;
 
