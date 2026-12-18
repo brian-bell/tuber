@@ -94,11 +94,11 @@ const CREATIVE = /^(?:write|draft|compose|translate|summari[sz]e|rewrite|explain
 // Subjects that are about now whenever they are asked about, and subjects that are about now only with a time beside them:
 // "what is the weather in Boston?" is a lookup, "at what temperature does water boil?" is not, and "what time does the
 // Louvre close today?" is one because of "today".
-const LIVE_TOPIC = /\b(?:weather|forecast|scores?|standings|who (?:won|is winning|scored)|did (?:the )?[\w. ]{2,30} (?:win|lose|play)|news|headlines?|breaking|outage|status page|exchange rate|stock price|share price|election results?|kick-?off)\b/i;
+const LIVE_TOPIC = /\b(?:weather|forecast|scores?|standings|who (?:won|is winning|scored)|did (?:the )?[\w. ]{2,30} (?:win|lose|play)|news|headlines?|breaking|outage|status page|exchange rate|stock price|share price|election results?|kick-?off|(?:current|live|spot|latest) (?:price|rate|value|level|cost)s?|(?:bitcoin|btc|ethereum|gold|silver|oil) price|price of (?:bitcoin|btc|ethereum|eth|gold|silver|oil))\b/i;
 const SOFT_TOPIC = /\b(?:temperature|rain(?:ing)?|snow(?:ing)?|incident|fixtures?|(?:game|match|race|fight)(?: result)?)\b/i;
 const TIME_ANCHOR = /\b(?:today|tonight|tomorrow|yesterday|last night|right now|currently|at the moment|as of now|this (?:morning|afternoon|evening|week|weekend)|still|latest|newest|up to date)\b/i;
 // "why does it rain" and "how does a forecast work" ask for an explanation, which stays with the chat.
-const EXPLAINER = /^(?:why|how (?:do|does|did)|what causes|explain|define|what (?:is|are|does) (?:a|an)\b|what does .{1,40} mean)/i;
+const EXPLAINER = /^(?:why|how (?:do|does|did)|what causes|explain|define|what (?:is|are|does) (?:a|an)\b|what does .{1,40} mean|what(?:'s| is| are) the (?:difference|meaning|definition|origin|history|purpose)\b|(?:what|how) .{0,30}\bdifference between\b)/i;
 // A place named after "in": what makes "the temperature in Boston" a question about now.
 const PLACE = /\b(?:in|near|around)\s+(?!(?:general|winter|summer|spring|autumn|fall|theory|the (?:past|winter|summer|spring|autumn|fall))\b)[\w'-]{3,}/i;
 // What is about the owner is not public: "what should I eat today?" or "when does my flight leave?".

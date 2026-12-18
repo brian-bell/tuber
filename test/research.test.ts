@@ -1098,6 +1098,8 @@ test("a stable explanation stays with the chat while a question about a place's 
     ["At what temperature does water boil?", false],
     ["What is the temperature in Boston?", true],
     ["What time does the Louvre close today?", true],
+    ["What is the difference between weather and climate?", false],
+    ["What is the current price of Bitcoin?", true],
   ] as const) {
     const w = world();
 
@@ -1105,7 +1107,10 @@ test("a stable explanation stays with the chat while a question about a place's 
     await w.bot.idle();
 
     assert.equal(w.searched.length > 0, searched, text);
-    assert.equal(toolCalls(w).length === 0 || searched === false, true, text);
+    // Never the model that has tools, and the chat model answers exactly when nothing was searched.
+    assert.equal(toolCalls(w).length, 0, text);
+    const chatted = w.model.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("chatting with one person")).length;
+    assert.equal(chatted, searched ? 0 : 1, text);
   }
 });
 
