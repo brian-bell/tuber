@@ -321,7 +321,7 @@ test("a slow lookup does not hold up the chat: a later message is answered in it
   assert.equal(mine.snapshot, null);
   assert.match(mine.reply, /Public search: "what's the weather in Boston right now\?"/);
   assert.doesNotMatch(mine.reply, /increasing clouds with a high near 40/);
-  assert.deepEqual(kept.map((turn) => turn.userMessage), [asked, asked + 2].filter((id) => kept.some((turn) => turn.userMessage === id)));
+  assert.deepEqual(kept.map((turn) => turn.userMessage), [asked, asked + 2]);
 });
 
 test("/new, or a change of provider, while a lookup waits drops its result: nothing is sent and nothing is kept", async () => {
