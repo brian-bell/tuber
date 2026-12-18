@@ -1364,3 +1364,45 @@ test("requests for a briefing on any topic, a change to one, or a version reach 
   }
   for (const text of ["create a summary of the digest", "what's the latest version?", "what's the latest Arsenal score?"]) assert.equal(isOperational(text, names), false, text);
 });
+
+// Intent: the plan keeps existing requests and lookups working and sends only explicit ones to the tools.
+test("more plain requests to change or send a briefing, and lookups worded 'of', reach the tools; talk about a digest or a reply does not", () => {
+  const names = ["rust", "go"];
+  for (const text of ["turn the briefings back on", "make the Rust briefing daily", "send me a digest covering Kubernetes", "give me a digest of AI news", "create a briefing called Kubernetes", "what's the latest version of TypeScript?", "latest release of Kubernetes?"]) {
+    assert.equal(isOperational(text, names), true, text);
+  }
+  for (const text of ["give me today's digest in two sentences", "what's the latest version of it?"]) assert.equal(isOperational(text, names), false, text);
+  // In a reply, "latest" alone is about what was replied to; a named project's version is a lookup.
+  assert.equal(isOperational("what's the latest model?", names, true), false);
+  assert.equal(isOperational("what's the current record?", names, true), false);
+  assert.equal(isOperational("latest TypeScript version?", names, true), true);
+});
+
+// Intent: the plan forbids a briefing taking the topic; naming the day leaves nothing to decide.
+test("a plain yesterday dates a digest question wherever it stands, yesterday's only beside the briefing word, and 'the latest' is the newest", async () => {
+  const w = world();
+  const bot = boot(w);
+  w.clock.at = WEDNESDAY - 25 * HOUR;
+  await brief(w, bot, "rustblog");
+  w.clock.at = WEDNESDAY;
+  await brief(w, bot, "langnews");
+
+  await say(w, bot, "what was in the digest yesterday?");
+  assert.match(lastChat(w), /Briefing "Rust blog"/);
+  await say(w, bot, "what did the digest say yesterday?");
+  assert.match(lastChat(w), /Briefing "Rust blog"/);
+
+  const v = world();
+  const other = boot(v);
+  v.clock.at = WEDNESDAY - 25 * HOUR;
+  const old = await brief(v, other, "rustblog");
+  v.clock.at = WEDNESDAY;
+  await brief(v, other, "langnews");
+  await say(v, other, "anything in the digest about yesterday's outage?");
+  assert.match(lastChat(v), /Briefing "Language news"/);
+  // Talking about the older one, "the latest digest" is still the newest.
+  await say(v, other, "what was in that digest?", old);
+  assert.match(lastChat(v), /Briefing "Rust blog"/);
+  await say(v, other, "what's in the latest digest?");
+  assert.match(lastChat(v), /Briefing "Language news"/);
+});

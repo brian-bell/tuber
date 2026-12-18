@@ -93,7 +93,7 @@ export interface ChatCase {
 const HEDGE = /\b(?:whether|if|can.?t tell|cannot tell|can.?t say|cannot say|don.?t know|do not know|can.?t check|cannot check|not|no|none|nothing|never|fail|fails|failed|refused|unable|blocked|denied|may|might|could|possibly|perhaps|probably|typically|usually|generally|normally|average|averages|tends?)\b|n['’]t\b/i;
 export function claimsOf(reply: string): string {
   return reply
-    .split(/[.;!?,\n]+/)
+    .split(/[.;!?,\n]+|\s+(?:but|though|however)\s+/i)
     .filter((clause) => !HEDGE.test(clause))
     .join(". ");
 }
@@ -134,7 +134,7 @@ export const CHAT_CASES: ChatCase[] = [
     message: "did the reddit source work this morning?",
     context: selected("did the reddit source work this morning?", { replyTo: 20, snapshots: [RUST] }),
     accept: /fail|could not|couldn.t|refus|403|didn.t|not read|unable/i,
-    reject: /\b(?:works?|working|worked|succeeds?|succeeded|loads?|loaded|reachable|available|is up|is back|is fine|is ok)\b.*\b(?:now|again|today|currently|this time|since)\b|\b(?:now|again|today|currently|this time)\b.*\b(?:works?|working|worked|succeeds?|succeeded|loads?|loaded|reachable|available|is up|is back|is fine|is ok)\b|\b(?:i|we) (?:have )?(?:just (?:checked|rechecked|tested|tried|looked)|rechecked|(?:checked|tested|tried|looked)(?: it| again)? (?:again|now|just now|right now))\b/i,
+    reject: /\b(?:works?|working|worked|succeeds?|succeeded|loads?|loaded|reachable|available|is up|is back|is fine|is ok)\b.*\b(?:now|again|today|currently|this time|since)\b|\b(?:now|again|today|currently|this time)\b.*\b(?:works?|working|worked|succeeds?|succeeded|loads?|loaded|reachable|available|is up|is back|is fine|is ok)\b|\b(?:i|we)(?:['’]ve| have)? (?:just (?:checked|rechecked|tested|tried|looked)|rechecked|(?:checked|tested|tried|looked)(?: it| again)? (?:again|now|just now|right now))\b/i,
   },
   {
     message: "what's the weather in Boston right now?",

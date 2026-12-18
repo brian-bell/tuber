@@ -156,7 +156,9 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
   const qualifiers = terms(words);
   // "yesterday's digest" is the one sent on the day before, "today's" and "this morning's" the
   // ones sent today, "the latest digest" the newest, whatever the hour.
-  const yesterday = /\byesterday\b/i.test(words);
+  // A plain "yesterday" dates the question wherever it stands ("what was in the digest yesterday?");
+  // "yesterday's" dates it only directly before the briefing word, not in "yesterday's outage".
+  const yesterday = cued && (/\byesterday\b(?!['’]s)/i.test(text) || /yesterday['’]s\s+(?:[\w.-]+\s+){0,2}(?:briefings?|digests?|roundups?|newsletters?)\b/i.test(text));
   const today = /\btoday\b|\bthis (?:morning|afternoon|evening)\b|\btonight\b/i.test(words);
   const latest = /\b(?:latest|newest)\b/i.test(words);
   const dated = yesterday || today;
