@@ -35,8 +35,9 @@ jobs:
       # default policy refuses user namespaces to unprofiled programs (the unit's mount directives fail with status 226),
       # so a profile selected only for this account's user manager (a drop-in on user@UID.service, not a path attachment, so no other
       # systemd on the machine is affected) allows them. The sandbox executor inherits it, and the unit's payload is stacked with a
-      # second profile that denies them (stacking keeps the setup label, which NoNewPrivileges requires). The last probe, run with
-      # the unit's NoNewPrivileges, fails the step unless the payload's label includes that denial. The runner-wide setting is untouched.
+      # second profile that denies them (stacking keeps the setup label, which NoNewPrivileges requires). The manager is restarted
+      # so it starts under the profile, and the step fails unless its live label and the payload's label, read with the unit's
+      # NoNewPrivileges, show both profiles. The runner-wide setting is untouched.
       - name: Start a user systemd manager
         run: |
           sudo apparmor_parser -r <<'PROFILE'
@@ -71,14 +72,18 @@ jobs:
             pivot_root,
             /** rwlkm,
             /usr/lib/systemd/systemd-executor ix,
-            /** px -> &tuber-ci-systemd-nouserns,
+            /** px -> tuber-ci-systemd-sandbox//&tuber-ci-systemd-nouserns,
           }
           PROFILE
           sudo mkdir -p "/etc/systemd/system/user@$(id -u).service.d"
           printf '[Service]\nAppArmorProfile=tuber-ci-systemd-sandbox\n' | sudo tee "/etc/systemd/system/user@$(id -u).service.d/apparmor.conf" >/dev/null
           sudo systemctl daemon-reload
           sudo loginctl enable-linger "$USER"
-          sudo systemctl start "user@$(id -u).service"
+          sudo systemctl restart "user@$(id -u).service"
+          manager="$(systemctl show -p MainPID --value "user@$(id -u).service")"
+          mlabel="$(sudo cat "/proc/$manager/attr/current")"
+          echo "manager profile: $mlabel"
+          case "$mlabel" in tuber-ci-systemd-sandbox*) ;; *) echo "the user manager did not start under the setup profile"; exit 1;; esac
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
@@ -86,7 +91,7 @@ jobs:
           "${sandbox[@]}" /usr/bin/true
           label="$("${sandbox[@]}" /usr/bin/cat /proc/self/attr/current)"
           echo "payload profile: $label"
-          case "$label" in *tuber-ci-systemd-nouserns*) ;; *) echo "the sandboxed payload is not stacked with the profile that denies user namespaces"; exit 1;; esac
+          case "$label" in *tuber-ci-systemd-sandbox*tuber-ci-systemd-nouserns*) ;; *) echo "the sandboxed payload is not under both the setup profile and the user-namespace denial"; exit 1;; esac
 
       - name: Build and run tests
         run: npm test
