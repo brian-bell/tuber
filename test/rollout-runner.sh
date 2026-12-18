@@ -15,7 +15,7 @@ mkdir -m 0700 "$DIR"
 
 sudo chmod 0666 /dev/kvm
 sudo hostnamectl set-hostname rollout-vm
-sudo useradd -m -s /bin/bash ubuntu
+id ubuntu >/dev/null 2>&1 || sudo useradd -m -s /bin/bash ubuntu
 echo 'ubuntu ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/ubuntu >/dev/null
 sudo usermod -aG docker ubuntu
 sudo apt-get update -qq
