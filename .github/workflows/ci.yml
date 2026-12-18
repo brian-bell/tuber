@@ -34,17 +34,42 @@ jobs:
       # rather than run it as a plain child, so the runner needs one that can make a mount namespace. The runner's
       # default policy refuses user namespaces to unprofiled programs (the unit's mount directives fail with status 226),
       # so the profile below lets only systemd's manager and sandbox executor make them; the runner-wide setting is untouched.
-      # Every other program the executor starts, the unit's payload included, leaves the profile (ux) and is back under the
-      # default restriction; the last probe fails the step if the payload still runs in it.
+      # The unit's payload moves to a second enforced profile that lacks that permission (px), and the last probe,
+      # run with the unit's NoNewPrivileges, fails the step unless the payload's label is that second profile.
       - name: Start a user systemd manager
         run: |
           sudo apparmor_parser -r <<'PROFILE'
           abi <abi/4.0>,
           include <tunables/global>
-          profile tuber-ci-systemd-sandbox /usr/lib/systemd/{systemd,systemd-executor} flags=(unconfined) {
+          profile tuber-ci-systemd-payload flags=(attach_disconnected) {
+            capability,
+            network,
+            unix,
+            signal,
+            ptrace,
+            dbus,
+            mount,
+            remount,
+            umount,
+            pivot_root,
+            /** rwlkm,
+            /** ix,
+          }
+          profile tuber-ci-systemd-sandbox /usr/lib/systemd/{systemd,systemd-executor} {
             userns,
+            capability,
+            network,
+            unix,
+            signal,
+            ptrace,
+            dbus,
+            mount,
+            remount,
+            umount,
+            pivot_root,
+            /** rwlkm,
             /usr/lib/systemd/systemd-executor ix,
-            /** ux,
+            /** px -> tuber-ci-systemd-payload,
           }
           PROFILE
           sudo loginctl enable-linger "$USER"
@@ -52,11 +77,11 @@ jobs:
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
-          sandbox=(systemd-run --user --pipe --wait --quiet -p TemporaryFileSystem=/:ro -p "BindReadOnlyPaths=/usr -/lib -/lib64 -/bin" -p PrivateTmp=no)
+          sandbox=(systemd-run --user --pipe --wait --quiet -p TemporaryFileSystem=/:ro -p "BindReadOnlyPaths=/usr -/lib -/lib64 -/bin /proc" -p PrivateTmp=no -p NoNewPrivileges=yes)
           "${sandbox[@]}" /usr/bin/true
           label="$("${sandbox[@]}" /usr/bin/cat /proc/self/attr/current)"
           echo "payload profile: $label"
-          case "$label" in *tuber-ci-systemd-sandbox*) echo "the sandboxed payload still runs in the namespace profile"; exit 1;; esac
+          case "$label" in *tuber-ci-systemd-payload*) ;; *) echo "the sandboxed payload is not in the profile without user namespaces"; exit 1;; esac
 
       - name: Build and run tests
         run: npm test
