@@ -102,6 +102,10 @@ Change `deploy/rollout.sh`, `deploy/guest/`, `deploy/claude-hosts.sh`, `deploy/r
 and also run `npm run check:rollout` on a disposable VM made by `test/rollout-vm.sh up <folder>` (source its `env`;
 `down` removes it). It installs and removes the real route with a stand-in Claude Code and no credential, under the
 same VM rules as the checks above, and takes about twenty minutes. The same VM serves `npm run check:publish-unit`.
+The VM needs about 3 GB of memory because the offline check's own guest takes 2 GB inside it; a computer with
+less free memory should use the hosted rehearsal instead: push a branch named `tmp/rollout-<words>` (or run the
+"Rollout rehearsal" workflow by hand) and a GitHub-hosted runner, which has KVM, becomes the disposable machine through
+`test/rollout-runner.sh` and runs both checks with no secret. It is not a required check.
 
 Change `deploy/systemd/tuber-claude@.service` and also run `npm run check:unit-probe`. It
 is not part of `npm test`: it applies the unit's own sandbox directives that a user
