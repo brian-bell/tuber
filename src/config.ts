@@ -31,6 +31,8 @@ export interface Config {
   youtubePlaylist: string;
   // Where the service that opens web pages listens.
   browserSocket: string;
+  // The browser service that opens only public https pages, for lookups.
+  browserPublicSocket: string;
   skillSocket: string;
   // The build route: off unless TUBER_BUILD=on. The launcher holds the Claude
   // sign-in and the check runs the generated files; neither is Tuber.
@@ -138,6 +140,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       .map((url) => secureUrl("TUBER_INVIDIOUS_URLS", url)),
     youtubePlaylist: read("TUBER_YOUTUBE_PLAYLIST") ?? PLAYLIST_TITLE,
     browserSocket: read("TUBER_BROWSER_SOCKET") ?? "/run/tuber-browser.sock",
+    browserPublicSocket: read("TUBER_BROWSER_PUBLIC_SOCKET") ?? "/run/tuber-browser-public.sock",
     skillSocket: read("TUBER_SKILL_SOCKET") ?? "/run/tuber-skill.sock",
     build: build === "on",
     buildSetting: build,

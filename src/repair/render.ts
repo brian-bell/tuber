@@ -1,4 +1,4 @@
-import { chromium, type Page as Tab } from "playwright-core";
+import { chromium, type Browser, type Page as Tab } from "playwright-core";
 import { resolveAll, type ProbeDeps } from "../briefings/probe.js";
 import { publicRequestGuard } from "../research/guard.js";
 import { startPublicProxy } from "../research/proxy.js";
@@ -40,14 +40,16 @@ export async function render(address: string, executablePath: string, { publicOn
   signal?.throwIfAborted();
   // In public-only mode all of the browser's traffic goes through the proxy, which judges and connects to each address itself.
   const proxy = publicOnly ? await startPublicProxy(resolve) : undefined;
-  const browser = await chromium.launch({
-    executablePath,
-    chromiumSandbox: true,
-    ...(proxy ? proxiedLaunch(proxy.port) : {}),
-  });
-  const stop = () => void browser.close().catch(() => {});
+  let browser: Browser | undefined;
+  const stop = () => void browser?.close().catch(() => {});
   signal?.addEventListener("abort", stop, { once: true });
   try {
+    browser = await chromium.launch({
+      executablePath,
+      chromiumSandbox: true,
+      ...(proxy ? proxiedLaunch(proxy.port) : {}),
+    });
+    // The signal may have ended while the browser was starting, before it could close one.
     if (signal?.aborted) throw signal.reason;
     // The same browser, named as it is with a window: many sites refuse the
     // headless name outright, whoever is asking.
@@ -94,7 +96,7 @@ export async function render(address: string, executablePath: string, { publicOn
     throw err;
   } finally {
     signal?.removeEventListener("abort", stop);
-    await browser.close().catch(() => {});
+    await browser?.close().catch(() => {});
     await proxy?.close();
   }
 }

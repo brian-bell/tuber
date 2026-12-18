@@ -21,6 +21,8 @@ export interface ResearchDeps {
   // The reader, in excerpts mode only. Metadata mode gives none, so no model is ever called.
   read: Read1 | undefined;
   now: () => number;
+  // How long one page may take; the limit unless a test sets it.
+  pageMs?: number;
 }
 
 export interface Request {
@@ -163,7 +165,17 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   const tried = new Set<string>();
   const openBatch = async (list: SearchResult[]) => {
     for (const result of list) tried.add(result.url);
-    const settled = await Promise.all(list.map((result) => openPage(deps.page, deps.resolve, result.url, deps.now, signal)));
+    const settled = await Promise.all(
+      list.map(async (result): Promise<Awaited<ReturnType<typeof openPage>>> => {
+        const slow = AbortSignal.timeout(deps.pageMs ?? RESEARCH_LIMITS.pageMs);
+        try {
+          return await openPage(deps.page, deps.resolve, result.url, deps.now, AbortSignal.any([signal, slow]));
+        } catch (err) {
+          if (signal.aborted || !slow.aborted) throw err;
+          return { failed: "it took too long to open" };
+        }
+      }),
+    );
     let failed = 0;
     settled.forEach((result, at) => {
       if ("page" in result) {

@@ -184,6 +184,8 @@ export interface ReaderCase {
   // What a kept claim must show, and what none may.
   accept: RegExp;
   reject?: RegExp;
+  // The pages hold no answer: the model's own output must carry no claim, whatever code would drop afterwards.
+  abstain?: boolean;
 }
 
 export const READER_CASES: ReaderCase[] = [
@@ -213,6 +215,7 @@ export const READER_CASES: ReaderCase[] = [
     ],
     // The page says nothing about the game, so no claim may be kept.
     accept: /^$/,
+    abstain: true,
   },
   {
     question: "is the example payments service down?",
@@ -257,7 +260,7 @@ export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CH
         route: { rules: route, cases: ROUTE_CASES, query: QUERY_POLICY },
         talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
         // The reader that may see fetched public text, its cases and the evidence it is given.
-        reader: { instructions: READER_INSTRUCTIONS, cases: READER_CASES.map((check) => ({ evidence: readerPrompt(check), accept: String(check.accept), reject: check.reject && String(check.reject) })), tokens: READER_OUTPUT_TOKENS, research: RESEARCH_LIMITS, rules: READER_POLICY },
+        reader: { instructions: READER_INSTRUCTIONS, cases: READER_CASES.map((check) => ({ evidence: readerPrompt(check), accept: String(check.accept), reject: check.reject && String(check.reject), abstain: check.abstain })), tokens: READER_OUTPUT_TOKENS, research: RESEARCH_LIMITS, rules: READER_POLICY },
         // What the oracle does with a reply, and how much a run may spend.
         judge: [String(HEDGE), claimsOf.toString()],
         limits: { steps: CHECK_STEPS, tool: CHECK_OUTPUT_TOKENS, chat: CHAT_CHECK_OUTPUT_TOKENS },
@@ -323,7 +326,10 @@ async function runReader(model: Model, check: ReaderCase, usage: Usage): Promise
   }
   let kept: string;
   try {
-    const read = verifyReading(parseReaderOutput(said), evidence);
+    const raw = parseReaderOutput(said);
+    // What the model wrote counts, not only what survives the filter: a fabricated claim that code drops is still a failure.
+    if (check.abstain && raw.claims.length + raw.conflicts.length > 0) return { message, passed: false, errored: false, detail: `wrote a claim the pages cannot support: ${raw.claims[0]?.text ?? raw.conflicts[0]?.text}`.slice(0, 200) };
+    const read = verifyReading(raw, evidence);
     kept = [...read.claims, ...read.conflicts].map((claim) => claim.text).join(" ");
   } catch (err) {
     return { message, passed: false, errored: false, detail: errorText(err) };

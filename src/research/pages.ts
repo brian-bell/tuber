@@ -4,6 +4,7 @@
 import { parseHTML } from "linkedom";
 import { assertPublic, type ProbeDeps } from "../briefings/probe.js";
 import { parseFeed } from "../briefings/readers.js";
+import { paywalled } from "../repair/extract.js";
 import type { Fetch } from "../repair/browser.js";
 
 export interface OpenedPage {
@@ -49,20 +50,39 @@ function publishedOf(document: Document, now: number): string | undefined {
   return undefined;
 }
 
+// Lines shorter than a passage are values and labels ("Fair", "44°F", "Humidity 40%"): neighbouring short lines stay
+// together so a reading keeps its label and time, rather than being dropped for length.
+function passagesOf(lines: string[]): string[] {
+  const out: string[] = [];
+  let run = "";
+  const flush = () => {
+    if (run.length >= MIN_PASSAGE) out.push(run);
+    run = "";
+  };
+  for (const line of lines) {
+    if (line.length >= MIN_PASSAGE) {
+      flush();
+      out.push(line);
+    } else {
+      run = run ? `${run} ${line}` : line;
+      if (run.length >= MIN_PASSAGE * 4) flush();
+    }
+  }
+  flush();
+  return out.filter((line, at, all) => all.indexOf(line) === at).slice(0, MAX_PASSAGES);
+}
+
 export function readHtml(html: string, now: number): Omit<OpenedPage, "url" | "retrievedAt"> {
   const { document } = parseHTML(html.slice(0, 2_000_000));
   const doc = document as unknown as Document;
+  // A page that holds only a preview is not read: paid text comes from the owner's own mail, not from a page.
+  if (paywalled(doc)) throw new Error("the page holds only a preview behind a paywall");
   const published = publishedOf(doc, now);
   const title = clean(doc.querySelector('meta[property="og:title"]')?.getAttribute("content") ?? doc.querySelector("title")?.textContent ?? doc.querySelector("h1")?.textContent ?? "").slice(0, 160);
   for (const element of doc.querySelectorAll(SKIP)) element.remove();
   // Text nodes of neighbouring blocks would run together; a line break keeps each block its own passage.
   for (const element of doc.querySelectorAll(BLOCKS)) element.append(doc.createTextNode("\n"));
-  const passages = (doc.body?.textContent ?? "")
-    .split("\n")
-    .map(clean)
-    .filter((line) => line.length >= MIN_PASSAGE)
-    .filter((line, at, all) => all.indexOf(line) === at)
-    .slice(0, MAX_PASSAGES);
+  const passages = passagesOf((doc.body?.textContent ?? "").split("\n").map(clean).filter((line) => line.length > 0));
   return { title, passages, ...(published ? { published } : {}) };
 }
 
@@ -70,14 +90,15 @@ const TEXT = new Set(["text/html", "application/xhtml+xml", "text/plain"]);
 const FEED = new Set(["application/rss+xml", "application/atom+xml", "application/xml", "text/xml", "application/rdf+xml"]);
 
 // A feed is read with the parser the briefings use; what it yields is each entry's title, date and start of text.
-function readFeed(body: string, base: string): Omit<OpenedPage, "url" | "retrievedAt"> | undefined {
+function readFeed(body: string, base: string, now: number): Omit<OpenedPage, "url" | "retrievedAt"> | undefined {
   const items = parseFeed(body.slice(0, 2_000_000), base);
   if (items.length === 0) return undefined;
-  const dates = items.flatMap((item) => (item.date ? [Date.parse(item.date)] : [])).filter(Number.isFinite);
+  // A date that has not come yet is not believed, as for a page.
+  const dates = items.flatMap((item) => (item.date ? [Date.parse(item.date)] : [])).filter((at) => Number.isFinite(at) && at <= now);
   const title = /<title[^>]*>([^<]{1,160})<\/title>/i.exec(body)?.[1]?.trim() ?? "";
   return {
     title,
-    passages: items.slice(0, 20).map((item) => clean(`${item.title}${item.date ? ` (${item.date.slice(0, 10)})` : ""}${item.text ? `: ${item.text.slice(0, 200)}` : ""}`)),
+    passages: items.slice(0, 20).map((item) => clean(`${item.title}${item.date && Date.parse(item.date) <= now ? ` (${item.date.slice(0, 10)})` : ""}${item.text ? `: ${item.text.slice(0, 200)}` : ""}`)),
     ...(dates.length > 0 ? { published: new Date(Math.max(...dates)).toISOString() } : {}),
   };
 }
@@ -101,7 +122,7 @@ export async function openPage(fetchPage: Fetch, resolve: ProbeDeps["resolve"], 
     if (page.status >= 400) return { failed: `it answered HTTP ${page.status}` };
     let read: Omit<OpenedPage, "url" | "retrievedAt"> | undefined;
     if (FEED.has(page.contentType)) {
-      read = readFeed(page.body, page.url);
+      read = readFeed(page.body, page.url, retrievedAt);
       if (!read) return { failed: "it is not a feed or a web page" };
     } else if (!TEXT.has(page.contentType)) return { failed: "it is not a web page" };
     else read = page.contentType === "text/plain" ? { title: "", passages: page.body.split("\n").map(clean).filter((line) => line.length >= MIN_PASSAGE).slice(0, MAX_PASSAGES) } : readHtml(page.body, retrievedAt);

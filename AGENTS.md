@@ -27,7 +27,7 @@ the tests; `npm run build` only builds.
   message, or its topic and a short follow-up, and refuses one with a link, an email, an
   id, a key or a long number: the provider never sees a transcript, a briefing or a secret.
   A turn makes at most two searches and opens three public https pages, only through the
-  browser service in its public-only mode (every request and redirect is judged); the
+  browser service's own public-only unit (all its traffic goes through a proxy that judges every address); the
   ledger allows 100 searches in any 30 days, spent when made. There is one provider and no
   fallback. With `TUBER_SEARCH_EVIDENCE=excerpts` (the default) one tool-free call, the
   reader, may be sent up to 8 KiB of passages code chose from those pages, each with its

@@ -27,6 +27,11 @@ export async function startPublicProxy(resolve: ProbeDeps["resolve"], dial: Dial
     open.add(client);
     client.on("close", () => open.delete(client));
     client.on("error", () => {});
+    // Read so that a client leaving is noticed while a name is looked up; it sends nothing more before the tunnel is open.
+    let gone = false;
+    client.on("end", () => (gone = true));
+    client.on("close", () => (gone = true));
+    client.resume();
     const refuse = () => {
       refused.push(`connect ${req.url ?? ""}`);
       client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
@@ -41,6 +46,8 @@ export async function startPublicProxy(resolve: ProbeDeps["resolve"], dial: Dial
     } catch {
       return refuse();
     }
+    // A client that gave up while its name was being looked up is not served.
+    if (gone || client.destroyed) return;
     const upstream = dial(addresses[0]!, 443);
     open.add(upstream);
     upstream.on("close", () => {

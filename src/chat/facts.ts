@@ -54,4 +54,5 @@ export function readingFacts(baseUrl: string, id: string, reading: unknown): str
 }
 
 // The line a remembered exchange carries as Tuber's side.
-export const factsReply = (facts: string[]): string => `(Tuber ran a tool for this and recorded only these facts)\n${facts.slice(0, 8).join("\n")}`.slice(0, 1500);
+export const FACTS_HEADER = "(Tuber ran a tool for this and recorded only these facts)";
+export const factsReply = (facts: string[]): string => `${FACTS_HEADER}\n${facts.slice(0, 8).join("\n")}`.slice(0, 1500);

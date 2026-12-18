@@ -98,7 +98,9 @@ const LIVE_TOPIC = /\b(?:weather|forecast|scores?|standings|who (?:won|is winnin
 const SOFT_TOPIC = /\b(?:temperature|rain(?:ing)?|snow(?:ing)?|incident|fixtures?|(?:game|match|race|fight)(?: result)?)\b/i;
 const TIME_ANCHOR = /\b(?:today|tonight|tomorrow|yesterday|last night|right now|currently|at the moment|as of now|this (?:morning|afternoon|evening|week|weekend)|still|latest|newest|up to date)\b/i;
 // "why does it rain" and "how does a forecast work" ask for an explanation, which stays with the chat.
-const EXPLAINER = /^(?:why|how (?:do|does|did)|what causes|explain)\b/i;
+const EXPLAINER = /^(?:why|how (?:do|does|did)|what causes|explain|define|what (?:is|are|does) (?:a|an)\b|what does .{1,40} mean)/i;
+// A place named after "in": what makes "the temperature in Boston" a question about now.
+const PLACE = /\b(?:in|near|around)\s+(?!(?:general|winter|summer|spring|autumn|fall|theory|the (?:past|winter|summer|spring|autumn|fall))\b)[\w'-]{3,}/i;
 // What is about the owner is not public: "what should I eat today?" or "when does my flight leave?".
 const PERSONAL = /\b(?:i|i'm|i'll|my|we|our)\b/i;
 const CURRENT_FACT = new RegExp(`${LIVE_TOPIC.source}|${SOFT_TOPIC.source}`, "i");
@@ -107,6 +109,8 @@ const EXPLICIT_SEARCH = /\b(?:search (?:the )?(?:web|online|internet|for)|look (
 
 export function asksForCurrent(raw: string, replying = false): boolean {
   const said = plain(raw).trim().replace(POLITE, "");
+  // What is about the owner is not public, however it is asked; the chat says what it cannot check.
+  if (PERSONAL.test(said)) return false;
   if (CREATIVE.test(said) && !EXPLICIT_SEARCH.test(said)) return false;
   if (EXPLICIT_SEARCH.test(said)) return true;
   if (BRIEFING_WORD.test(said) || READING_OR_LINK.test(said)) return false;
@@ -115,12 +119,16 @@ export function asksForCurrent(raw: string, replying = false): boolean {
   const asking = QUESTION.test(said);
   const anchored = TIME_ANCHOR.test(said);
   if (asking && LIVE_TOPIC.test(said) && (anchored || !EXPLAINER.test(said))) return true;
-  if (asking && SOFT_TOPIC.test(said) && anchored) return true;
+  if (asking && SOFT_TOPIC.test(said) && (anchored || PLACE.test(said)) && !EXPLAINER.test(said)) return true;
   // "is it fixed now?" names nothing: only after a lookup, which gives it a topic, is it a question to search.
   if (IS_DOWN.test(said) && asking && terms(said).length >= 2) return true;
   // A time word with a subject of its own: "what time does the Louvre close today?", but not "what day is it today?".
-  return asking && anchored && !EXPLAINER.test(said) && !PERSONAL.test(said) && terms(said.replace(new RegExp(`${TIME_ANCHOR.source}|\\b(?:day|date|time|week|month|year)\\b`, "gi"), " ")).length >= 1;
+  return asking && anchored && !EXPLAINER.test(said) && terms(said.replace(new RegExp(`${TIME_ANCHOR.source}|\\b(?:day|date|time|week|month|year)\\b`, "gi"), " ")).length >= 1;
 }
+
+// A request for the replacement of a source that failed: "find the official link for the Rust feed", "where did it move".
+const REPLACEMENT = /\b(?:(?:official|new|working|replacement)\s+(?:link|page|site|url|feed|address)|replacement|replace|moved|(?:find|get)\b.*\b(?:link|feed|address))\b/i;
+export const asksForReplacement = (raw: string): boolean => REPLACEMENT.test(plain(raw));
 
 // Whether a message is one for a public lookup: it asks about something that changes, or it is a bare follow-up
 // ("is it fixed now?") to the exchange just before it, whose lookup left `topic`.
@@ -139,7 +147,7 @@ export function isOperational(raw: string, names: string[] = [], replying = fals
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK].map(String),
+  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
   String(terms), [...STOP].sort().join(" "),
   ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, asksForCurrent, asksForLookup, isFollowUp].map(String),
 ].join("\n");

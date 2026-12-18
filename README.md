@@ -202,9 +202,9 @@ that is still running: its answer is neither sent nor remembered.
   Brave, and no fallback. A stable question ("at what temperature does water boil?") stays with the chat.
 - A turn makes at most two searches and opens three pages; 100 searches are allowed in any 30
   days, and one is spent when it is made. Pages open only in the browser service's public-only
-  mode: all of the browser's traffic goes through a proxy of its own that tunnels only to port 443 of a
-  public host and connects to the address it judged. That mode needs the updated browser unit: run
-  `deploy/setup.sh` again after updating, or lookups fail closed.
+  service of its own (`tuber-browser-public.socket`): all of the browser's traffic goes through a proxy
+  that tunnels only to port 443 of a public host and connects to the address it judged. The service
+  that repair uses keeps loopback denied. Run `deploy/setup.sh` again after updating, or lookups fail closed.
 - `TUBER_SEARCH_EVIDENCE=excerpts` (the default): one tool-free model call may read up to 8 KiB
   of passages from those pages. It must cite passage ids; code drops any statement with a figure
   the cited passage does not hold in full (47 is not 47.9, 5 is not -5, and a name like CVE-2024-1234 keeps its prefix), requires two pages for a disagreement, and writes every link,
@@ -714,7 +714,7 @@ what code runs with your tokens.
   the secrets either), with the folder `/var/lib/tuber-status` that `tuber` writes and
   the group `tuber-status` reads.
 - The system's `chromium` package, and `tuber-browser.socket` with the service it
-  starts.
+  starts, and `tuber-browser-public.socket`, a second service for lookups that opens only public https pages.
 - The `ffmpeg` package, and yt-dlp and Deno in `/opt/tuber/tools`.
 - Secrets in `/etc/tuber/tuber.env`, readable by root and `tuber`. `/etc/tuber`
   can be entered but not listed, and the update source in it is readable by root

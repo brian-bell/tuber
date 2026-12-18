@@ -1,7 +1,7 @@
 // Rule: a web page is opened only by the browser service, and for a public lookup it reaches only public https
 // hosts. These tests use the real proxy and the real Chromium; the pages are disposable local servers.
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer as http, type Server } from "node:http";
 import { connect, createServer as tcp, type AddressInfo } from "node:net";
@@ -63,6 +63,34 @@ test("the proxy tunnels only to port 443 of a public host, and connects to the a
   }
 });
 
+test("the proxy does not dial for a client that left while its name was being looked up", async () => {
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => (release = resolve));
+  const dialed: string[] = [];
+  const proxy = await startPublicProxy(
+    async () => {
+      await waiting;
+      return ["93.184.216.34"];
+    },
+    (address) => {
+      dialed.push(address);
+      return connect(1, "127.0.0.1");
+    },
+  );
+  try {
+    const socket = connect(proxy.port, "127.0.0.1", () => socket.write("CONNECT public.example.com:443 HTTP/1.1\r\nHost: public.example.com:443\r\n\r\n"));
+    socket.on("error", () => {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    socket.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(dialed, []);
+  } finally {
+    await proxy.close();
+  }
+});
+
 test("a real Chromium with only the proxy's route out cannot reach this machine's network by page, script or WebSocket", { skip }, async () => {
   const { server, port, hits } = await disposable();
   const proxy = await startPublicProxy(async () => ["93.184.216.34"]);
@@ -119,55 +147,67 @@ test("a public-only render refuses an address on this machine, plain http and a 
   }
 });
 
-const chromiumPids = (): Set<string> => {
+// Waits for a condition for a bounded time, so a regression fails the test instead of hanging it.
+async function until(what: string, condition: () => boolean, ms = 8_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+// The processes this test's own child tree holds, not every browser on the machine.
+const childrenOf = (pid: number): string[] => {
   try {
-    return new Set(execFileSync("pgrep", ["-f", "playwright_chromiumdev_profile"], { encoding: "utf8" }).split("\n").filter(Boolean));
+    return execFileSync("pgrep", ["-P", String(pid)], { encoding: "utf8" }).split("\n").filter(Boolean);
   } catch {
-    return new Set();
+    return [];
   }
-};
-const gone = async (pids: Set<string>) => {
-  for (let i = 0; i < 50; i++) {
-    const now = chromiumPids();
-    if (![...now].some((pid) => !pids.has(pid))) return true;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  return false;
 };
 
 test("a render stops when its signal does, with its browser closed", { skip }, async () => {
   const { server, port, hits } = await disposable();
-  const before = chromiumPids();
   try {
     const controller = new AbortController();
     const pending = render(`http://127.0.0.1:${port}/hang`, CHROMIUM, { signal: controller.signal });
-    while (hits.count === 0) await new Promise((resolve) => setTimeout(resolve, 50));
+    pending.catch(() => {});
+    await until("the page request", () => hits.count > 0);
+    // Chromium is this process's own child; none is left once the render has stopped.
+    assert.ok(childrenOf(process.pid).length > 0);
     const stopped = Date.now();
     controller.abort(new Error("stopped"));
     await assert.rejects(pending, /stopped/);
     assert.ok(Date.now() - stopped < 5_000);
-    assert.equal(await gone(before), true);
+    await until("the browser to exit", () => childrenOf(process.pid).length === 0);
   } finally {
     for (const release of hits.held) release();
     server.close();
   }
 });
 
+test("a render whose signal ended before the browser started leaves no browser and no proxy", { skip }, async () => {
+  const controller = new AbortController();
+  controller.abort(new Error("stopped"));
+
+  await assert.rejects(render("https://page.example.com/", CHROMIUM, { publicOnly: true, signal: controller.signal, resolve: async () => ["93.184.216.34"] }), /stopped/);
+
+  assert.deepEqual(childrenOf(process.pid), []);
+});
+
 test("the browser service process stops rendering when its client closes the connection", { skip }, async () => {
   const { server, port, hits } = await disposable();
-  const before = chromiumPids();
   const host = spawn(process.execPath, [fileURLToPath(new URL("../src/repair/browser-host.js", import.meta.url))], { env: { ...process.env, TUBER_CHROMIUM: CHROMIUM }, stdio: ["pipe", "pipe", "inherit"] });
   const exited = new Promise<number | null>((resolve) => host.once("exit", resolve));
   let answer = "";
   host.stdout.on("data", (chunk) => (answer += chunk));
   try {
     host.stdin.write(`http://127.0.0.1:${port}/hang\n`);
-    while (hits.count === 0) await new Promise((resolve) => setTimeout(resolve, 50));
+    await until("the page request", () => hits.count > 0);
+    assert.ok(childrenOf(host.pid!).length > 0);
     host.stdin.destroy();
-    const code = await Promise.race([exited, new Promise<string>((resolve) => setTimeout(() => resolve("still running"), 10_000))]);
+    const code = await Promise.race([exited, new Promise<string>((resolve) => setTimeout(() => resolve("still running"), 10_000).unref())]);
     assert.equal(code, 0, answer);
     assert.match(answer, /closed the connection/);
-    assert.equal(await gone(before), true);
   } finally {
     host.kill();
     for (const release of hits.held) release();

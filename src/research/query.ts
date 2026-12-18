@@ -2,6 +2,7 @@
 // owner's one message and, for a follow-up, the topic of an earlier lookup (itself a query that
 // was public when it was sent). Never a transcript, a briefing, a link, an id or a secret.
 import { terms } from "../chat/context.js";
+import { FACTS_HEADER } from "../chat/facts.js";
 import { TOPIC_MARK } from "./limits.js";
 
 export const MAX_QUERY_CHARS = 200;
@@ -14,6 +15,7 @@ const PRIVATE: [RegExp, string][] = [
   [/\b(?:rd|in|ch|msg|tok|sk|pk)_[A-Za-z0-9]{3,}/i, "a reading or inbox id"],
   [/\b[A-Za-z0-9_-]{24,}\b/, "something that looks like a key"],
   [/\d[\d\s().-]{8,}\d/, "a long number"],
+  [/\b(?:my|mine|our|ours|myself|i'm|i've|i'll)\b|\bI\b/, "something about you"],
   [/\b(?:password|passcode|passphrase|api key|token|credential|private key|secret|my (?:home )?address|my (?:account|ssn)|social security)\b/i, "something private"],
 ];
 
@@ -39,10 +41,11 @@ export function withTopic(text: string, topic: string | undefined): string {
   return topic && isFollowUp(text) ? `${topic} ${text}` : text;
 }
 
-// The topic of the newest lookup the conversation holds, read from the facts it left.
+// The subject a lookup left, read only from the first fact line of an exchange that code wrote as facts; a line in a
+// model's own reply is prose, never a subject.
 export function topicOf(replies: string[]): string | undefined {
   for (const reply of [...replies].reverse()) {
-    const found = new RegExp(`${TOPIC_MARK} "([^"\\n]+)"`).exec(reply);
+    const found = new RegExp(`^${FACTS_HEADER.replace(/[()]/g, "\\$&")}\n${TOPIC_MARK} "([^"\n]+)"`).exec(reply);
     if (found) return found[1];
   }
   return undefined;

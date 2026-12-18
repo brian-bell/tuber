@@ -1,0 +1,37 @@
+[Unit]
+Description=Tuber's browser, for one public page
+CollectMode=inactive-or-failed
+
+[Service]
+User=tuber-browser
+ExecStart=/opt/tuber/node/bin/node /opt/tuber/live/current/dist/src/repair/browser-host.js
+Environment=HOME=/tmp TUBER_CHROMIUM=/usr/bin/chromium TUBER_BROWSER_PUBLIC=1
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=120
+MemoryMax=1500M
+
+# A page chooses what it loads, so the browser is kept from private addresses. 127.0.0.53 is the
+# system's name resolver. 127.0.0.1 is for the one proxy this service starts for itself: the browser's
+# every connection goes through it, and it tunnels only to port 443 of a public host. Repair and
+# briefing reads use tuber-browser@.service, which keeps loopback denied.
+IPAddressAllow=127.0.0.53 127.0.0.1/32
+IPAddressDeny=localhost link-local multicast 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 fc00::/7
+
+# Chromium makes namespaces for its own sandbox, so those stay allowed.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+InaccessiblePaths=-/etc/tuber -/var/lib/tuber

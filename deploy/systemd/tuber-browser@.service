@@ -13,9 +13,8 @@ RuntimeMaxSec=120
 MemoryMax=1500M
 
 # A page chooses what it loads, so the browser is kept from loopback and private
-# addresses. 127.0.0.53 is the system's name resolver. 127.0.0.1 is the one proxy a public-only
-# render starts for itself, which refuses all but https to public hosts; nothing else listens there for this account.
-IPAddressAllow=127.0.0.53 127.0.0.1/32
+# addresses. 127.0.0.53 is the system's name resolver.
+IPAddressAllow=127.0.0.53
 IPAddressDeny=localhost link-local multicast 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 fc00::/7
 
 # Chromium makes namespaces for its own sandbox, so those stay allowed.

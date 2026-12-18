@@ -18,7 +18,7 @@ import { factsReply, savedFacts } from "./chat/facts.js";
 import { pickOffered, render, select, terms } from "./chat/context.js";
 import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
-import { asksForLookup, isOperational } from "./chat/route.js";
+import { asksForLookup, asksForReplacement, isOperational } from "./chat/route.js";
 import { runTurn, type AgentDeps } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
@@ -87,6 +87,8 @@ export interface BotDeps {
   web?: { fetch?: typeof fetch; page?: Fetch; resolve?: ProbeDeps["resolve"]; search?: Search; researchPage?: Fetch };
   // How long a lookup may run before it is stopped; 30 seconds unless a test sets it.
   deadlineMs?: number;
+  // How long one page of a lookup may take; 8 seconds unless a test sets it.
+  pageMs?: number;
   // Called once, when the bot first reads from the chat.
   ready?: () => void;
   now?: () => number;
@@ -127,6 +129,8 @@ export class Bot {
   private readonly briefings: BriefingChat;
   // The one lookup running outside the queue, and the conversation it began in.
   private lookup: { controller: AbortController } | undefined;
+  // A question about which failed source is meant, waiting for the owner's next typed message to name one.
+  private which: { chatId: number; text: string; guard: Guard; options: { label: string; url: string | undefined; words: string[] }[] } | undefined;
 
   constructor(private readonly deps: BotDeps) {
     const { config, ledger, chat, ownerId, web } = deps;
@@ -436,6 +440,8 @@ export class Bot {
     const guard: Guard = { epoch: this.memory.epoch, scope };
     // A request to act goes first to the model that has tools, with that one message. When it
     // calls no tool the message was not one, and the same message goes on to the chat.
+    const resumed = this.resumeWhich(message, text, spec, typed);
+    if (resumed) return resumed;
     if (isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
       const facts: string[] = [];
       const done = await runTurn(this.model(spec), this.agentDeps(typed), text, facts);
@@ -444,6 +450,22 @@ export class Bot {
     const lookup = this.planLookup(message, text, spec, scope, typed, guard);
     if (lookup) return lookup;
     return this.converse(message, text, spec, scope, typed, waiting, guard);
+  }
+
+  // The owner's answer to "Which one do you mean?": naming exactly one carries that source into the lookup the question asked for.
+  private resumeWhich(message: TelegramMessage, text: string, spec: ModelSpec, typed: boolean): Answer | undefined {
+    const pending = this.which;
+    if (!pending || pending.chatId !== message.chat.id) return undefined;
+    this.which = undefined;
+    if (!typed || !this.holds(pending.guard, pending.chatId) || this.lookup) return undefined;
+    const words = terms(text);
+    const picked = pending.options.filter((option) => option.words.some((word) => words.includes(word)));
+    if (picked.length !== 1) return undefined;
+    const failed = { label: picked[0]!.label, url: picked[0]!.url };
+    return {
+      text: "Looking that up in public sources. I will answer this message when I have it, within 30 seconds.",
+      after: () => this.beginLookup(message, pending.text, spec, pending.guard, undefined, failed),
+    };
   }
 
   private get searching(): boolean {
@@ -465,11 +487,16 @@ export class Bot {
     if (this.lookup) return { text: "I am still looking something up for you. Ask again once it answers." };
     // A reply to a briefing whose source failed is a question about replacing that source.
     const snapshot = replying ? ledger.snapshots(chatId, scope, new Date(this.now - 7 * 86_400_000).toISOString()).find((held) => held.messageId === message.reply_to_message!.message_id || held.ids?.includes(message.reply_to_message!.message_id)) : undefined;
+    // Only a request to replace a source looks at the failed ones; any other question is searched as it stands.
+    const broken = snapshot && asksForReplacement(text) ? snapshot.sources.filter((source) => source.status !== "read") : [];
     const words = terms(text);
-    const broken = snapshot?.sources.filter((source) => source.status !== "read") ?? [];
     const matching = broken.filter((source) => terms(`${source.id} ${source.label}`).some((word) => words.includes(word)));
-    if (matching.length > 1) return { text: `More than one source failed that fits: ${matching.map((source) => source.label).join(", ")}. Which one do you mean?` };
-    const named = matching[0] ?? (broken.length === 1 ? broken[0] : undefined);
+    const named = matching.length === 1 ? matching[0] : broken.length === 1 ? broken[0] : undefined;
+    if (!named && broken.length > 1) {
+      const options = (matching.length > 1 ? matching : broken).map((source) => ({ label: source.label, url: source.url, words: terms(`${source.id} ${source.label}`) }));
+      this.which = { chatId, text, guard, options };
+      return { text: `More than one source failed: ${options.map((option) => option.label).join(", ")}. Which one do you mean?` };
+    }
     const failed = named ? { label: named.label, url: named.url } : undefined;
     return {
       text: "Looking that up in public sources. I will answer this message when I have it, within 30 seconds.",
@@ -497,11 +524,12 @@ export class Bot {
         const out = await research(
           {
             search: web?.search ?? braveSearch(config.braveKey!),
-            page: web?.researchPage ?? browserFetch(config.browserSocket, { publicOnly: true }),
+            page: web?.researchPage ?? browserFetch(config.browserPublicSocket),
             resolve: web?.resolve ?? resolveAll,
             reserve: () => (ledger.reserveSearch(this.now, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.windowMs) ? { ok: true } : { ok: false, freeAt: ledger.nextSearchFree(this.now, RESEARCH_LIMITS.windowMs) }),
             read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec)) : undefined,
             now: () => this.now,
+            ...(this.deps.pageMs === undefined ? {} : { pageMs: this.deps.pageMs }),
           },
           { text, topic, failed },
           signal,

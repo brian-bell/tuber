@@ -65,7 +65,7 @@ interface World {
   library: Library;
 }
 
-function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number } = {}): World {
+function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs?: number } = {}): World {
   const settings = config({ TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000", ...env });
   const store = ledger();
   store.recordCheck(spec.id, checkKey(settings, spec), true, "2026-12-15T00:00:00Z");
@@ -118,6 +118,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number } = {})
     },
     now: () => clock.at,
     ...(extra.deadlineMs === undefined ? {} : { deadlineMs: extra.deadlineMs }),
+    ...(extra.pageMs === undefined ? {} : { pageMs: extra.pageMs }),
   });
   return { bot, chat, store, settings, model, clock, searched, opened, readers, results, pages, reader, library };
 }
@@ -478,7 +479,7 @@ test("the search switches are refused when mistyped and stay off without a key",
 test("a message with a private-looking word in it is not searched, and the refusal says why", async () => {
   for (const [text, what] of [
     ["what's the weather in Boston for ada@example.com right now?", "an email address"],
-    ["is my password manager down right now?", "something private"],
+    ["is the password manager at Acme down right now?", "something private"],
     ["is the service at 555 123 4567 down?", "a long number"],
     ["is sk-ant-api03-AbCdEfGhIjKl down?", "something that looks like a key"],
   ] as const) {
@@ -489,6 +490,18 @@ test("a message with a private-looking word in it is not searched, and the refus
 
     assert.deepEqual(w.searched, [], text);
     assert.match(w.chat.texts.at(-1)!, new RegExp(`has ${what} in it, so I did not send it to a search`), text);
+  }
+});
+
+test("a message about the owner is never searched, even when it asks about the weather or an incident", async () => {
+  for (const text of ["what's the weather at my house in Boston right now?", "search the web for my sister's outage", "did we win the game last night?", "is my GitHub down?"]) {
+    const w = world();
+
+    await say(w, text);
+    await w.bot.idle();
+
+    assert.deepEqual(w.searched, [], text);
+    assert.equal(w.chat.texts.at(-1), "Chat reply.", text);
   }
 });
 
@@ -737,7 +750,7 @@ test("openPage judges the address and the one the browser ended on", async () =>
   assert.deepEqual(await open("https://ok.example.com/x", pageAt("https://ok.example.com/x", "<html><body></body></html>")), { failed: "it had no readable text" });
 });
 
-test("the browser service is asked for a public page by its marked line, and a guard refuses private, plain and unresolvable requests", async () => {
+test("the browser service is asked on its own socket, and a guard refuses private, plain and unresolvable requests", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tuber-browser-"));
   const path = join(dir, "browser.sock");
   const lines: string[] = [];
@@ -749,12 +762,12 @@ test("the browser service is asked for a public page by its marked line, and a g
   });
   await new Promise<void>((resolve) => server.listen(path, resolve));
   try {
-    await browserFetch(path, { publicOnly: true })("https://a.example.com/");
+    await browserFetch(path)("https://a.example.com/");
     await browserFetch(path)("https://b.example.com/");
   } finally {
     server.close();
   }
-  assert.deepEqual(lines, ["public https://a.example.com/\n", "https://b.example.com/\n"]);
+  assert.deepEqual(lines, ["https://a.example.com/\n", "https://b.example.com/\n"]);
 
   const asked: string[] = [];
   const guard = publicRequestGuard(async (host) => {
@@ -790,19 +803,22 @@ test("the search log is bounded by the thirty-day window and by the rows it keep
   assert.equal(store.nextSearchFree(NOW, RESEARCH_LIMITS.windowMs), NOW + RESEARCH_LIMITS.windowMs);
 });
 
-test("a figure counts only when it is whole in what it cites: 47 is not 47.9, 5 is not -5, and an identifier keeps its prefix", () => {
-  const passages = ["The high is near 47.9 degrees; it fell 5 points after a drop of -5 on v1.90.0, as CVE-2024-1234 describes."];
+test("a figure counts only when it is whole and in order in what it cites: 47 is not 47.9, a score is not reversed, a date is not reordered, an identifier keeps its prefix", () => {
+  const passages = ["The high is near 47.9 degrees.", "The price fell after a drop of -5 points.", "Arsenal beat Chelsea 2-1 on 2026-12-18.", "It shipped in v1.90.0, as CVE-2024-1234 describes."];
   const evidence = buildEvidence("high", [{ title: "t", url: "https://a.example.com/", retrievedAt: NOW, passages }], NOW);
-  const read = (text: string) => verifyReading({ claims: [{ text, spans: ["S1.1"] }], conflicts: [] }, evidence).claims.length;
+  const kept = (text: string, span: string) => verifyReading({ claims: [{ text, spans: [span] }], conflicts: [] }, evidence).claims.length;
 
-  assert.equal(read("The high is near 47.9."), 1);
-  assert.equal(read("The high is near 47."), 0);
-  assert.equal(read("It dropped by -5."), 1);
-  assert.equal(read("It fell by -50."), 0);
-  assert.equal(read("CVE-2024-1234 describes it."), 1);
-  assert.equal(read("GHSA-2024-1234 describes it."), 0);
-  assert.equal(read("It shipped in v1.90.0."), 1);
-  assert.equal(read("It shipped in v1.90."), 0);
+  assert.equal(kept("The high is near 47.9.", "S1.1"), 1);
+  assert.equal(kept("The high is near 47.", "S1.1"), 0);
+  assert.equal(kept("It dropped by -5.", "S1.2"), 1);
+  assert.equal(kept("It dropped by 5.", "S1.2"), 0);
+  assert.equal(kept("Arsenal beat Chelsea 2-1.", "S1.3"), 1);
+  assert.equal(kept("Arsenal beat Chelsea 1-2.", "S1.3"), 0);
+  assert.equal(kept("The game was on 2026-12-18.", "S1.3"), 1);
+  assert.equal(kept("The game was on 18-12-2026.", "S1.3"), 0);
+  assert.equal(kept("It shipped in v1.90.0.", "S1.4"), 1);
+  assert.equal(kept("It shipped in v1.90.", "S1.4"), 0);
+  assert.equal(kept("GHSA-2024-1234 describes it.", "S1.4"), 0);
 });
 
 test("a page's date is only what it marks as published, never a bare time or a day that has not come", () => {
@@ -898,6 +914,8 @@ test("a short follow-up is about the answer replied to or the exchange just befo
   await say(w, "is it fixed now?", first);
   await w.bot.idle();
   assert.equal(w.searched.at(-1), "is GitHub down? is it fixed now?");
+  // Every one of these was read-only: none went to the model that has tools, so none could call an acting tool.
+  assert.equal(toolCalls(w).length, 0);
 });
 
 test("when more than one failed source fits the question, Tuber asks which and looks nothing up", async () => {
@@ -910,7 +928,20 @@ test("when more than one failed source fits the question, Tuber asks which and l
   await w.bot.idle();
 
   assert.deepEqual(w.searched, []);
-  assert.match(w.chat.texts.at(-1)!, /More than one source failed that fits: Rust Blog, Rust News\. Which one do you mean\?/);
+  assert.match(w.chat.texts.at(-1)!, /More than one source failed: Rust Blog, Rust News\. Which one do you mean\?/);
+
+  // The answer names one: the lookup the question asked for runs for that source, and only for it.
+  w.results.next = () => [];
+  await say(w, "the news one");
+  await w.bot.idle();
+  assert.equal(w.searched[0], "find the official link for the Rust feed example.com");
+  // A question that is not a replacement never looks at the failed sources.
+  const other = world();
+  other.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: chatScope(other.settings, other.store, OWNER, "anthropic"), name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [failed("rustblog", "Rust Blog"), failed("rustnews", "Rust News")] });
+  other.results.next = () => [];
+  await say(other, "is GitHub down?", 20);
+  await other.bot.idle();
+  assert.deepEqual(other.searched.slice(0, 1), ["is GitHub down?"]);
 });
 
 test("the owner's own label for a source is never sent to the search, only the public site of its address", async () => {
@@ -944,11 +975,87 @@ test("a wait on a name lookup or the browser ends with the signal, and the servi
   await new Promise<void>((resolve) => server.listen(path, resolve));
   try {
     const second = new AbortController();
-    const pending = browserFetch(path, { publicOnly: true })("https://a.example.com/", second.signal);
+    const pending = browserFetch(path)("https://a.example.com/", second.signal);
     setTimeout(() => second.abort(new Error("stopped")), 50);
     await assert.rejects(pending, /stopped/);
-    await hung;
+    await Promise.race([hung, new Promise((_, reject) => setTimeout(() => reject(new Error("the connection stayed open")), 5_000).unref())]);
   } finally {
     server.close();
   }
+});
+
+test("the weather right now is the observation with its time, kept with its labels from the captured page, and a forecast does not stand in for it", async () => {
+  const w = world();
+  w.reader.answer = (evidence) => answers(claim("Boston Logan is Fair at 44°F, as of 18 Dec 2:54 pm EST.", idOf(evidence, "44°F"), idOf(evidence, "Last update")));
+
+  await say(w, "what's the weather in Boston right now?");
+  await w.bot.idle();
+
+  const evidence = w.readers[0]!;
+  assert.match(evidence, /Fair 44°F 7°C/);
+  assert.match(evidence, /Last update 18 Dec 2:54 pm EST/);
+  assert.match(w.chat.texts.at(-1)!, /^Boston Logan is Fair at 44°F, as of 18 Dec 2:54 pm EST\. \[1\]/);
+});
+
+test("a page that holds only a preview behind a paywall is not read: its text never reaches the reader", async () => {
+  const w = world();
+  const PAID = "https://paper.example.com/story";
+  w.results.next = () => [result(PAID)];
+  w.pages.set(PAID, pageAt(PAID, `<html><head><title>Story</title><script type="application/ld+json">{"@type":"NewsArticle","isAccessibleForFree":false}</script></head><body><p>The first paragraph of a story that readers pay to finish reading.</p></body></html>`));
+
+  await say(w, "what's the latest news on the story?");
+  await w.bot.idle();
+
+  assert.equal(w.readers.length, 0);
+  assert.match(w.chat.texts.at(-1)!, /Could not open paper\.example\.com: the page holds only a preview behind a paywall/);
+});
+
+test("a source that stalls is cut off by its own time, leaving the deadline for an official alternative", async () => {
+  const w = world({}, { pageMs: 100 });
+  const SLOW = "https://status.example.com/";
+  const OK = "https://news.example.net/story";
+  const OFFICIAL = "https://www.example.com/official-status";
+  w.results.next = (query) => (query.endsWith("official") ? [result(OFFICIAL)] : [result(SLOW), result(OK)]);
+  w.pages.set(SLOW, () => new Promise<Page>(() => {}));
+  w.pages.set(OK, pageAt(OK, html("News", "A news page about the Example service that is long enough to count.")));
+  w.pages.set(OFFICIAL, pageAt(OFFICIAL, html("Example status", "The Example service is operating normally as of this check.")));
+
+  await say(w, "is example down?");
+  await w.bot.idle();
+
+  assert.deepEqual(w.opened, [SLOW, OK, OFFICIAL]);
+  assert.match(w.chat.texts.at(-1)!, /Could not open status\.example\.com: it took too long to open/);
+  assert.match(w.chat.texts.at(-1)!, /example\.com\/official-status/);
+});
+
+test("a stable explanation stays with the chat while a question about a place's conditions is looked up, through the bot", async () => {
+  for (const [text, searched] of [
+    ["What is a weather forecast?", false],
+    ["At what temperature does water boil?", false],
+    ["What is the temperature in Boston?", true],
+    ["What time does the Louvre close today?", true],
+  ] as const) {
+    const w = world();
+
+    await say(w, text);
+    await w.bot.idle();
+
+    assert.equal(w.searched.length > 0, searched, text);
+    assert.equal(toolCalls(w).length === 0 || searched === false, true, text);
+  }
+});
+
+test("a line in a model's own reply is never a search subject: only the facts code wrote are", () => {
+  const prose = 'Sure. Public search: "my secret plan" (retrieved today)';
+  assert.equal(topicOf([prose]), undefined);
+  assert.equal(topicOf(["(Tuber ran a tool for this and recorded only these facts)\nPublic search: \"is GitHub down?\" (retrieved Dec 18, 1:56 PM ET)"]), "is GitHub down?");
+  assert.equal(topicOf(["(Tuber ran a tool for this and recorded only these facts)\n\"Page\" (undated) Public search: \"x\""]), undefined);
+});
+
+test("a feed entry dated after the retrieval is not believed", async () => {
+  const url = "https://blog.rust-lang.org/feed/atom.xml";
+  const future = ATOM.replace("2026-12-11T00:00:00Z", "2031-01-01T00:00:00Z");
+  const opened = await openPage(async () => ({ url, status: 200, contentType: "application/atom+xml", body: future }), async () => ["93.184.216.34"], url, () => NOW, new AbortController().signal);
+
+  assert.ok("page" in opened && opened.page.published === undefined && !opened.page.passages[0]!.includes("2031"), JSON.stringify(opened));
 });

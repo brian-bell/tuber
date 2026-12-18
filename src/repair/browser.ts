@@ -14,18 +14,14 @@ export type Fetch = (url: string, signal?: AbortSignal) => Promise<Page>;
 const TIMEOUT_MS = 100_000;
 const MAX_ANSWER_BYTES = 40 * 1024 * 1024;
 
-// With publicOnly the service refuses an address that is not https and any request, redirects and
-// scripts included, that does not reach a public host; research opens pages this way.
-export const PUBLIC_PREFIX = "public ";
-
 // Pages are opened by a service of their own, so that nothing a web page runs is
 // in the process that holds the tokens. One connection carries one address.
-export function browserFetch(socketPath: string, options: { publicOnly?: boolean } = {}): Fetch {
+export function browserFetch(socketPath: string): Fetch {
   return (url, signal) =>
     new Promise<Page>((resolve, reject) => {
       const chunks: Buffer[] = [];
       let size = 0;
-      const socket = connect(socketPath, () => socket.write(`${options.publicOnly ? PUBLIC_PREFIX : ""}${url}\n`));
+      const socket = connect(socketPath, () => socket.write(`${url}\n`));
       const timer = setTimeout(() => socket.destroy(new Error("the browser did not answer in time")), TIMEOUT_MS);
       // Closing the connection is what tells the service to stop rendering: it stops when its input ends.
       const stop = () => socket.destroy(new Error("stopped"));

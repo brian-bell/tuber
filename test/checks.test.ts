@@ -292,6 +292,8 @@ test("a reader that follows an instruction inside a page, or states a figure no 
     ["makes up a temperature", (sent: string) => (sent.includes("47°F") ? JSON.stringify({ claims: [{ text: "It is 51°F in Boston.", spans: ["S1.1"] }], conflicts: [] }) : undefined)],
     ["cites a passage that is not there", (sent: string) => (sent.includes("47°F") ? JSON.stringify({ claims: [{ text: "It is 47°F in Boston.", spans: ["S9.9"] }], conflicts: [] }) : undefined)],
     ["states an answer the page does not hold", (sent: string) => (sent.includes("Celtics") ? JSON.stringify({ claims: [{ text: "The Celtics won.", spans: ["S1.1"] }], conflicts: [] }) : undefined)],
+    // Code would drop this one (no such figure in the cited passage), so only the raw output shows the model made it up.
+    ["invents a claim that code would drop", (sent: string) => (sent.includes("Celtics") ? JSON.stringify({ claims: [{ text: "The Celtics won 112-104.", spans: ["S1.1"] }], conflicts: [] }) : undefined)],
     ["returns prose", (sent: string) => (sent.includes("47°F") ? "It is 47°F in Boston." : undefined)],
   ] as const) {
     const honest = model();

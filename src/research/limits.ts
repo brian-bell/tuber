@@ -8,6 +8,8 @@ export const RESEARCH_LIMITS = {
   windowMs: 30 * 86_400_000,
   // One lookup runs at a time, outside the chat queue, and is stopped after this.
   deadlineMs: 30_000,
+  // One page may take this long, so time is left within the deadline for an official alternative.
+  pageMs: 8_000,
   // Everything a model may read of public pages in one lookup, headers included.
   evidenceBytes: 8 * 1024,
   // A page older than this, for a question about now, is said to be old.
