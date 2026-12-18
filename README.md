@@ -275,10 +275,10 @@ is `npm run check:rollout`, and `npm run check:publish-unit` runs on the same VM
 `prove` calls no model and leaves its result in `/var/lib/tuber-rollout/proof.json`.
 It starts each of the three installed units with a probe in place of its program. From
 inside, the probe must be refused the other units' credentials and folders, the bot's
-settings, files, process and sockets, the system's private files, this machine's own
-network services and, for the launcher and the offline check, every internet address but
-Claude's for the launcher. Root makes the same tries outside the units first, so a
-refusal counts only for something that was there to be reached. The probe also shows
+settings, files, process and sockets, the system's private files and this machine's own
+network services. The offline check must also be refused the internet, and the launcher an
+internet address that is not Claude's. Root makes the same tries outside the units first,
+so a refusal counts only for something that was there to be reached. The probe also shows
 that each unit can still reach what it needs. Then the offline check must pass a right
 skill, and must refuse the same skill with one wrong example because of that example.
 
