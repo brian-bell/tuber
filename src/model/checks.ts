@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { generateText, isStepCount } from "ai";
 import type { Config } from "../config.js";
 import type { Ledger } from "../ledger.js";
+import { CHAT_INSTRUCTIONS } from "../chat/answer.js";
 import { errorText } from "../log.js";
 import type { Model, ModelSpec } from "./providers.js";
 import { buildTools, INSTRUCTIONS, toolDescriptions, type ToolHandlers, type ToolName } from "./tools.js";
@@ -55,7 +56,8 @@ const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading", "propose_brie
 
 export function suiteVersion(cases: CheckCase[] = CHECK_CASES): string {
   return createHash("sha256")
-    .update(JSON.stringify({ cases, instructions: INSTRUCTIONS, tools: toolDescriptions() }))
+    // The chat route's words are part of the set: a model answers chat only once it has passed under them.
+    .update(JSON.stringify({ cases, instructions: INSTRUCTIONS, chat: CHAT_INSTRUCTIONS, tools: toolDescriptions() }))
     .digest("hex")
     .slice(0, 16);
 }

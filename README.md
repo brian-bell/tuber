@@ -34,6 +34,8 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
   it. Anything that is not one of these commands goes to that model. Changing
   the provider starts a new conversation, so what you told one company is not sent
   to another.
+- Ordinary messages are a conversation with that model, with no tools. See
+  [Conversation](#conversation). `/new` starts a fresh one.
 - `sweep` takes the newsletters out of your Gmail inbox now. `skip` shows and
   edits whose mail is left there, `keep` whose mail is always imported. See [Newsletters](#newsletters).
 - `/skill list` and `/skill run <name> <text>` list and run installed skills,
@@ -149,6 +151,30 @@ vulnerability database and RustSec) reply as code wrote them, with links. The
 chat model is told only identifiers, titles, versions, dates and links. The
 check set has a case for each new tool, so each model passes its check again
 after this update.
+
+## Conversation
+
+A message that is not a command, a link or a request to act is answered by the
+model with no tools, so it can talk but cannot import, delete or change anything,
+and it cannot look up live facts such as weather or scores; it says so. A request
+to act ("save this", "move Rust to 8am", "latest Spring Boot?") goes to the model
+with tools instead, which sees only that one message.
+
+Each briefing that goes out, on its timer or at your word, is indexed by its Telegram
+message number, with the claims it made, the sources they came from and what each
+source did when it was made (32 briefings, seven days). Reply to a briefing to ask
+about it. Without a reply, the active topic is used when your message continues it,
+then the one recent briefing it is about; with two and nothing to tell them apart,
+Tuber asks which. A failure shown is the one recorded when the briefing was made,
+not a new check.
+
+The conversation keeps 12 exchanges for 24 hours, on disk so a restart keeps
+them (`TUBER_CHAT_MEMORY=ram` keeps them in memory only). A request carries at most
+8 KiB of it: the turns of its own topic and the briefing it concerns, each with
+the time it was said, and nothing from other topics. `/new` clears it and any
+question waiting for a yes. A provider change clears it for good: nothing carries
+to another provider, even back again. The model check includes the chat's
+instructions, so a change to them means each model passes its check again.
 
 ## Skills
 

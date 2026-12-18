@@ -14,6 +14,8 @@ export interface TelegramMessage {
   // Set when an inline bot composed the message: the sender is the owner but the
   // words are not typed by them.
   via_bot?: unknown;
+  // The message this one answers, in the same chat.
+  reply_to_message?: { message_id: number };
 }
 
 export interface TelegramUpdate {

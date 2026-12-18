@@ -13,3 +13,8 @@ export function briefingWriter(config: Config, ledger: Ledger, make: (spec: Mode
   if (!spec) return { unavailable: "no model is ready" };
   return { write: modelWriter(make(spec)) };
 }
+
+// The provider whose model would write a briefing now, empty when none would.
+export function writerProvider(config: Config, ledger: Ledger): string {
+  return config.trial ? "" : (usableModel(config, ledger)?.provider ?? "");
+}

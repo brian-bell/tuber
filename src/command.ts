@@ -25,6 +25,8 @@ export type Command =
   // Only the explicit /brief form is fixed; plain words about briefings go to the model.
   | { kind: "brief"; brief: BriefCommand }
   | { kind: "help" }
+  // Forgets the conversation so far and any question still waiting for a yes.
+  | { kind: "new" }
   // typed as for delete.
   | { kind: "free"; text: string; typed?: false };
 
@@ -93,6 +95,7 @@ export function parseCommand(text: string): Command {
   const trimmed = text.trim();
   if (/^\/(start|help)$/i.test(trimmed)) return { kind: "help" };
   if (/^\/?status$/i.test(trimmed)) return { kind: "status" };
+  if (/^\/new$/i.test(trimmed)) return { kind: "new" };
 
   if (/^\/?sweep(\s+newsletters)?$/i.test(trimmed)) return { kind: "sweep" };
   const edit = /^\/?(skip|keep)(?:\s+list)?(?:\s+(add|remove)\s+(.+))?$/i.exec(trimmed);

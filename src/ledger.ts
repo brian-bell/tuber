@@ -26,6 +26,35 @@ export interface BriefingLogRow {
   entry: BriefingLogEntry;
 }
 
+// One source's recorded result when a briefing was made. Not a new check.
+export interface SourceStatus {
+  id: string;
+  label: string;
+  status: "read" | "failed" | "refused";
+  reason?: string;
+}
+
+// What a delivered briefing said, indexed by the Telegram message that carried it,
+// so a later question can be put against it. Claims are the ones that passed the
+// checks against the fetched items; no source text is kept.
+export interface BriefingSnapshot {
+  chatId: number;
+  messageId: number;
+  // The provider whose model wrote the prose; empty when code wrote the list.
+  provider: string;
+  name: string;
+  title: string;
+  kind: "briefing" | "list";
+  sentAt: string;
+  claims: { text: string; from: string[] }[];
+  sources: SourceStatus[];
+  // Why a list was sent instead of a write-up.
+  note?: string;
+}
+
+export const SNAPSHOT_KEEP = 32;
+export const SNAPSHOT_DAYS = 7;
+
 export interface SlotRow {
   state: "sent" | "failed" | "trying";
   attempts: number;
@@ -47,6 +76,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, outcome TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS briefings (name TEXT PRIMARY KEY, position INTEGER NOT NULL, definition TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS briefing_slots (name TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (name, day));
+      CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (chat_id, message_id));
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
   }
@@ -177,6 +207,27 @@ export class Ledger {
     this.db.prepare("DELETE FROM briefings WHERE name = ?").run(name);
     this.db.prepare("DELETE FROM briefing_slots WHERE name = ?").run(name);
     this.db.prepare("DELETE FROM briefing_log WHERE name = ?").run(name);
+    this.db.prepare("DELETE FROM briefing_snapshots WHERE name = ?").run(name);
+  }
+
+  // Keeps the newest SNAPSHOT_KEEP, none older than SNAPSHOT_DAYS.
+  addSnapshot(snapshot: BriefingSnapshot): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO briefing_snapshots (chat_id, message_id, provider, name, sent_at, snapshot) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(snapshot.chatId, snapshot.messageId, snapshot.provider, snapshot.name, snapshot.sentAt, JSON.stringify(snapshot));
+    const oldest = new Date(Date.parse(snapshot.sentAt) - SNAPSHOT_DAYS * 86_400_000).toISOString();
+    this.db.prepare("DELETE FROM briefing_snapshots WHERE sent_at < ?").run(oldest);
+    this.db
+      .prepare("DELETE FROM briefing_snapshots WHERE rowid NOT IN (SELECT rowid FROM briefing_snapshots ORDER BY sent_at DESC, message_id DESC LIMIT ?)")
+      .run(SNAPSHOT_KEEP);
+  }
+
+  // Newest first. A provider sees its own snapshots and the ones code wrote.
+  snapshots(chatId: number, provider: string, since: string): BriefingSnapshot[] {
+    return this.db
+      .prepare("SELECT snapshot FROM briefing_snapshots WHERE chat_id = ? AND (provider = ? OR provider = '') AND sent_at >= ? ORDER BY sent_at DESC, message_id DESC")
+      .all(chatId, provider, since)
+      .map((row) => JSON.parse(String(row.snapshot)) as BriefingSnapshot);
   }
 
   slot(name: string, day: string): SlotRow | undefined {

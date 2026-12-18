@@ -50,6 +50,9 @@ export interface Config {
   publishPermitKey: string | undefined;
   // A paid trial run's spending limit is on: see trial.ts.
   trial: boolean;
+  // Where the chat's recent turns are kept: on Tuber's disk, so a restart keeps
+  // them, or in memory only.
+  chatMemory: "disk" | "ram";
 }
 
 // A bearer token must not cross the network unencrypted.
@@ -75,6 +78,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const trial = read("TUBER_TRIAL");
   // Refused rather than read as off: a mistyped value must not spend freely.
   if (trial && trial !== "on") throw new Error("TUBER_TRIAL must be on, or not set");
+
+  const memory = read("TUBER_CHAT_MEMORY") ?? "disk";
+  // Refused rather than guessed: a mistyped value must not decide what is kept on disk.
+  if (memory !== "disk" && memory !== "ram") throw new Error("TUBER_CHAT_MEMORY must be disk or ram, or not set");
 
   const build = read("TUBER_BUILD");
   // Judged where the route is set up, not here: a mistyped build setting must
@@ -105,6 +112,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     stateDir: read("TUBER_STATE_DIR") ?? "/var/lib/tuber",
     statusDir: read("TUBER_STATUS_DIR") ?? "/var/lib/tuber-status",
     trial: trial === "on",
+    chatMemory: memory,
     toolsDir: read("TUBER_TOOLS_DIR") ?? "/opt/tuber/tools",
     invidiousUrls: (read("TUBER_INVIDIOUS_URLS") ?? DEFAULT_INVIDIOUS_URLS)
       .split(/[\s,]+/)

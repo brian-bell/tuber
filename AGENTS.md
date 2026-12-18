@@ -28,6 +28,15 @@ the tests; `npm run build` only builds.
   Lookups (`latest_version`, `release_notes`, `advisories`) are answered as code
   wrote them; the chat model sees only identifiers, titles, versions, dates and links.
 - yt-dlp, Deno and ffmpeg run with no token or key in their environment.
+- Chat has two routes. A message that asks Tuber to act goes to the tool route,
+  whose model sees only that one message: no earlier turn, briefing text or
+  confirmation. Every other message goes to the chat route, whose model has no
+  tools and sees only recalled context that code chose: the turns of one topic and
+  the delivered briefing it concerns (its claims and recorded source outcomes, never
+  fetched bodies), each with when it was observed, at most 8 KiB. Context is kept for
+  12 exchanges and 24 hours, scoped to one provider: `/new` and a provider change
+  clear it, and nothing carries to another provider. A yes or no that confirms a
+  question is never kept as conversation.
 - Inbox items are never promoted by the agent.
 - A web page is opened only by the browser service, never in the process that
   holds the tokens.

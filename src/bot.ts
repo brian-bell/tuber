@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { BuildService } from "./build/service.js";
 import { BriefingChat, NOT_TYPED } from "./briefings/chat.js";
-import { briefingWriter } from "./briefings/model.js";
+import { briefingWriter, writerProvider } from "./briefings/model.js";
 import type { ProbeDeps } from "./briefings/probe.js";
 import { ChangeGate } from "./briefings/gate.js";
 import { parseCommand, type Command } from "./command.js";
@@ -13,7 +13,11 @@ import type { Mailbox } from "./gmail.js";
 import { formatImport, type Importer } from "./importer.js";
 import type { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
-import { runTurn, type AgentDeps, type Exchange } from "./model/agent.js";
+import { chatTurn } from "./chat/answer.js";
+import { render, select, terms } from "./chat/context.js";
+import { ChatMemory } from "./chat/memory.js";
+import { isOperational } from "./chat/route.js";
+import { runTurn, type AgentDeps } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
 import { SkillError } from "./skills/runtime.js";
@@ -41,9 +45,16 @@ model: which model reads your messages; model <provider:name> changes it
 /skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
 /build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>, /build diff <id>; where publishing is on, /build publish <id> <start of its digest> opens one draft pull request
 /brief: the briefings, when they go out, and how to change them; or just say it, like "move Rust to 8am"
-Anything else goes to the model.`;
+/new: start a fresh conversation; I forget what we said and drop any question waiting for a yes
+Anything else is a conversation with the model; reply to a briefing to ask about it.`;
 
-const HISTORY = 6;
+// What the chat did with a message: what to send, and how to remember it once it is sent.
+interface Answer {
+  text: string;
+  remember?: (replyMessage: number) => void;
+}
+
+const CONFIRMATION = /^(yes|no)[.!]*$/i;
 
 export interface BotDeps {
   config: Config;
@@ -77,9 +88,8 @@ class NotSetUp extends SetupFault {
 }
 
 export class Bot {
-  private readonly history: Exchange[] = [];
-  // Moves when the provider does, so a reply still on its way stays behind.
-  private conversation = 0;
+  // Recent turns and topic references; see chat/memory.ts.
+  private readonly memory: ChatMemory;
   // Everything but plain imports runs one at a time, so the delete question a
   // "yes" answers is always the last one the owner was shown.
   private queue: Promise<unknown> = Promise.resolve();
@@ -95,6 +105,7 @@ export class Bot {
 
   constructor(private readonly deps: BotDeps) {
     const { config, ledger, chat, ownerId, web } = deps;
+    this.memory = config.chatMemory === "ram" ? ChatMemory.ram() : new ChatMemory(ledger.database);
     this.briefings = new BriefingChat({
       ledger,
       chat,
@@ -106,6 +117,7 @@ export class Bot {
       ...(web?.resolve ? { resolve: web.resolve } : {}),
       now: () => new Date(this.now),
       gate: this.changes,
+      provider: () => writerProvider(config, ledger),
     });
   }
 
@@ -170,14 +182,15 @@ export class Bot {
         if (answered !== null || decided !== null) return void (await this.deps.chat.sendMessage(chatId, (answered ?? decided)!));
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
-      await this.run(chatId, command, intake, message.message_id);
+      await this.run(chatId, command, intake, message);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
       await this.deps.chat.sendMessage(chatId, `That failed: ${errorText(err)}`).catch((sendErr) => log(errorText(sendErr)));
     }
   }
 
-  private async run(chatId: number, command: Command, intake: string | undefined, messageId: number): Promise<void> {
+  private async run(chatId: number, command: Command, intake: string | undefined, message: TelegramMessage): Promise<void> {
+    const messageId = message.message_id;
     const send = (text: string) => this.deps.chat.sendMessage(chatId, text);
     switch (command.kind) {
       case "help":
@@ -185,6 +198,11 @@ export class Bot {
         return;
       case "status":
         await send(await this.status());
+        return;
+      case "new":
+        // Any message has already closed a waiting question before it gets here.
+        this.memory.clear();
+        await send("Started a new conversation. I no longer carry what we said before; the briefings I sent stay available to reply to.");
         return;
       case "sweep":
         await send(await this.sweepNow());
@@ -223,12 +241,9 @@ export class Bot {
         return;
       }
       case "import": {
-        const conversation = this.conversation;
         for (const url of command.urls) {
           try {
-            const reply = formatImport(await this.deps.importer.import(url));
-            if (conversation === this.conversation) this.remember(url, reply);
-            await send(reply);
+            await send(formatImport(await this.deps.importer.import(url)));
           } catch (err) {
             await send(`Could not import ${url}: ${errorText(err)}`);
           }
@@ -236,11 +251,12 @@ export class Bot {
         return;
       }
       case "free": {
-        const reply = await this.think(command.text, command.typed !== false);
-        const sent = await send(reply);
+        const answer = await this.think(message, command.text, command.typed !== false);
+        const sent = await send(answer.text);
         // A tool in this reply may have asked the delete question or a briefing one.
         this.deps.gate.asked(sent);
         this.changes.asked(sent);
+        answer.remember?.(sent);
         return;
       }
     }
@@ -258,6 +274,7 @@ export class Bot {
     if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel" || command.action === "publish")) command = { kind: "build", action: "forwarded" };
     if (!typed && command.kind === "brief" && !["list", "show", "log", "usage"].includes(command.brief.action)) command = { kind: "brief", brief: { action: "forwarded" } };
     if (!typed && command.kind === "delete") command = { kind: "delete", id: command.id, typed: false };
+    if (!typed && command.kind === "new") command = { kind: "free", text: textOf(message), typed: false };
     if (!typed && command.kind === "free") command = { kind: "free", text: command.text, typed: false };
     return command;
   }
@@ -357,19 +374,47 @@ export class Bot {
     return lines.join("\n") || "Nothing new in your inbox.";
   }
 
-  private async think(text: string, typed: boolean): Promise<string> {
+  private async think(message: TelegramMessage, text: string, typed: boolean): Promise<Answer> {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
     if (spec && this.qualifying.has(spec.id)) {
-      return `Model unavailable: ${spec.id} is still being checked. Links still import.`;
+      return { text: `Model unavailable: ${spec.id} is still being checked. Links still import.` };
     }
     if (!spec || !usableModel(config, ledger)) {
-      return `Model unavailable: ${modelLine(config, ledger)}. Links still import.`;
+      return { text: `Model unavailable: ${modelLine(config, ledger)}. Links still import.` };
     }
     log(`answering with ${spec.id}`);
-    const reply = await runTurn(this.model(spec), this.agentDeps(typed), this.history, text);
-    this.remember(text, reply);
-    return reply;
+    // Nothing said under another provider is carried to this one, even after a restart.
+    this.memory.scope(spec.provider);
+    // A request to act goes to the model that has tools, with that one message.
+    if (isOperational(text, this.briefings.defs().map((def) => def.name))) return { text: await runTurn(this.model(spec), this.agentDeps(typed), text) };
+    return this.converse(message, text, spec);
+  }
+
+  // The conversation: no tools, and only the context chosen for this message.
+  private async converse(message: TelegramMessage, text: string, spec: ModelSpec): Promise<Answer> {
+    const { ledger } = this.deps;
+    const now = this.now;
+    const chatId = message.chat.id;
+    const chosen = select(this.memory, ledger, spec.provider, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text, now });
+    if ("ask" in chosen) return { text: chosen.ask };
+    let reply: string;
+    try {
+      reply = await chatTurn(this.model(spec), render(chosen), text);
+    } catch (err) {
+      // No other provider is tried: which company sees the conversation is the owner's choice.
+      return { text: `Model unavailable: ${errorText(err)}` };
+    }
+    if (!reply) return { text: "I have no answer for that." };
+    return {
+      text: reply,
+      remember: (replyMessage) => {
+        // A yes or no that no question was waiting for is not part of the conversation.
+        if (CONFIRMATION.test(text.trim())) return;
+        const topic = chosen.topic ?? this.memory.openTopic(chatId, chosen.kind, chosen.snapshot?.messageId ?? null, [], now);
+        this.memory.record(chatId, topic, { userMessage: message.message_id, replyMessage, user: text, reply, at: now }, terms(text), now);
+      },
+    };
   }
 
   private repairer(): Repairer {
@@ -384,11 +429,6 @@ export class Bot {
         (spec) => this.model(spec),
       ),
     });
-  }
-
-  private remember(user: string, reply: string): void {
-    this.history.push({ user, reply });
-    while (this.history.length > HISTORY) this.history.shift();
   }
 
   private async chooseModel(wanted: string | undefined): Promise<string> {
@@ -409,8 +449,7 @@ export class Bot {
     // What one company was told is not sent on to another.
     const switched = parseSpec(activeModel(config, ledger))?.provider !== spec.provider;
     if (switched) {
-      this.history.length = 0;
-      this.conversation += 1;
+      this.memory.clear();
     }
     ledger.setSetting("model", spec.id);
     return `Model: ${spec.id}${switched ? ". This starts a new conversation." : ""}`;

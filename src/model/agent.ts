@@ -30,11 +30,6 @@ export interface AgentDeps {
   typed?: boolean;
 }
 
-export interface Exchange {
-  user: string;
-  reply: string;
-}
-
 // The model sees titles, sizes and results, never body text.
 function withoutText(item: Record<string, unknown>): Record<string, unknown> {
   const { markdown: _markdown, ...rest } = item;
@@ -142,15 +137,13 @@ export function liveHandlers(deps: AgentDeps, outputs: string[], failures: strin
   };
 }
 
-export async function runTurn(model: Model, deps: AgentDeps, history: Exchange[], text: string): Promise<string> {
+// The operational route sees the one message and nothing before it: no earlier
+// turn, no briefing text, no question it put to the owner.
+export async function runTurn(model: Model, deps: AgentDeps, text: string): Promise<string> {
   // What tools produced is sent as code wrote it, not as the model retells it.
   const outputs: string[] = [];
   const failures: string[] = [];
-  const messages: ModelMessage[] = history.flatMap((turn) => [
-    { role: "user" as const, content: turn.user },
-    { role: "assistant" as const, content: turn.reply },
-  ]);
-  messages.push({ role: "user", content: text });
+  const messages: ModelMessage[] = [{ role: "user", content: text }];
   try {
     const result = await generateText({
       model: model.model,

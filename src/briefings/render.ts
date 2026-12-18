@@ -39,6 +39,8 @@ function fit(head: string[], body: string[], footer: string[]): string {
 export interface Rendered {
   html: string;
   entry: BriefingLogEntry;
+  // What the message says, as plain text with where each claim came from.
+  claims: { text: string; from: string[] }[];
 }
 
 const entryOf = (lead: string, urls: string[], text: string, footer: Footer): BriefingLogEntry => ({
@@ -52,7 +54,7 @@ function title(def: BriefingDef, now: Date): string {
   return `<b>${escapeHtml(def.title)} — ${escapeHtml(etLong(etParts(now).date))}</b>`;
 }
 
-export function renderBriefing(def: BriefingDef, verified: Verified, since: Date, footer: Footer, now: Date): Rendered {
+export function renderBriefing(def: BriefingDef, verified: Verified, since: Date, footer: Footer, now: Date, sourcesOf: (claim: Claim) => string[] = () => []): Rendered {
   const head = [title(def, now)];
   const body: string[] = [];
   const quiet = verified.sections.length === 0;
@@ -66,7 +68,12 @@ export function renderBriefing(def: BriefingDef, verified: Verified, since: Date
   const claims = [...(verified.lead ? [verified.lead] : []), ...verified.sections.flatMap((s) => s.items)];
   const text = claims.map((c) => c.text).join("\n");
   const urls = claims.flatMap((c) => c.links.map((l) => l.url));
-  return { html: fit(head, body, footerLines(footer)), entry: entryOf(leadText, urls, text, footer) };
+  const said = leadText && !verified.lead ? [{ text: leadText, from: [] as string[] }] : [];
+  return {
+    html: fit(head, body, footerLines(footer)),
+    entry: entryOf(leadText, urls, text, footer),
+    claims: [...said, ...claims.map((claim) => ({ text: claim.text, from: sourcesOf(claim) }))],
+  };
 }
 
 // What goes out when no write-up can be trusted: the newest dated items as the
@@ -82,5 +89,6 @@ export function renderList(def: BriefingDef, items: Item[], reason: string, foot
   return {
     html: fit(head, body, footerLines(footer)),
     entry: entryOf(lead, dated.map((i) => i.url), dated.map((i) => i.title).join("\n"), footer),
+    claims: dated.map((item) => ({ text: `${etShort(item.date!)}: ${item.title}`, from: [item.source] })),
   };
 }
