@@ -105,19 +105,5 @@ jobs:
           done
           case "$label" in *"(enforce)") ;; *) echo "the sandboxed payload's profiles are not in enforce mode"; exit 1;; esac
 
-      - name: Diagnose profile labels
-        if: failure()
-        run: |
-          uname -r; systemctl --version | head -1; apparmor_parser --version | head -1
-          sudo cat /sys/kernel/security/apparmor/profiles | grep -E 'tuber|unprivileged' || true
-          sudo aa-exec -p tuber-ci-systemd-sandbox -- cat /proc/self/attr/current || true
-          sudo -u "$USER" aa-exec -p tuber-ci-systemd-sandbox -- cat /proc/self/attr/current || true
-          systemctl cat "user@$(id -u).service" | grep -E 'ExecStart|AppArmor' || true
-          sudo dmesg | grep -i apparmor | tail -15 || true
-
       - name: Build and run tests
-        run: npm test 2>&1 | tee "$RUNNER_TEMP/test.log"; exit "${PIPESTATUS[0]}"
-
-      - name: Summarize failures
-        if: failure()
-        run: grep -n -E '^not ok|^    (error|code|message|stack)|failureType|AssertionError|Error:' "$RUNNER_TEMP/test.log" | head -120; sudo dmesg | grep -i 'DENIED' | tail -25 || true
+        run: npm test
