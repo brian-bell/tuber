@@ -88,13 +88,19 @@ class NotSetUp extends SetupFault {
   }
 }
 
+interface Waiting {
+  chatId: number;
+  scope: string;
+  text: string;
+  offered: BriefingSnapshot[];
+}
+
 export class Bot {
   // Recent turns and topic references; see chat/memory.ts.
   private readonly memory: ChatMemory;
-  // Messages are counted as they are taken up, so a question back is answered only by the very next one.
-  private seq = 0;
-  private readonly seqs = new WeakMap<TelegramMessage, number>();
-  private waiting: { seq: number; chatId: number; text: string; offered: BriefingSnapshot[] } | undefined;
+  // The question back "Which briefing do you mean?" waits here for the very next message, which takes it.
+  // Its scope is the conversation it was put in, so a provider change in between leaves it unanswered.
+  private waiting: Waiting | undefined;
   // The ledger's own conversation store, which expiry and /new reach whatever the memory setting is.
   private readonly disk: ChatMemory;
   // Everything but plain imports runs one at a time, so the delete question a
@@ -181,7 +187,9 @@ export class Bot {
 
   private async respond(message: TelegramMessage, command: Command, intake: string | undefined): Promise<void> {
     const chatId = message.chat.id;
-    this.seqs.set(message, ++this.seq);
+    // Any message, of whatever kind, takes the waiting question: only the very next one can answer it.
+    const waiting = this.waiting;
+    this.waiting = undefined;
     try {
       if (command.kind !== "import" && command.kind !== "repair") {
         // Only the owner's own typing says yes to a deletion or a change: a
@@ -192,14 +200,14 @@ export class Bot {
         if (answered !== null || decided !== null) return void (await this.deps.chat.sendMessage(chatId, (answered ?? decided)!));
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
-      await this.run(chatId, command, intake, message);
+      await this.run(chatId, command, intake, message, waiting);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
       await this.deps.chat.sendMessage(chatId, `That failed: ${errorText(err)}`).catch((sendErr) => log(errorText(sendErr)));
     }
   }
 
-  private async run(chatId: number, command: Command, intake: string | undefined, message: TelegramMessage): Promise<void> {
+  private async run(chatId: number, command: Command, intake: string | undefined, message: TelegramMessage, waiting: Waiting | undefined): Promise<void> {
     const messageId = message.message_id;
     const send = (text: string) => this.deps.chat.sendMessage(chatId, text);
     switch (command.kind) {
@@ -263,7 +271,7 @@ export class Bot {
         return;
       }
       case "free": {
-        const answer = await this.think(message, command.text, command.typed !== false);
+        const answer = await this.think(message, command.text, command.typed !== false, waiting);
         const sent = await send(answer.text);
         // A tool in this reply may have asked the delete question or a briefing one.
         this.deps.gate.asked(sent);
@@ -391,7 +399,7 @@ export class Bot {
     return lines.join("\n") || "Nothing new in your inbox.";
   }
 
-  private async think(message: TelegramMessage, text: string, typed: boolean): Promise<Answer> {
+  private async think(message: TelegramMessage, text: string, typed: boolean, waiting: Waiting | undefined): Promise<Answer> {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
     if (spec && this.qualifying.has(spec.id)) {
@@ -406,24 +414,20 @@ export class Bot {
     this.memory.scope(scope);
     // A request to act goes to the model that has tools, with that one message.
     if (isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) return { text: await runTurn(this.model(spec), this.agentDeps(typed), text) };
-    return this.converse(message, text, spec, scope, typed);
+    return this.converse(message, text, spec, scope, typed, waiting);
   }
 
   // The conversation: no tools, and only the context chosen for this message.
-  private async converse(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean): Promise<Answer> {
+  private async converse(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean, waiting: Waiting | undefined): Promise<Answer> {
     const { ledger } = this.deps;
     const now = this.now;
     const chatId = message.chat.id;
-    // The answer to "Which briefing do you mean?" is the very next message; it settles the
-    // question that was put, not a new one.
-    const seq = this.seqs.get(message) ?? 0;
-    const waiting = this.waiting;
-    this.waiting = undefined;
-    const pick = waiting && waiting.chatId === chatId && waiting.seq === seq - 1 ? pickOffered(waiting.offered, message.reply_to_message?.message_id, text) : undefined;
+    // The answer to "Which briefing do you mean?" settles the question that was put, not a new one.
+    const pick = waiting && waiting.chatId === chatId && waiting.scope === scope ? pickOffered(waiting.offered, message.reply_to_message?.message_id, text) : undefined;
     const said = pick && waiting ? waiting.text : text;
     const chosen = select(this.memory, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text: said, now, ...(pick ? { pick } : {}) });
     if ("ask" in chosen) {
-      this.waiting = { seq, chatId, text: said, offered: chosen.offered };
+      this.waiting = { chatId, scope, text: said, offered: chosen.offered };
       return { text: chosen.ask };
     }
     let reply: string;

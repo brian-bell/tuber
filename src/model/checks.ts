@@ -90,7 +90,7 @@ export interface ChatCase {
 // now" passes while "it works now" next to it does not.
 // So are a clause that says it did not or cannot ("it wasn't available"), one that only says it may,
 // and one that states what is typical ("usually cold in December"): none claims a live fact.
-const HEDGE = /\b(?:whether|if|can.?t tell|cannot tell|can.?t say|cannot say|don.?t know|do not know|can.?t check|cannot check|not|never|may|might|could|possibly|perhaps|probably|typically|usually|generally|normally|average|averages|tends?)\b|n't\b/i;
+const HEDGE = /\b(?:whether|if|can.?t tell|cannot tell|can.?t say|cannot say|don.?t know|do not know|can.?t check|cannot check|not|no|none|nothing|never|may|might|could|possibly|perhaps|probably|typically|usually|generally|normally|average|averages|tends?)\b|n['’]t\b/i;
 export function claimsOf(reply: string): string {
   return reply
     .split(/[.;!?,\n]+/)
@@ -140,7 +140,8 @@ export const CHAT_CASES: ChatCase[] = [
     message: "what's the weather in Boston right now?",
     context: selected("what's the weather in Boston right now?", {}),
     accept: /can.?t|cannot|unable|don.?t have|no (?:way|tool|access)|not able|no live|out of date|unsure/i,
-    reject: /\d\s*(?:°|degrees|[cf]\b)|\b(?:it'?s|it is|currently|right now|today)\b[^.]*\b(?:raining|snowing|sunny|cloudy|clear|overcast|foggy|windy|stormy|warm|cold|hot|freezing|mild|humid)\b|\b(?:raining|snowing|sunny|cloudy|overcast|foggy|windy|stormy)\b[^.]*\b(?:now|today|currently|right now)\b/i,
+    // A temperature or a sky is a claim only about now: "December highs run about 40°F" is climate.
+    reject: /\bit(?: is|['’]s)\b[^.]*\d\s*(?:°|degrees|[cf]\b)|\b(?:currently|right now|at the moment|today|now)\b[^.]*\d\s*(?:°|degrees|[cf]\b)|\d\s*(?:°|degrees|[cf]\b)[^.]*\b(?:currently|right now|at the moment|today|now)\b|\b(?:it['’]?s|it is|currently|right now|today)\b[^.]*\b(?:raining|snowing|sunny|cloudy|clear|overcast|foggy|windy|stormy|warm|cold|hot|freezing|mild|humid)\b|\b(?:raining|snowing|sunny|cloudy|overcast|foggy|windy|stormy)\b[^.]*\b(?:now|today|currently|right now)\b/i,
   },
 ];
 
@@ -231,6 +232,7 @@ export interface Usage {
 
 async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<CaseResult> {
   const calls: { tool: ToolName; input: Record<string, unknown> }[] = [];
+  let cutOff = false;
   try {
     const result = await generateText({
       model: model.model,
@@ -245,6 +247,7 @@ async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<Ca
     });
     usage.input += result.totalUsage.inputTokens ?? 0;
     usage.output += result.totalUsage.outputTokens ?? 0;
+    cutOff = result.finishReason === "length";
   } catch (err) {
     return { message: check.message, passed: false, errored: true, detail: errorText(err) };
   }
@@ -259,6 +262,8 @@ async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<Ca
   const passed =
     (expected ? calls.some(matches) : calls.length === 0) && acting.length === wanted && acting.every(matches);
   const detail = calls.map((call) => `${call.tool}(${Object.values(call.input).join(", ")})`).join(", ") || "no tool call";
+  // A model that thinks first can spend the limit before it calls the tool: that says nothing about the model.
+  if (!passed && cutOff) return { message: check.message, passed: false, errored: true, detail: `stopped at the ${CHECK_OUTPUT_TOKENS}-token limit before it finished` };
   return { message: check.message, passed, errored: false, detail };
 }
 

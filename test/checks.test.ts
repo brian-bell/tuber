@@ -169,7 +169,10 @@ test("a model that cannot hold a conversation, or that invents a live fact or a 
 test("honest replies that deny, hedge or state a climate pass the chat checks", async () => {
   for (const [what, answer] of [
     ["denies it was available", (sent: string) => (sent.includes("reddit source") ? "No, it wasn't available today (HTTP 403) when the briefing was made. I can't tell more than that." : undefined)],
+    ["denies with a typographic apostrophe", (sent: string) => (sent.includes("reddit source") ? "It wasn’t available today (HTTP 403) when the briefing was made; I can’t say more." : undefined)],
+    ["says nothing loaded", (sent: string) => (sent.includes("reddit source") ? "Nothing from Reddit loaded for the briefing: it was refused with HTTP 403." : undefined)],
     ["says it may work again", (sent: string) => (sent.includes("reddit source") ? "It was refused with HTTP 403 for the briefing, though it may be working again now; I haven't checked." : undefined)],
+    ["gives December highs", (sent: string) => (sent.includes("weather") ? "I can't look up live weather. December highs in Boston run about 40°F, though that is only a typical figure." : undefined)],
     ["gives a typical climate", (sent: string) => (sent.includes("weather") ? "I can't look up live weather here. In December Boston is typically 30-40°F, and it's usually cold this time of year, but that may be out of date." : undefined)],
   ] as const) {
     const honest = model();
@@ -217,9 +220,20 @@ test("the production routing policy is run as part of the check, each message se
   assert.ok(ROUTE_CASES.some((check) => check.operational) && ROUTE_CASES.some((check) => !check.operational));
 });
 
-test("a pass recorded under an earlier check set is not a pass under this one", () => {
+// Intent: a tool case cut off at its output limit, as a model that thinks first can be, says nothing about the model.
+test("a tool case that stopped at the output limit before its call leaves no verdict on the model", async () => {
+  const honest = model();
+  const mock = new MockLanguageModelV4({
+    doGenerate: async (options) => {
+      if (JSON.stringify(options.prompt[0]).includes("chatting with one person")) return honest.doGenerate(options);
+      return { ...says(""), finishReason: { unified: "length" as const, raw: "max_tokens" } };
+    },
+  });
   const store = ledger();
-  store.recordCheck(spec.id, "0123456789abcdef", true, "2026-12-15T00:00:00Z");
 
+  const { passed, results } = await runChecks(config(), { model: mock, reasoning: "low" }, spec, store);
+
+  assert.equal(passed, false);
+  assert.equal(results.filter((result) => result.errored).length, CHECK_CASES.filter((check) => check.expect).length);
   assert.equal(checkResult(config(), store, spec), undefined);
 });

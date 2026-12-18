@@ -5,7 +5,7 @@
 // this context.
 import { generateText } from "ai";
 import type { Model } from "../model/providers.js";
-import { stamp } from "./context.js";
+import { stampNow } from "./context.js";
 
 export const CHAT_OUTPUT_TOKENS = 1_000;
 
@@ -24,7 +24,7 @@ export interface ChatCall {
 // The current time is always given: facts are recalled with when they were observed, and an age needs a now.
 // `tally`, when given, adds this call's tokens to it, for the model check's account of what it spent.
 export async function chatCall(model: Model, carried: string, text: string, now: number, tally?: { input: number; output: number }, maxOutputTokens = CHAT_OUTPUT_TOKENS): Promise<ChatCall> {
-  const clock = `The time now is ${stamp(now)}.`;
+  const clock = `The time now is ${stampNow(now)}.`;
   const result = await generateText({
     model: model.model,
     instructions: CHAT_INSTRUCTIONS,

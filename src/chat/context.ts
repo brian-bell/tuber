@@ -3,10 +3,11 @@
 // ours) and that decides the topic; otherwise a briefing the message names or
 // asks about by its word ("the digest"), with a question back when that is
 // ambiguous; otherwise the topic the message continues (the active one when it
-// shares two words with it, else the best match, else the active one when the
-// message has next to nothing of its own or leans on it with a pronoun or an
-// opener); otherwise the one recent briefing its words are about; otherwise a
-// new topic that carries nothing. Only that topic's turns travel, never the rest
+// shares two words with it or answers its question back; the one recent briefing
+// when the message leans on what came before and its own word is in that briefing
+// and not in the active topic; the active one when it leans on what came before;
+// else the best older match); otherwise the one recent briefing its words are
+// about; otherwise a new topic that carries nothing. Only that topic's turns travel, never the rest
 // of the transcript, and the whole is cut to CHAT_LIMITS.carryBytes.
 import type { BriefingSnapshot, Ledger } from "../ledger.js";
 import { CHAT_LIMITS, type ChatMemory, type Topic, type Turn } from "./memory.js";
@@ -51,10 +52,7 @@ export function terms(text: string): string[] {
 }
 
 const ANAPHORA = /\b(it|its|that|this|those|these|they|them|their|he|she|her|hers|him|his|there|one|ones|first|second|third|last|other|former|latter|same)\b/i;
-const OPENER = /^(and|also|so|but|more|really|go on|ok|okay|yes|no|yeah|yep|nope|sure)\b/i;
-// These open a question of their own as readily as a follow-up, so they lean on
-// what came before only when there is next to nothing else in the message.
-const QUESTION_OPENER = /^(why|how come|what about|how about)\b/i;
+const OPENER = /^(and|also|so|but|more|really|go on|ok|okay|yes|no|yeah|yep|nope|sure|what about|how about)\b/i;
 // Words that ask about the conversation itself.
 const RECALL = /\b(?:i (?:told|tell|said|say|asked|ask|mentioned|mention)|you (?:said|told|mentioned|meant)|we (?:talked|discussed|said)|earlier|before that|just now|remember|recall|previous(?:ly)?|last (?:message|question|thing))\b/i;
 const BRIEFING_WORDS = /\b(briefing|briefings|digest|newsletter|roundup)\b/i;
@@ -69,9 +67,23 @@ const GENERIC = new Set(["briefing", "briefings", "digest", "news", "update", "u
 export function leansOnBefore(text: string): boolean {
   const own = terms(text).length;
   if (RECALL.test(text) || own <= 1) return true;
-  if (QUESTION_OPENER.test(text.trim()) && !ANAPHORA.test(text)) return own <= 1;
   return (ANAPHORA.test(text) || OPENER.test(text.trim())) && own <= 3;
 }
+
+// The words that qualify a briefing word: "the Rust digest", "digest on Rust".
+function qualifying(text: string): string[] {
+  const before = [...text.matchAll(/((?:[\w.'’-]+\s+){0,3})(?:briefings?|digests?|roundups?|newsletters?)\b/gi)].map((match) => match[1]!);
+  const after = [...text.matchAll(/\b(?:briefings?|digests?|roundups?|newsletters?)\s+(?:on|about|for|from|covering)\s+((?:[\w.-]+\s*){1,3})/gi)].map((match) => match[1]!);
+  return terms([...before, ...after].join(" "));
+}
+
+// The last visible reply of a topic ends in a question to the person.
+const askedBack = (turns: Turn[]): boolean => {
+  const last = [...turns].reverse().find((turn) => turn.reply);
+  return !!last && /\?["')\]]*\s*$/.test(last.reply);
+};
+
+const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" });
 
 const overlap = (a: string[], b: string[]): number => {
   const held = new Set(b);
@@ -127,12 +139,19 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
   // is a question back, unless the conversation is already about one of them.
   const recent = snapshots.filter((snapshot) => now - Date.parse(snapshot.sentAt) <= RECENT_MS);
   const cued = BRIEFING_WORDS.test(text);
-  // A name alone is not a reference to a briefing ("Rust" may be a programming question):
-  // it picks among briefings only once the message speaks of one.
   // A briefing is found by name among everything still kept, so the Rust digest of yesterday
   // is not replaced by today's different one; the newest of one briefing's deliveries is meant.
-  const named = cued ? snapshots.filter((snapshot) => overlap(own, nameTerms(snapshot)) > 0) : [];
-  const fits = named.length > 0 ? (named.every((snapshot) => snapshot.name === named[0]!.name) ? [named[0]!] : named) : cued ? recent : [];
+  // A name counts only where it qualifies the briefing word ("the Rust digest", "digest on Rust"):
+  // "what did today's digest say about build times?" names no briefing.
+  const qualifiers = cued ? qualifying(text) : [];
+  // "yesterday's digest" is the one sent on the day before, whatever the hour.
+  const yesterday = cued && /\byesterday\b/i.test(text);
+  const pool = yesterday ? snapshots.filter((snapshot) => day.format(Date.parse(snapshot.sentAt)) === day.format(now - DAY_MS)) : snapshots;
+  const named = pool.filter((snapshot) => overlap(qualifiers, nameTerms(snapshot)) > 0);
+  // With no name the briefing meant is the one the conversation is about, then the recent ones.
+  const activeBriefing = snapshotAt(topics[0]?.snapshot ?? null);
+  const unnamed = yesterday ? pool : activeBriefing ? [activeBriefing] : recent;
+  const fits = named.length > 0 ? (named.every((snapshot) => snapshot.name === named[0]!.name) ? [named[0]!] : named) : cued ? unnamed : [];
   if (fits.length > 0) {
     const active = topics[0];
     const current = fits.find((snapshot) => snapshot.messageId === active?.snapshot);
@@ -142,20 +161,34 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
     return { offered, ask: `Which briefing do you mean? ${offered.map((snapshot) => `${snapshot.title} (${stamp(Date.parse(snapshot.sentAt))})`).join("; ")}. Reply to the one you mean.` };
   }
 
-  // 3. The topic this continues: it shares two words with it, or leans on it.
+  // 3. The topic this continues. The active one wins when it shares two words with the message
+  // or the message answers its question back; a message that leans on what came before and has
+  // its own word only in the one recent briefing is about that briefing; one that leans on what
+  // came before otherwise stays with the active topic; only then are older topics scored.
+  const leans = leansOnBefore(text);
+  const recall = RECALL.test(text);
+  const wordsOf = (topic: Topic) => {
+    const snapshot = snapshotAt(topic.snapshot);
+    return [...terms(turns.filter((turn) => turn.topic === topic.id).map((turn) => `${turn.user} ${turn.reply}`).join(" ")), ...(snapshot ? snapshotTerms(snapshot) : [])];
+  };
+  const active = topics[0];
+  const activeWords = active ? wordsOf(active) : [];
+  if (active && overlap(own, activeWords) >= 2) return about(active, undefined);
+  if (active && !text.includes("?") && askedBack(turns.filter((turn) => turn.topic === active.id))) return about(active, undefined);
+  const lone = recent.length === 1 ? recent[0] : undefined;
+  // A question about why a source could not be read, naming one of the recent briefing's sources, is about that briefing too.
+  const aboutSource = !!lone && asksAboutSources && overlap(own, terms(lone.sources.map((source) => `${source.id} ${source.label}`).join(" "))) > 0;
+  if ((leans || aboutSource) && !recall && lone && overlap(own, snapshotTerms(lone)) > 0 && overlap(own, activeWords) === 0) return aboutBriefing(lone);
+  if (active && leans && !recall) return about(active, undefined);
   if (topics.length > 0) {
-    const wordsOf = (topic: Topic) => {
-      const snapshot = snapshotAt(topic.snapshot);
-      return [...terms(turns.filter((turn) => turn.topic === topic.id).map((turn) => `${turn.user} ${turn.reply}`).join(" ")), ...(snapshot ? snapshotTerms(snapshot) : [])];
-    };
     const scored = topics.map((topic) => ({ topic, shared: overlap(own, wordsOf(topic)) }));
-    // The active topic wins when it qualifies; else the best match, the newest of equals.
     const best = [...scored].sort((a, b) => b.shared - a.shared)[0]!;
-    if (scored[0]!.shared >= 2) return about(scored[0]!.topic, undefined);
     if (best.shared >= 2) return about(best.topic, undefined);
     // "What did I tell you about my sister?" goes where the sister was talked about.
-    if (leansOnBefore(text)) return about(RECALL.test(text) && best.shared >= 1 ? best.topic : topics[0], undefined);
+    if (leans) return about(recall && best.shared >= 1 ? best.topic : topics[0], undefined);
   }
+  // With no conversation held, a message that leans on something leans on the one recent briefing.
+  if ((leans || aboutSource) && lone) return aboutBriefing(lone);
 
   // 4. A recent briefing its words are about, when exactly one is.
   const content = recent.map((snapshot) => ({ snapshot, shared: overlap(own, snapshotTerms(snapshot)) })).filter((entry) => entry.shared >= 2);
@@ -169,6 +202,10 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
 
 const clock = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 export const stamp = (at: number): string => `${clock.format(new Date(at))} ET`;
+
+// The time the model is given as "now": a weekday and a year too, so "what day is it?" is not a guess.
+const fullClock = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "long", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+export const stampNow = (at: number): string => `${fullClock.format(new Date(at))} ET`;
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
