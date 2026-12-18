@@ -1547,7 +1547,7 @@ test("a reply to an answer about an older digest keeps that digest's claims when
   const memory = new ChatMemory(store.database);
   memory.scope("k");
   store.addSnapshot(bigDigest({ messageId: 90, name: "golang", title: "Go news", sentAt: new Date(WEDNESDAY - 30 * HOUR).toISOString() }));
-  store.addSnapshot(bigDigest({ messageId: 100, sentAt: new Date(WEDNESDAY - 3 * HOUR).toISOString() }));
+  store.addSnapshot(bigDigest({ messageId: 100, sentAt: new Date(WEDNESDAY - HOUR / 2).toISOString() }));
   turnsOf(memory, [90, null], 400);
 
   const rendered = carried(store, memory, { replyTo: 111, text: "and the second item?" });
