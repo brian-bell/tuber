@@ -72,6 +72,28 @@ function passagesOf(lines: string[]): string[] {
   return out.filter((line, at, all) => all.indexOf(line) === at).slice(0, MAX_PASSAGES);
 }
 
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const ZONES: Record<string, number> = { est: -5, edt: -4, cst: -6, cdt: -5, mst: -7, mdt: -6, pst: -8, pdt: -7, utc: 0, gmt: 0, z: 0 };
+const STAMP = /(?:\b(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?|\b([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}))(?:,?\s+(\d{4}))?[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})\s*([ap]m)\s*(est|edt|cst|cdt|mst|mdt|pst|pdt|utc|gmt)\b/gi;
+
+// A stamp written on the page, such as "Last update 18 Dec 2:54 pm EST", that is later than the retrieval: the page's
+// readings are dated after the time it was fetched, so none of them is an observation.
+export function stampAfter(text: string, now: number): boolean {
+  for (const found of text.matchAll(STAMP)) {
+    const month = MONTHS.indexOf((found[2] ?? found[3])!.toLowerCase());
+    if (month < 0) continue;
+    const day = Number(found[1] ?? found[4]);
+    const clock = (Number(found[6]) % 12) + (found[8]!.toLowerCase() === "pm" ? 12 : 0);
+    const zone = ZONES[found[9]!.toLowerCase()]!;
+    const at = (year: number) => Date.UTC(year, month, day, clock - zone, Number(found[7]));
+    // Without a year, the stamp is the one nearest the retrieval, so a December stamp read in January is last month's.
+    const here = new Date(now).getUTCFullYear();
+    const year = found[5] ? Number(found[5]) : [here - 1, here, here + 1].reduce((best, y) => (Math.abs(at(y) - now) < Math.abs(at(best) - now) ? y : best));
+    if (at(year) > now + 60_000) return true;
+  }
+  return false;
+}
+
 export function readHtml(html: string, now: number): Omit<OpenedPage, "url" | "retrievedAt"> {
   const { document } = parseHTML(html.slice(0, 2_000_000));
   const doc = document as unknown as Document;
@@ -82,7 +104,9 @@ export function readHtml(html: string, now: number): Omit<OpenedPage, "url" | "r
   for (const element of doc.querySelectorAll(SKIP)) element.remove();
   // Text nodes of neighbouring blocks would run together; a line break keeps each block its own passage.
   for (const element of doc.querySelectorAll(BLOCKS)) element.append(doc.createTextNode("\n"));
-  const passages = passagesOf((doc.body?.textContent ?? "").split("\n").map(clean).filter((line) => line.length > 0));
+  const lines = (doc.body?.textContent ?? "").split("\n").map(clean).filter((line) => line.length > 0);
+  if (stampAfter(lines.join(" "), now)) throw new Error("it dates its readings after the time it was fetched");
+  const passages = passagesOf(lines);
   return { title, passages, ...(published ? { published } : {}) };
 }
 
@@ -91,14 +115,14 @@ const FEED = new Set(["application/rss+xml", "application/atom+xml", "applicatio
 
 // A feed is read with the parser the briefings use; what it yields is each entry's title, date and start of text.
 function readFeed(body: string, base: string, now: number): Omit<OpenedPage, "url" | "retrievedAt"> | undefined {
-  const items = parseFeed(body.slice(0, 2_000_000), base);
+  // An entry dated after the retrieval is left out whole, title and text too: nothing it says can be a report of what already happened.
+  const items = parseFeed(body.slice(0, 2_000_000), base).filter((item) => !item.date || !(Date.parse(item.date) > now));
   if (items.length === 0) return undefined;
-  // A date that has not come yet is not believed, as for a page.
-  const dates = items.flatMap((item) => (item.date ? [Date.parse(item.date)] : [])).filter((at) => Number.isFinite(at) && at <= now);
+  const dates = items.flatMap((item) => (item.date ? [Date.parse(item.date)] : [])).filter((at) => Number.isFinite(at));
   const title = /<title[^>]*>([^<]{1,160})<\/title>/i.exec(body)?.[1]?.trim() ?? "";
   return {
     title,
-    passages: items.slice(0, 20).map((item) => clean(`${item.title}${item.date && Date.parse(item.date) <= now ? ` (${item.date.slice(0, 10)})` : ""}${item.text ? `: ${item.text.slice(0, 200)}` : ""}`)),
+    passages: items.slice(0, 20).map((item) => clean(`${item.title}${item.date && Number.isFinite(Date.parse(item.date)) ? ` (${item.date.slice(0, 10)})` : ""}${item.text ? `: ${item.text.slice(0, 200)}` : ""}`)),
     ...(dates.length > 0 ? { published: new Date(Math.max(...dates)).toISOString() } : {}),
   };
 }

@@ -34,7 +34,7 @@ import { fixture } from "./recorded.js";
 // tool-free reader see at most 8 KiB of public passages and code checks what it says, metadata mode lets no
 // model read a page; and what the owner's gates, briefings and tools do is unchanged.
 
-const NOW = Date.parse("2026-12-18T18:56:00.000Z");
+const NOW = Date.parse("2026-12-18T20:00:00.000Z");
 const NWS = "https://forecast.weather.gov/MapClick.php?lat=42.36&lon=-71.06";
 const GITHUB_STATUS = "https://www.githubstatus.com/";
 const NWS_HTML = fixture("research/nws-boston.html");
@@ -169,7 +169,7 @@ test("a question about the weather is searched with its own public words, the pa
   assert.equal(answer!.replyTo, asked);
   assert.equal(answer!.plain, true);
   assert.match(answer!.text, /^The forecast for Saturday in Boston is increasing clouds with a high near 40\. \[1\]/);
-  assert.match(answer!.text, /\[1\] National Weather Service \(forecast\.weather\.gov; no publication date found; retrieved Dec 18, 1:56 PM ET\)\nhttps:\/\/forecast\.weather\.gov\//);
+  assert.match(answer!.text, /\[1\] National Weather Service \(forecast\.weather\.gov; no publication date found; retrieved Dec 18, 3:00 PM ET\)\nhttps:\/\/forecast\.weather\.gov\//);
   // The question never went to the conversation: one reader call, no chat call, no tool call.
   assert.equal(w.readers.length, 1);
   assert.equal(toolFree(w).length, 0);
@@ -187,7 +187,7 @@ test("the reader is sent at most 8 KiB of public passages and none of the owner'
   assert.equal(w.readers.length, 1);
   assert.ok(Buffer.byteLength(w.readers[0]!) <= RESEARCH_LIMITS.evidenceBytes, `${Buffer.byteLength(w.readers[0]!)} bytes`);
   assert.doesNotMatch(w.readers[0]!, /Ottoline/);
-  assert.match(w.readers[0]!, /^Question: what's the weather in Boston right now\?\nRetrieved: Dec 18, 1:56 PM ET\n\[S1\]/);
+  assert.match(w.readers[0]!, /^Question: what's the weather in Boston right now\?\nRetrieved: Dec 18, 3:00 PM ET\n\[S1\]/);
 });
 
 test("a claim whose figure is not in its passage is left out, and with none left no answer is stated", async () => {
@@ -225,7 +225,7 @@ test("a changing fact is searched again on a follow-up, from the topic the looku
   assert.doesNotMatch(w.readers[1]!, /degraded performance|investigating/);
   assert.match(w.readers[1]!, /resolved/);
   assert.match(w.chat.texts.at(-1)!, /^GitHub says the incident has been resolved\. \[1\]/);
-  assert.match(w.chat.texts.at(-1)!, /retrieved Dec 18, 2:16 PM ET/);
+  assert.match(w.chat.texts.at(-1)!, /retrieved Dec 18, 3:20 PM ET/);
   assert.equal(toolFree(w).length, 0);
 });
 
@@ -428,7 +428,7 @@ test("the hundred-search allowance covers a rolling 30 days: the 101st is refuse
   await w.bot.idle();
 
   assert.deepEqual(w.searched, []);
-  assert.match(w.chat.texts.at(-1)!, /^I have used all 100 searches for this month, so I did not look that up; the next one is free after Jan 12, 1:56 PM ET\.$/);
+  assert.match(w.chat.texts.at(-1)!, /^I have used all 100 searches for this month, so I did not look that up; the next one is free after Jan 12, 3:00 PM ET\.$/);
   assert.equal(w.store.searchesUsed(NOW, RESEARCH_LIMITS.windowMs), 100);
 
   w.clock.at = NOW + 26 * 86_400_000;
@@ -543,7 +543,7 @@ test("metadata mode reads no page with a model: the links are code's, checked an
   assert.equal(w.model.doGenerateCalls.length, 0);
   const text = w.chat.texts.at(-1)!;
   assert.match(text, /^These pages opened and are public\. No model read them and I am not stating an answer from them:/);
-  assert.match(text, /\[1\] National Weather Service \(forecast\.weather\.gov; no publication date found; retrieved Dec 18, 1:56 PM ET\)/);
+  assert.match(text, /\[1\] National Weather Service \(forecast\.weather\.gov; no publication date found; retrieved Dec 18, 3:00 PM ET\)/);
 });
 
 test("a page that fails, answers an error, or lies behind a private address is said so, and with none opened there is no answer", async () => {
@@ -600,7 +600,7 @@ test("pages that are old, undated or in disagreement are said so, and a disagree
   assert.match(text, /The sources disagree: One page says kickoff is at 3:00 PM and another at 3:30 PM\. \[1\]\[2\]/);
   assert.doesNotMatch(text, /only\./);
   assert.match(text, /1 statement was left out because the pages did not support it\./);
-  assert.match(text, /published 2026-12-17; retrieved Dec 18, 1:56 PM ET/);
+  assert.match(text, /published 2026-12-17; retrieved Dec 18, 3:00 PM ET/);
   assert.match(text, /published 2026-12-05, more than 3 days before this check/);
 });
 
@@ -679,7 +679,7 @@ test("the query is public words only, and a follow-up borrows only an earlier lo
   assert.ok("query" in long && long.query.length <= 200);
   assert.equal(withTopic("is it fixed now?", "is GitHub down?"), "is GitHub down? is it fixed now?");
   assert.equal(withTopic("what is the capital of France and its largest city", "is GitHub down?"), "what is the capital of France and its largest city");
-  assert.equal(topicOf(["(Tuber ran a tool for this and recorded only these facts)\nPublic search: \"is GitHub down?\" (retrieved Dec 18, 1:56 PM ET)", "Chat reply."]), "is GitHub down?");
+  assert.equal(topicOf(["(Tuber ran a tool for this and recorded only these facts)\nPublic search: \"is GitHub down?\" (retrieved Dec 18, 3:00 PM ET)", "Chat reply."]), "is GitHub down?");
   assert.equal(topicOf(["Chat reply."]), undefined);
 });
 
@@ -1065,14 +1065,33 @@ test("a stable explanation stays with the chat while a question about a place's 
 test("a line in a model's own reply is never a search subject: only the facts code wrote are", () => {
   const prose = 'Sure. Public search: "my secret plan" (retrieved today)';
   assert.equal(topicOf([prose]), undefined);
-  assert.equal(topicOf(["(Tuber ran a tool for this and recorded only these facts)\nPublic search: \"is GitHub down?\" (retrieved Dec 18, 1:56 PM ET)"]), "is GitHub down?");
+  assert.equal(topicOf(["(Tuber ran a tool for this and recorded only these facts)\nPublic search: \"is GitHub down?\" (retrieved Dec 18, 3:00 PM ET)"]), "is GitHub down?");
   assert.equal(topicOf(["(Tuber ran a tool for this and recorded only these facts)\n\"Page\" (undated) Public search: \"x\""]), undefined);
 });
 
-test("a feed entry dated after the retrieval is not believed", async () => {
+test("a feed entry dated after the retrieval is left out whole, title and text, and a feed of only such entries is not a source", async () => {
   const url = "https://blog.rust-lang.org/feed/atom.xml";
-  const future = ATOM.replace("2026-12-11T00:00:00Z", "2031-01-01T00:00:00Z");
-  const opened = await openPage(async () => ({ url, status: 200, contentType: "application/atom+xml", body: future }), async () => ["93.184.216.34"], url, () => NOW, new AbortController().signal);
+  const entry = (title: string, at: string) => `<entry><title>${title}</title><link href="https://blog.rust-lang.org/${title.replace(/\W/g, "")}/"/><updated>${at}</updated><summary>The Rust team wrote about ${title}.</summary></entry>`;
+  const feed = (...entries: string[]) => `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Rust Blog</title>${entries.join("")}</feed>`;
+  const open = (body: string) => openPage(async () => ({ url, status: 200, contentType: "application/atom+xml", body }), async () => ["93.184.216.34"], url, () => NOW, new AbortController().signal);
 
-  assert.ok("page" in opened && opened.page.published === undefined && !opened.page.passages[0]!.includes("2031"), JSON.stringify(opened));
+  const mixed = await open(feed(entry("Announcing Rust 1.99", "2031-01-01T00:00:00Z"), entry("Announcing Rust 1.90", "2026-12-11T00:00:00Z")));
+  assert.ok("page" in mixed, JSON.stringify(mixed));
+  assert.equal(mixed.page.passages.length, 1);
+  assert.match(mixed.page.passages[0]!, /1\.90/);
+  assert.equal(mixed.page.passages.join(" ").includes("1.99"), false);
+  assert.equal(mixed.page.published?.slice(0, 10), "2026-12-11");
+
+  const only = await open(feed(entry("Announcing Rust 1.99", "2031-01-01T00:00:00Z")));
+  assert.deepEqual(only, { failed: "it is not a feed or a web page" });
+});
+
+test("an observation stamped after the time the page was fetched fails the page; a stamp at or before it, and a forecast with no stamp, do not", () => {
+  const stamped = (at: string) => `<html><head><title>Weather</title></head><body><p>Current conditions at Boston: Fair 44°F 7°C</p><p>Last update ${at}</p></body></html>`;
+  const at = (iso: string) => Date.parse(iso);
+
+  assert.throws(() => readHtml(stamped("18 Dec 2:54 pm EST"), at("2026-12-18T19:00:00Z")), /dates its readings after/);
+  assert.ok(readHtml(stamped("18 Dec 2:54 pm EST"), at("2026-12-18T20:00:00Z")).passages.length > 0);
+  assert.throws(() => readHtml(stamped("Dec 18, 2026 11:00 PM UTC"), at("2026-12-18T20:00:00Z")), /dates its readings after/);
+  assert.ok(readHtml("<html><body><p>Tonight: Mostly cloudy, with a low around 39. A chance of rain on Saturday.</p></body></html>", at("2026-12-18T20:00:00Z")).passages.length > 0);
 });
