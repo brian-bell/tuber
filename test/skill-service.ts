@@ -57,14 +57,24 @@ export function systemdRunUsable(): boolean {
   return probe.status === 0;
 }
 
+// Where generated code runs under the unit's directives, or why a test of that cannot. A hosted CI run never
+// falls back to a plain child, which would run a draft's transform with the runner's credentials and network:
+// it fails instead of skipping.
+export function isolationSkip(usable = systemdRunUsable(), env: NodeJS.ProcessEnv = process.env): false | string {
+  if (usable) return false;
+  if (env.GITHUB_ACTIONS === "true") throw new Error("hosted CI must run generated code under the unit's directives, and this runner cannot");
+  return "no per-user systemd here";
+}
+
 export interface Service {
   transform: Transform;
   close(): Promise<void>;
 }
 
-// isolated runs each transform under the unit's directives; otherwise the host
-// runs as a plain child, which tests what the host does with a transform.
-export async function startService(isolated = false): Promise<Service> {
+// Under the unit's own directives wherever a per-user systemd allows them, which is where a
+// draft's transform must not reach the runner's credentials or network; elsewhere a plain child with an empty environment,
+// which tests what the host does with a transform.
+export async function startService(isolated = isolationSkip() === false): Promise<Service> {
   const folder = mkdtempSync(join(tmpdir(), "tuber-skill-service-"));
   const path = join(folder, "skill.sock");
   const command = hostCommand();

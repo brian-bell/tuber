@@ -35,7 +35,7 @@ skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
 keep: whose mail is always imported; keep add <sender>, keep remove <sender>
 model: which model reads your messages; model <provider:name> changes it
 /skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
-/build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>
+/build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>, /build diff <id>; where publishing is on, /build publish <id> <start of its digest> opens one draft pull request
 Anything else goes to the model.`;
 
 const HISTORY = 6;
@@ -76,6 +76,8 @@ export class Bot {
   // "yes" answers is always the last one the owner was shown.
   private queue: Promise<unknown> = Promise.resolve();
   private readonly running = new Set<Promise<unknown>>();
+  // Set when listening starts: work that has not begun does not begin once the service is stopping.
+  private stopping: AbortSignal | undefined;
   // One paid check of a model at a time, whoever asks for it.
   private readonly qualifying = new Map<string, ReturnType<typeof runChecks>>();
 
@@ -135,14 +137,14 @@ export class Bot {
         if (answered !== null) return void (await this.deps.chat.sendMessage(chatId, answered));
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
-      await this.run(chatId, command, intake);
+      await this.run(chatId, command, intake, message.message_id);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
       await this.deps.chat.sendMessage(chatId, `That failed: ${errorText(err)}`).catch((sendErr) => log(errorText(sendErr)));
     }
   }
 
-  private async run(chatId: number, command: Command, intake: string | undefined): Promise<void> {
+  private async run(chatId: number, command: Command, intake: string | undefined, messageId: number): Promise<void> {
     const send = (text: string) => this.deps.chat.sendMessage(chatId, text);
     switch (command.kind) {
       case "help":
@@ -164,7 +166,12 @@ export class Bot {
         await this.deps.chat.sendMessage(chatId, await this.skill(command), { plain: true });
         return;
       case "build":
-        await this.deps.chat.sendMessage(chatId, this.build(command, intake), { plain: true });
+        if (command.action === "diff") {
+          await this.preview(chatId, command.id);
+        } else {
+          if (command.action === "publish") await this.publish(chatId, command, messageId);
+          else await this.deps.chat.sendMessage(chatId, this.build(command, intake), { plain: true });
+        }
         return;
       case "delete": {
         const question = await this.deps.gate.ask(command.id);
@@ -207,7 +214,7 @@ export class Bot {
     // A forwarded message never runs a skill, as before; an inline-bot one only
     // may not run one, since listing changes nothing.
     if (command.kind === "skill" && (forwarded || (!typed && command.action === "run"))) command = { kind: "skill", action: "forwarded" };
-    if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel")) command = { kind: "build", action: "forwarded" };
+    if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel" || command.action === "publish")) command = { kind: "build", action: "forwarded" };
     return command;
   }
 
@@ -231,6 +238,32 @@ export class Bot {
     });
   }
 
+  // The owner reads the whole patch, and only once its last message was sent is it recorded as shown.
+  private async preview(chatId: number, id: string): Promise<void> {
+    const service = this.deps.build;
+    if (!service) return void (await this.deps.chat.sendMessage(chatId, "Building is off on this install.", { plain: true }));
+    const shown = service.diff(id, this.deps.ownerId);
+    let last = 0;
+    for (const piece of shown.messages) last = await this.deps.chat.sendMessage(chatId, piece, { plain: true });
+    if (shown.previewable) service.previewShown(id, this.deps.ownerId, last);
+  }
+
+  // Only the owner's typed command reaches here: handle runs for the owner's private chat alone.
+  // The recheck can take most of a quarter of an hour, so it runs beside the chat queue: the owner is told it started and, later, how it ended.
+  private async publish(chatId: number, command: Extract<Command, { kind: "build"; action: "publish" }>, messageId: number): Promise<void> {
+    const service = this.deps.build;
+    if (!service) return void (await this.deps.chat.sendMessage(chatId, "Building is off on this install.", { plain: true }));
+    const { told, begin } = service.startPublish(command.id, this.deps.ownerId, command.digest, messageId, this.stopping);
+    // The start is told first; the run, and its own message at its end, follow.
+    // A failed send must not strand the work the service already holds a place for.
+    const sent = this.deps.chat.sendMessage(chatId, told, { plain: true });
+    if (!begin) return void (await sent);
+    await sent.catch((err) => log(`could not tell the owner publishing started: ${errorText(err)}`));
+    const done = begin();
+    this.running.add(done);
+    void done.finally(() => this.running.delete(done));
+  }
+
   private build(command: Extract<Command, { kind: "build" }>, intake: string | undefined): string {
     const service = this.deps.build;
     if (!service) return "Building is off on this install.";
@@ -243,6 +276,9 @@ export class Bot {
         return "/build <what the skill should do> queues one; /build status <id> and /build cancel <id> follow it.";
       case "status":
         return service.status(command.id, this.deps.ownerId);
+      case "diff":
+      case "publish":
+        return "That was not handled here.";
       case "cancel":
       case "start":
         return intake ?? "That request was not saved, so nothing was queued.";
@@ -368,6 +404,7 @@ export class Bot {
   }
 
   async listen(signal: AbortSignal): Promise<void> {
+    this.stopping = signal;
     // Not awaited: a slow or unreachable provider must not hold up links.
     void this.checkActiveModel().catch((err) => log(`model check failed: ${errorText(err)}`));
     // Update numbers belong to one bot; the number before the token's colon is its

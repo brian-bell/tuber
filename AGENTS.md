@@ -42,7 +42,19 @@ the tests; `npm run build` only builds.
   environment that holds no API key, and never falls back to one or to another
   provider; quota, paid overage and sign-in errors stop the job. Tuber and the
   offline check never hold its sign-in, and generated files go only to the
-  offline check. A build ends as a private local patch, never a publication.
+  offline check. A build ends as a private local patch. It becomes public only through
+  the draft publisher below.
+- The draft publisher (`src/publish/`, `tuber-publish@.service`) is off unless
+  `TUBER_PUBLISH=confirm-diff`. It runs only on the owner's own typed
+  `/build publish <id> <start of the patch digest>` in the private chat, after the
+  whole patch was sent to them by `/build diff`. It holds the only GitHub App key.
+  With a read-only token it rechecks the patch, a signed permit, `main`, GitHub's
+  rulesets (as `src/publish/policy.ts` and `deploy/github/` state, the App
+  bypassing none) and the offline check, and only then asks for a write token
+  narrowed to one repository. It makes one `tuber-auto/*` branch and one draft
+  pull request, reading GitHub before it writes again after any unknown result. It
+  never merges, updates `main`, writes another ref or deploys, and sends its token
+  only to GitHub.
 - Paywalled text comes only from the owner's own mail: no cookies, archive sites
   or mirrors.
 
@@ -68,6 +80,13 @@ disposable, credential-free Linux VM (ssh:// only, with its daemon labelled
 Docker. It installs the real unit into the container with systemd to show that the
 runner reaches no file, socket or network and that taking a restriction out changes
 the answer.
+
+Change `deploy/systemd/tuber-publish*` or `deploy/systemd/tuber-build-check*`, or the way
+the publisher reaches the offline check, and also run `npm run check:publish-unit`, on the same
+kind of disposable VM and under the same rules. It installs the real publisher and check units,
+sockets and entry points, sends a publication through the real publisher socket, and shows that
+taking out the publisher's group, its bind of the check's socket or the checker's guest changes the
+answer. GitHub (the tests' fake) and the guest below the checker (a container has no KVM) stand in.
 
 Change `deploy/systemd/tuber-claude@.service` and also run `npm run check:unit-probe`. It
 is not part of `npm test`: it applies the unit's own sandbox directives that a user

@@ -18,6 +18,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The tests run code a draft supplies: no token is left in the checkout.
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -26,6 +29,81 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      # Generated code runs under the skill unit's directives through a per-user systemd, and hosted CI fails
+      # rather than run it as a plain child, so the runner needs one that can make a mount namespace. The runner's
+      # default policy refuses user namespaces to unprofiled programs (the unit's mount directives fail with status 226),
+      # so a profile selected only for this account's user manager (a drop-in on user@UID.service that starts the manager through aa-exec as root and drops to the CI account with setpriv: the kernel stacks an unprivileged profile change onto unconfined, which keeps the restriction. It is not a path attachment, so no other
+      # systemd on the machine is affected) allows them. The sandbox executor inherits it, and the unit's payload is stacked with a
+      # second profile that denies them (stacking keeps the setup label, which NoNewPrivileges requires). The manager is restarted
+      # so it starts under the profile, and the step fails unless its live label and the payload's label, read with the unit's
+      # NoNewPrivileges, show both profiles. The runner-wide setting is untouched.
+      - name: Start a user systemd manager
+        run: |
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile tuber-ci-systemd-nouserns flags=(attach_disconnected) {
+            capability,
+            network,
+            unix,
+            signal,
+            ptrace,
+            dbus,
+            mount,
+            remount,
+            umount,
+            pivot_root,
+            / r,
+            /** rwlkm,
+            mqueue,
+            /** ix,
+            deny userns,
+          }
+          profile tuber-ci-systemd-sandbox flags=(attach_disconnected) {
+            userns,
+            capability,
+            network,
+            unix,
+            signal,
+            ptrace,
+            dbus,
+            mount,
+            remount,
+            umount,
+            pivot_root,
+            / r,
+            /** rwlkm,
+            mqueue,
+            /usr/lib/systemd/systemd-executor ix,
+            /usr/lib/systemd/systemd ix,
+            /usr/bin/setpriv ix,
+            /** px -> tuber-ci-systemd-sandbox//&tuber-ci-systemd-nouserns,
+          }
+          PROFILE
+          sudo mkdir -p "/etc/systemd/system/user@$(id -u).service.d"
+          command -v aa-exec
+          uid="$(id -u)"; gid="$(id -g)"
+          printf '[Service]\nEnvironment=XDG_RUNTIME_DIR=/run/user/%s HOME=%s\nExecStart=\nExecStart=+%s -p tuber-ci-systemd-sandbox -- /usr/bin/setpriv --reuid=%s --regid=%s --init-groups /usr/lib/systemd/systemd --user\n' "$uid" "$HOME" "$(command -v aa-exec)" "$uid" "$gid" | sudo tee "/etc/systemd/system/user@$uid.service.d/apparmor.conf" >/dev/null
+          sudo systemctl daemon-reload
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl restart "user@$(id -u).service"
+          manager="$(systemctl show -p MainPID --value "user@$(id -u).service")"
+          mlabel="$(sudo cat "/proc/$manager/attr/current")"
+          echo "manager profile: $mlabel"
+          case "$mlabel" in "tuber-ci-systemd-sandbox (enforce)") ;; *) echo "the user manager did not start under the setup profile"; exit 1;; esac
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+          sandbox=(systemd-run --user --pipe --wait --quiet -p TemporaryFileSystem=/:ro -p "BindReadOnlyPaths=/usr -/lib -/lib64 -/bin /proc" -p PrivateTmp=no -p NoNewPrivileges=yes)
+          "${sandbox[@]}" /usr/bin/true
+          label="$("${sandbox[@]}" /usr/bin/cat /proc/self/attr/current)"
+          echo "payload profile: $label"
+          # AppArmor prints a stack's members sorted by name, so each profile is checked on its own, in enforce mode.
+          for member in tuber-ci-systemd-sandbox tuber-ci-systemd-nouserns; do
+            case "$label" in *"$member"*) ;; *) echo "the sandboxed payload is not under $member"; exit 1;; esac
+          done
+          case "$label" in *"(enforce)") ;; *) echo "the sandboxed payload's profiles are not in enforce mode"; exit 1;; esac
 
       - name: Build and run tests
         run: npm test

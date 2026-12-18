@@ -21,6 +21,9 @@ export interface Job {
   base: string | null;
 }
 
+// A try that was sent and never ended is given this long before it may be asked again.
+export const PUBLISH_BUSY_MS = 17 * 60_000;
+
 export const JOB_ID = /^bj_[0-9a-f]{12}$/;
 
 const COLUMNS =
@@ -80,6 +83,21 @@ export class BuildQueue {
       -- Every Telegram update that was accepted, and the job it came to. A
       -- redelivery finds its job here, whether it made one or joined a live one.
       CREATE TABLE IF NOT EXISTS build_updates (source TEXT PRIMARY KEY, job_id TEXT NOT NULL);
+      -- The patch the owner was shown whole, by its digest, and the last message that showed it.
+      CREATE TABLE IF NOT EXISTS build_previews (
+        job_id TEXT PRIMARY KEY,
+        digest TEXT NOT NULL,
+        message_id INTEGER NOT NULL,
+        shown_at INTEGER NOT NULL
+      );
+      -- What became of the owner's confirmation to publish a job's patch.
+      CREATE TABLE IF NOT EXISTS build_publications (
+        job_id TEXT PRIMARY KEY,
+        state TEXT NOT NULL,
+        url TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      );
     `);
   }
 
@@ -218,10 +236,54 @@ export class BuildQueue {
         .map((row) => String(row.id));
       for (const id of ids) {
         this.db.prepare("DELETE FROM build_updates WHERE job_id = ?").run(id);
+        this.db.prepare("DELETE FROM build_publications WHERE job_id = ?").run(id);
+        this.db.prepare("DELETE FROM build_previews WHERE job_id = ?").run(id);
         this.db.prepare("DELETE FROM build_jobs WHERE id = ?").run(id);
       }
       return ids;
     });
+  }
+
+  // Takes the one place to publish a job's patch. A draft that exists is not made
+  // again; one being sent now is not sent twice; a refused or unknown try may be asked again,
+  // since the publisher reads GitHub before it writes.
+  beginPublish(id: string, now: number): { kind: "begin" } | { kind: "published"; url: string } | { kind: "busy" } {
+    return this.atomic(() => {
+      const row = this.db.prepare("SELECT state, url, updated_at FROM build_publications WHERE job_id = ?").get(id);
+      if (row && row.state === "published") return { kind: "published", url: String(row.url) } as const;
+      if (row && row.state === "sending" && now - Number(row.updated_at) < PUBLISH_BUSY_MS) return { kind: "busy" } as const;
+      this.db
+        .prepare("INSERT INTO build_publications (job_id, state, updated_at) VALUES (?, 'sending', ?) ON CONFLICT(job_id) DO UPDATE SET state = 'sending', reason = '', updated_at = excluded.updated_at")
+        .run(id, now);
+      return { kind: "begin" } as const;
+    });
+  }
+
+  // Saved only after the last message of the preview was sent.
+  recordPreview(id: string, digest: string, messageId: number, now: number): void {
+    this.db
+      .prepare("INSERT INTO build_previews (job_id, digest, message_id, shown_at) VALUES (?, ?, ?, ?) ON CONFLICT(job_id) DO UPDATE SET digest = excluded.digest, message_id = excluded.message_id, shown_at = excluded.shown_at")
+      .run(id, digest, messageId, now);
+  }
+
+  // Only a message sent after the preview's last one confirms it: an earlier one was written before the owner could have read it.
+  previewed(id: string, digest: string, after: number): boolean {
+    return this.db.prepare("SELECT 1 FROM build_previews WHERE job_id = ? AND digest = ? AND message_id < ?").get(id, digest, after) !== undefined;
+  }
+
+  // A branch seen public stays on record, as last seen, when a later try established nothing about it.
+  endPublish(id: string, state: "published" | "branch" | "refused" | "unknown", detail: { url?: string; reason?: string }, now: number): void {
+    const before = this.publication(id);
+    // The row is "sending" by now, but its address is only ever set for a public branch or a draft.
+    const held = before && before.url && state !== "published" && !detail.url;
+    this.db
+      .prepare("UPDATE build_publications SET state = ?, url = ?, reason = ?, updated_at = ? WHERE job_id = ?")
+      .run(held ? "last-seen" : state, detail.url ?? (held ? before.url : ""), (detail.reason ?? "").slice(0, 300), now, id);
+  }
+
+  publication(id: string): { state: string; url: string; reason: string; updatedAt: number } | undefined {
+    const row = this.db.prepare("SELECT state, url, reason, updated_at FROM build_publications WHERE job_id = ?").get(id);
+    return row ? { state: String(row.state), url: String(row.url), reason: String(row.reason), updatedAt: Number(row.updated_at) } : undefined;
   }
 
   // The jobs whose checked patch should be on disk.

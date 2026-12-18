@@ -162,9 +162,82 @@ with no network and no shared folder. A job ends as a checked patch kept private
 under the state folder for seven days, with the commit of main it was checked
 against and the digest of the files checked. `TUBER_BUILD_BASE` names the commit
 the check's image was made from, and a check that reports another is refused.
-Expired patches are removed even while the route is off. Nothing is published, and you apply
-it yourself. Setup copies the service files but does not
+Expired patches are removed even while the route is off. By default nothing is
+published and you apply the patch yourself; publishing a checked patch as a draft
+is a separate, opt-in setting, below. Setup copies the service files but does not
 enable them, create the account or turn the route on.
+
+## Publishing a checked build as a draft (off until you turn it on)
+
+Production publication stays off. This feature is built and tested, but it is not to be turned on in production until
+the repository rules below are in place and the live checks have been run on a disposable repository. Setting
+`TUBER_PUBLISH` is necessary but not sufficient for that: the publisher reads its rules back with the App's own
+limited access, which cannot show who may bypass them (see `deploy/github/README.md`).
+
+A checked patch stays private unless `TUBER_PUBLISH=confirm-diff` is set, with
+`TUBER_PUBLISH_PERMIT_KEY` (at least 32 characters, also given to the publisher)
+and, if it is not this repository, `TUBER_PUBLISH_REPO`. Then `/build diff <id>`
+sends you the whole patch in messages, and the last of them offers
+`/build publish <id> <first 8 or more characters of its digest>`. Nothing else
+shows that command. Only that typed command from you, in the private chat, after
+a preview whose last message was sent, sent after that last message and with
+the digest of the patch you were shown, asks the publisher; a patch holding text
+that looks like one of the bot's secrets is neither shown nor published; a forwarded message, another chat, a wrong digest, a
+preview that did not finish, or a patch that changed on disk since its check sends
+nothing.
+
+`tuber-publish@.service` runs as an account of its own and is the only holder of
+the GitHub App's key. It reads the patch again itself: exactly one new skill folder
+under `src/skills/generated/` holding a manifest and examples, and a transform when
+the manifest has one, as regular text files with no secret shape and with the
+transform's hash in the manifest. It checks that the permit was signed with the
+shared key, for that digest and repository, and is under ten minutes old. Before
+it asks for any write access it uses a read-only installation token to read the
+repository's rulesets back, `main`, the open pull requests and the branch, and
+repeats the offline check through the check service on exactly those files,
+against the commit the patch names; it refuses unless the check passes. After the
+check it reads the permit's age, `main` and the rulesets again, and before it opens
+the draft it reads `main` and the branch once more. The write
+token is then asked for narrowed to the one repository with Contents and Pull
+requests write, and none that is broader is used. GitHub's address is fixed in
+the code, so the App's signed token goes nowhere else.
+
+It refuses unless the rulesets hold what `deploy/github/` ships (listed in
+`src/publish/policy.ts`): `main` is never updated, force pushed or deleted
+directly, and changes only by pull request with an approving review and the `test`
+check, which no one is meant to bypass (the App's own readback cannot see a human bypass list, so that is
+confirmed in the repository's settings, not by the publisher); no branch outside `tuber-auto/*` and no tag is
+created, moved or deleted; and GitHub says the App could bypass none of them. It
+also requires `main` to still be the commit the patch was checked against. It then
+makes one commit on that commit holding the new files as regular files, with fixed author, committer and date so that writing it again gives the same commit, a branch
+`tuber-auto/<job>-<digest>`, and one draft pull request into `main` whose
+description names the job and digest. The offline check it repeats runs one at a time with the build route's own, so
+`/build publish` answers at once that it started, and the result arrives as a second message when it ends. It does not merge, mark ready, update `main`
+or deploy: a person reviews and merges, and the update timer installs merged
+`main` as before.
+
+A write whose result is not known is never repeated. The publisher reads GitHub,
+across every page of open pull requests: a draft that is exactly this patch's (its
+repository, branch, head commit, files and description) is reported, even if
+`main` has moved since; a missing one is completed; a branch of that name with
+other content, a mode that is not a regular file, a pull request that is not this
+patch's, a closed pull request, or a second open draft from Tuber is left alone
+and refused. What you are told says what stands: nothing written, a branch that is
+public without its draft, a draft, or a result that is not known (which names the
+branch when it is public and only the draft is in doubt). A publisher that closes
+its connection without a word is a result that is not known, never nothing
+written. Asking again is safe.
+
+`deploy/github/README.md` says how the rulesets are applied. The disposable
+repository check, `node dist/test/publish-live.check.js` after `npm run build`
+(see the top of that file), proves the denials against a repository made for it
+and a GitHub App installed on it alone: it checks the repository's numeric id
+before any write, pairs each denial with a control request GitHub accepts, and
+takes GitHub's own rule-violation message as the evidence. The crew makes the
+repository and applies the rules; creating the App takes the account owner's
+sign-in and click. Setup copies the unit files but does not create the account,
+the App's key or settings, give the publisher access to the check service's
+socket, enable the socket or set `TUBER_PUBLISH`.
 
 ## Repairing a failed reading
 

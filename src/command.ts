@@ -16,7 +16,8 @@ export type Command =
   // Only the explicit /build form, and only the owner's own typing: a build
   // spends the owner's Claude allowance, so ordinary words never start one.
   | { kind: "build"; action: "start"; ask: string }
-  | { kind: "build"; action: "status" | "cancel"; id: string }
+  | { kind: "build"; action: "status" | "cancel" | "diff"; id: string }
+  | { kind: "build"; action: "publish"; id: string; digest: string }
   | { kind: "build"; action: "usage" | "forwarded" | "long" }
   | { kind: "help" }
   | { kind: "free"; text: string };
@@ -73,14 +74,16 @@ export function parseCommand(text: string): Command {
   }
 
   if (/^\/build(?:\s|$)/i.test(trimmed)) {
-    const follow = /^\/build\s+(status|cancel)(?:\s+(\S+))?$/i.exec(trimmed);
+    const publish = /^\/build\s+publish\s+(\S+)\s+([0-9a-f]{8,64})$/i.exec(trimmed);
+    if (publish && JOB_ID.test(publish[1]!)) return { kind: "build", action: "publish", id: publish[1]!, digest: publish[2]!.toLowerCase() };
+    const follow = /^\/build\s+(status|cancel|diff)(?:\s+(\S+))?$/i.exec(trimmed);
     if (follow) {
       const id = follow[2] && JOB_ID.test(follow[2]) ? follow[2] : undefined;
-      return id ? { kind: "build", action: follow[1]!.toLowerCase() as "status" | "cancel", id } : { kind: "build", action: "usage" };
+      return id ? { kind: "build", action: follow[1]!.toLowerCase() as "status" | "cancel" | "diff", id } : { kind: "build", action: "usage" };
     }
     const ask = trimmed.replace(/^\/build\s*/i, "").replace(/\s+/g, " ").trim();
     // A word that names a subcommand is never an ask, so a mistyped one starts nothing.
-    if (!ask || /^(status|cancel)\b/i.test(ask)) return { kind: "build", action: "usage" };
+    if (!ask || /^(status|cancel|diff|publish)\b/i.test(ask)) return { kind: "build", action: "usage" };
     if (ask.length > BUILD_LIMITS.askChars) return { kind: "build", action: "long" };
     return { kind: "build", action: "start", ask };
   }

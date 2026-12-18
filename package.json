@@ -11,7 +11,8 @@
     "build": "tsc -p tsconfig.json",
     "test": "rm -rf dist && tsc -p tsconfig.json && node --test \"dist/test/*.test.js\"",
     "check:unit-probe": "tsc -p tsconfig.json && node dist/test/unit-probe.check.js",
-    "check:skill-unit": "tsc -p tsconfig.json && node dist/test/installed-unit.check.js"
+    "check:skill-unit": "tsc -p tsconfig.json && node dist/test/installed-unit.check.js",
+    "check:publish-unit": "tsc -p tsconfig.json && node dist/test/installed-publisher.check.js"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.121",

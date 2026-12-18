@@ -11,7 +11,7 @@ export const SKILL_FILES = ["manifest.json", "transform.ts", "examples.json"] as
 export type SkillFile = (typeof SKILL_FILES)[number];
 
 const FILE_BYTES = 64 * 1024;
-const TOTAL_BYTES = 128 * 1024;
+export const TOTAL_BYTES = 128 * 1024;
 
 export const EDITS = z.strictObject({
   slug: z.string().regex(/^[a-z][a-z0-9-]{1,39}$/),
@@ -80,7 +80,11 @@ export function parseEdits(value: unknown, existing: ReadonlySet<string>): Parse
   for (const file of shaped.data.files) {
     if (files.has(file.path)) return { ok: false, reason: `${file.path} is given twice` };
     // Line endings are the repository's: one kind, and a final break.
-    const content = file.content.replace(/\r\n?/g, "\n").replace(/\n*$/, "\n");
+    const unified = file.content.replace(/\r\n?/g, "\n");
+    // Not a regular expression: /\n*$/ takes quadratic time on a long run of line breaks.
+    let end = unified.length;
+    while (end > 0 && unified[end - 1] === "\n") end -= 1;
+    const content = `${unified.slice(0, end)}\n`;
     const bytes = Buffer.byteLength(content);
     if (bytes > FILE_BYTES) return { ok: false, reason: `${file.path} is larger than ${FILE_BYTES} bytes` };
     if (CONTROL.test(content) || content.includes("\ufffd")) return { ok: false, reason: `${file.path} holds a control or invalid character` };
