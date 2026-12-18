@@ -446,6 +446,8 @@ cmd_on() {
 cmd_off() {
   if [ -f "$ETC/tuber.env" ]; then env_set TUBER_BUILD - TUBER_BUILD_BASE - TUBER_PUBLISH -; fi
   for socket in "${SOCKETS[@]}"; do systemctl disable --quiet --now "$socket" 2>/dev/null || true; done
+  # Stopping a socket unit leaves its AF_UNIX file behind (RemoveOnStop defaults to off).
+  for socket in "${SOCKETS[@]}"; do rm -f "/run/${socket%.socket}.sock"; done
   restart_bot
   record ok "off: settings removed, sockets disabled"
   echo "Off: TUBER_BUILD and TUBER_PUBLISH are removed and the three sockets are disabled."
