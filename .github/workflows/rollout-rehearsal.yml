@@ -1,0 +1,41 @@
+name: Rollout rehearsal
+
+# Runs the rollout kit's rehearsal on a throwaway hosted runner. It is not part of the
+# pull request checks: it starts only from a pushed tmp/rollout-* branch or by hand, and holds
+# no secret and no credential.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['tmp/rollout-**']
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Make the runner the disposable machine
+        run: bash test/rollout-runner.sh "$RUNNER_TEMP/rollout"
+
+      - name: check:rollout
+        run: |
+          source "$RUNNER_TEMP/rollout/env"
+          npm run check:rollout
+
+      - name: check:publish-unit
+        run: |
+          source "$RUNNER_TEMP/rollout/env"
+          npm run check:publish-unit

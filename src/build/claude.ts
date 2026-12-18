@@ -76,6 +76,12 @@ export class StreamJudge {
   verdict: LauncherReply | undefined;
   // An answer counts only after Claude Code said how it signed in.
   private signedIn = false;
+  // Whether this reply itself showed that paid use is off for the account.
+  private paidUseOff = false;
+
+  // A reply that does not show paid use off is trusted only until `unprovenUntil`
+  // (the end of the confirmation's 24 hours); a missing end means never.
+  constructor(private readonly options: { unprovenUntil?: number; now?: () => number } = {}) {}
 
   push(line: string): void {
     if (this.verdict || !line.trim()) return;
@@ -100,7 +106,10 @@ export class StreamJudge {
       case "rate_limit_event": {
         const info = event.rate_limit_info as Record<string, unknown> | undefined;
         if (info?.isUsingOverage === true) this.verdict = stop("overage", "the call would use paid overage");
+        else if (info?.overageStatus === "allowed" || info?.overageStatus === "allowed_warning") this.verdict = stop("overage", "the account allows paid overage");
         else if (info?.status === "rejected") this.verdict = stop("quota", "the plan allowance is used up");
+        // Off is shown only by a refusal that names its reason; any other value, or none, proves nothing.
+        else if (info?.overageStatus === "rejected" && typeof info.overageDisabledReason === "string" && info.overageDisabledReason !== "") this.paidUseOff = true;
         return;
       }
       case "assistant": {
@@ -111,7 +120,10 @@ export class StreamJudge {
         return;
       }
       case "result":
-        this.verdict = !this.signedIn && event.is_error !== true ? stop("apikey", "Claude Code did not say how it signed in") : judgeResult(event);
+        if (event.is_error !== true && !this.signedIn) this.verdict = stop("apikey", "Claude Code did not say how it signed in");
+        else if (event.is_error !== true && !this.paidUseOff && (this.options.now ?? Date.now)() >= (this.options.unprovenUntil ?? 0)) {
+          this.verdict = stop("overage", "this reply did not show that paid use is off, and the 24-hour confirmation has ended");
+        } else this.verdict = judgeResult(event);
         return;
     }
   }
@@ -135,7 +147,7 @@ export interface RunOptions {
   // The launcher's own home, which holds Claude Code's sign-in.
   home: string;
   token?: string | undefined;
-  // The root-owned file that verifies paid overage off; see overageVerified.
+  // The root-owned file that verifies paid overage off; see readOverageMark.
   markFile: string;
   now?: () => number;
   environment?: NodeJS.ProcessEnv;
@@ -147,25 +159,32 @@ export interface RunOptions {
 // read the account's settings, so no call is made unless a file the launcher
 // cannot write says that paid overage was confirmed off for this Claude Code
 // version and this exact subscription token. It reads
-// "<version> <sha256 of the token> <expiry in ms>": a different version, a
-// replaced token or a lapsed expiry reads as unverified, so a setting changed
-// later cannot stay trusted for long. Without a token there is no credential to
-// name, so unattended use stays off. Only the rollout writes the file, as root,
-// outside the launcher's home, and renews it after each confirmation.
+// "<version> <sha256 of the token> <confirmed at, in ms> <expiry in ms>": a
+// different version, a replaced token or a lapsed expiry reads as unverified.
+// The confirmation lasts up to 30 days, but only while every reply shows paid use
+// off (overageStatus rejected, with overageDisabledReason): a reply that carries
+// neither is unproven, and then only the first 24 hours after the confirmation
+// count. A reply that says paid use is allowed stops the call. Without a token
+// there is no credential to name, so unattended use stays off. Only the rollout
+// writes the file, as root, outside the launcher's home.
 export const OVERAGE_VALID_MS = 24 * 60 * 60_000;
+export const OVERAGE_LONG_MS = 30 * 24 * 60 * 60_000;
 
-export function overageMark(token: string, expiresAt: number): string {
-  return `${CLAUDE_VERSION} ${createHash("sha256").update(token).digest("hex")} ${expiresAt}`;
+export function overageMark(token: string, confirmedAt: number, expiresAt: number): string {
+  return `${CLAUDE_VERSION} ${createHash("sha256").update(token).digest("hex")} ${confirmedAt} ${expiresAt}`;
 }
 
-export function overageVerified(markFile: string, token: string | undefined, now: number): boolean {
-  if (!token) return false;
+export function readOverageMark(markFile: string, token: string | undefined, now: number): { confirmedAt: number } | undefined {
+  if (!token) return undefined;
   try {
-    const [version, digest, expiry] = readFileSync(markFile, "utf8").trim().split(" ");
-    const until = Number(expiry);
-    return `${version} ${digest}` === overageMark(token, 0).split(" ").slice(0, 2).join(" ") && Number.isFinite(until) && now < until && until - now <= OVERAGE_VALID_MS;
+    const fields = readFileSync(markFile, "utf8").trim().split(" ");
+    if (fields.length !== 4) return undefined;
+    const confirmedAt = Number(fields[2]);
+    const until = Number(fields[3]);
+    const named = fields.slice(0, 2).join(" ") === overageMark(token, 0, 0).split(" ").slice(0, 2).join(" ");
+    return named && Number.isFinite(confirmedAt) && Number.isFinite(until) && confirmedAt <= now && now < until && until - confirmedAt <= OVERAGE_LONG_MS ? { confirmedAt } : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -247,9 +266,9 @@ export async function runClaude(request: LauncherRequest, options: RunOptions): 
   const environment = options.environment ?? process.env;
   const foreign = foreignVariables(environment);
   if (foreign.length > 0) return stop("apikey", `the launcher's environment holds ${foreign[0]}, which could change how Claude Code signs in`);
-  if (!overageVerified(options.markFile, options.token, (options.now ?? Date.now)())) {
-    return stop("overage", "paid overage has not been verified off for this subscription token, so no unattended call is made");
-  }
+  const now = options.now ?? Date.now;
+  const mark = readOverageMark(options.markFile, options.token, now());
+  if (!mark) return stop("overage", "paid overage has not been verified off for this subscription token, so no unattended call is made");
   const env = claudeEnv(options.home, options.token);
   // Claude Code's version, which must be the pinned one before anything is sent.
   const probe = spawn(options.bin, ["--version"], { env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
@@ -262,7 +281,7 @@ export async function runClaude(request: LauncherRequest, options: RunOptions): 
   const cwd = mkdtempSync(join(tmpdir(), "tuber-claude-"));
   try {
     const child = spawn(options.bin, claudeArgs(request.schema), { env, cwd, detached: true, stdio: ["pipe", "pipe", "pipe"] });
-    const judge = new StreamJudge();
+    const judge = new StreamJudge({ unprovenUntil: mark.confirmedAt + OVERAGE_VALID_MS, now });
     child.stderr!.resume();
     child.stdin!.on("error", () => {});
     child.stdin!.end(request.prompt);
