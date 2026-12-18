@@ -11,6 +11,13 @@ the tests; `npm run build` only builds.
 - Article and transcript text never passes through a model, and nothing invents
   it. The one exception is captions burned into a video, which a model reads from
   frames, with no tools, and the staged item says so.
+- Briefing sources are the one other text a model reads: the briefings' writer
+  gets the excerpts code fetched from the listed sources, with no tools, and
+  returns JSON that cites item numbers. Code checks every link, version, date and
+  advisory ID against the fetched items before anything is sent, and links come
+  only from fetched items. Web pages among the sources are opened only by the
+  browser service. With no usable model, a trial, or nothing verified, the dated
+  item list is sent instead; there is no provider fallback.
 - yt-dlp, Deno and ffmpeg run with no token or key in their environment.
 - Inbox items are never promoted by the agent.
 - A web page is opened only by the browser service, never in the process that

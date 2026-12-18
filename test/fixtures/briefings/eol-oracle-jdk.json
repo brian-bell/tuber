@@ -1,0 +1,61 @@
+[
+ {
+  "cycle": "27",
+  "releaseDate": "2026-09-15",
+  "eol": "2027-03-31",
+  "latest": "27.0.1.0.3",
+  "latestReleaseDate": "2026-10-24",
+  "link": "https://www.oracle.com/java/technologies/javase/27all-relnotes.html",
+  "lts": false,
+  "extendedSupport": false
+ },
+ {
+  "cycle": "26",
+  "releaseDate": "2026-03-17",
+  "eol": "2026-09-18",
+  "latest": "26.0.2.1",
+  "latestReleaseDate": "2026-08-18",
+  "link": "https://www.oracle.com/java/technologies/javase/26all-relnotes.html",
+  "lts": false,
+  "extendedSupport": false
+ },
+ {
+  "cycle": "25",
+  "lts": true,
+  "releaseDate": "2025-09-16",
+  "eol": "2030-09-30",
+  "latest": "25.0.5.0.3",
+  "latestReleaseDate": "2026-10-24",
+  "link": "https://www.oracle.com/java/technologies/javase/25all-relnotes.html",
+  "extendedSupport": "2033-09-30"
+ },
+ {
+  "cycle": "24",
+  "releaseDate": "2025-03-18",
+  "eol": "2025-09-16",
+  "latest": "24.0.2",
+  "latestReleaseDate": "2025-07-15",
+  "link": "https://www.oracle.com/java/technologies/javase/24all-relnotes.html",
+  "lts": false,
+  "extendedSupport": false
+ },
+ {
+  "cycle": "23",
+  "releaseDate": "2024-09-17",
+  "eol": "2025-03-18",
+  "latest": "23.0.2",
+  "latestReleaseDate": "2025-01-21",
+  "link": "https://www.oracle.com/java/technologies/javase/23all-relnotes.html",
+  "lts": false,
+  "extendedSupport": false
+ },
+ {
+  "cycle": "22",
+  "releaseDate": "2024-03-19",
+  "eol": "2024-09-17",
+  "latest": "22.0.2",
+  "latestReleaseDate": "2024-07-16",
+  "lts": false,
+  "extendedSupport": false
+ }
+]

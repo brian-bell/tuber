@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
+import { slotView } from "../briefings/slots.js";
 import { JOBS, readJob, type Job, type RunRecord, type RunSummary } from "../record.js";
 
 const run = promisify(execFile);
@@ -25,6 +26,7 @@ interface JobUnits {
 export const UNITS: JobUnits[] = [
   { name: "newsletters", timer: "tuber-sweep.timer", service: "tuber-sweep.service", record: "newsletters" },
   { name: "videos", timer: "tuber-videos.timer", service: "tuber-videos.service", record: "videos" },
+  { name: "briefings", timer: "tuber-brief.timer", service: "tuber-brief.service", record: "briefings" },
   { name: "updater", timer: "tuber-update.timer", service: "tuber-update.service", release: true },
 ];
 
@@ -235,6 +237,12 @@ async function firstUnserved(timer: Show, service: Show | undefined, sources: So
   return dues.filter((due) => Date.parse(due) <= now.getTime()).sort()[0] ?? null;
 }
 
+// Late if either judgement says so; unknown only when neither can tell.
+function lateOf(timer: boolean | null, slots: boolean | null): boolean | null {
+  if (timer === true || slots === true) return true;
+  return timer === null && slots === null ? null : false;
+}
+
 function directoryState(dir: string): "ok" | "unreadable" {
   try {
     readdirSync(dir);
@@ -264,11 +272,14 @@ export async function sweepsAnswer(sources: Sources = DEFAULTS): Promise<{ statu
       }
       const lastTrigger = parseTime(one(t, "LastTriggerUSec"));
       const read = job.record ? readJob(sources.statusDir, job.record) : undefined;
+      // The briefings' own slots are the schedule worth reading: the timer only polls.
+      const slots = read?.state === "ok" ? read.file.last.slots : undefined;
+      const view = slots && slots.length > 0 ? slotView(slots, now) : undefined;
       return {
         name: job.name,
-        schedule: schedules(t),
+        schedule: view ? view.schedule : schedules(t),
         lastTrigger: lastTrigger ?? null,
-        nextRun: next ?? null,
+        nextRun: view ? view.nextRun : (next ?? null),
         systemd: asked ? "ok" : "unavailable",
         timer: {
           loaded: one(t, "LoadState") === "loaded",
@@ -284,12 +295,10 @@ export async function sweepsAnswer(sources: Sources = DEFAULTS): Promise<{ statu
           lastStart: start ?? null,
           lastExit: parseTime(one(u, "ExecMainExitTimestamp")) ?? null,
         },
-        late:
-          due === undefined
-            ? null
-            : due === null
-              ? false
-              : now.getTime() - Date.parse(due) > LATE_AFTER_MS,
+        late: lateOf(
+          due === undefined ? null : due === null ? false : now.getTime() - Date.parse(due) > LATE_AFTER_MS,
+          view?.late ?? null,
+        ),
         record: read ? read.state : "not-kept",
         last: read?.state === "ok" ? read.file.last : null,
         outcomes: read?.state === "ok" ? read.file.outcomes : [],

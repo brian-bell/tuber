@@ -32,6 +32,8 @@ const FILES: Record<string, string> = {
   "tuber-sweep.service": "calendar-service",
   "tuber-videos.timer": "calendar-timer",
   "tuber-videos.service": "calendar-service",
+  "tuber-brief.timer": "calendar-timer",
+  "tuber-brief.service": "calendar-service",
 };
 
 // Four slots a day, as the sweep timer's expression gives them, in UTC.
@@ -198,7 +200,7 @@ test("what cannot be learned stays unknown, never late or on time", async (t) =>
       throw new Error("systemctl is missing");
     },
   });
-  assert.equal(gone.jobs.length, 3);
+  assert.equal(gone.jobs.length, 4);
   for (const j of gone.jobs) {
     assert.deepEqual([j.systemd, j.nextRun, j.late, j.lastTrigger, j.timer.loaded, j.unit.result], ["unavailable", null, null, null, false, null]);
   }
@@ -254,5 +256,42 @@ test("the server offers one tool, which is read-only, and answers with the three
   const text = (answer.content as { type: string; text: string }[])[0]!.text;
   const parsed = JSON.parse(text) as { statusDirectory: string; jobs: { name: string }[] };
   assert.equal(parsed.statusDirectory, "ok");
-  assert.deepEqual(parsed.jobs.map((j) => j.name), ["newsletters", "videos", "updater"]);
+  assert.deepEqual(parsed.jobs.map((j) => j.name), ["newsletters", "videos", "briefings", "updater"]);
+});
+
+// Intent: the approved plan for tuber's scheduled technical briefings, part 1:
+// "the record carries per-briefing slots, so the reader answers schedule,
+// nextRun and late (30 min past an unsent slot)", and the reader lists four jobs.
+test("the briefings job is answered from its slots: their schedule, the next one, and late 30 minutes after an unsent slot", async (t) => {
+  const dir = folder(t);
+  const slots = [
+    { name: "rust", days: [3], time: "07:00", lastSent: "2026-12-16T12:01:00.000Z" },
+    { name: "claude-code", days: [4], time: "07:00", lastSent: "2026-12-10T12:01:00.000Z" },
+  ];
+  await recordRun(dir, "briefings", async () => ({ lines: ["Sent"], counts: { sent: 1 }, status: ["Sent"], slots }), () => new Date("2026-12-16T12:02:00.000Z"));
+  const read = (at: string) => job(dir, "briefings", at);
+
+  // Thursday 7:25 AM: Claude Code's slot was due at 7:00 and is not yet 30 minutes old.
+  const early = await read("2026-12-17T12:25:00.000Z");
+  assert.deepEqual(early.schedule, ["rust Wed 07:00 America/New_York", "claude-code Thu 07:00 America/New_York"]);
+  assert.equal(early.nextRun, "2026-12-23T12:00:00.000Z");
+  assert.equal(early.record, "ok");
+  const slotLate = async (at: string) => {
+    const answer = await read(at);
+    return answer.late;
+  };
+  // 7:31 AM: over 30 minutes with nothing sent since the slot opened.
+  assert.equal(await slotLate("2026-12-17T12:31:00.000Z"), true);
+
+  // Sent for that slot, so the same moment is on time as far as the slots go.
+  const served = slots.map((slot) => (slot.name === "claude-code" ? { ...slot, lastSent: "2026-12-17T12:02:00.000Z" } : slot));
+  await recordRun(dir, "briefings", async () => ({ lines: ["Sent"], counts: { sent: 1 }, status: ["Sent"], slots: served }), () => new Date("2026-12-17T12:03:00.000Z"));
+  const after = await read("2026-12-17T12:31:00.000Z");
+  assert.equal(after.record, "ok");
+  assert.deepEqual(after.last?.slots, served);
+  // The timer fixture is a six-hourly one, so only the slots' own judgement is asked here.
+  const { slotView } = await import("../src/briefings/slots.js");
+  assert.equal(slotView(served, new Date("2026-12-17T12:31:00.000Z")).late, false);
+  // Never sent: nothing can be said, since the slot may predate the install.
+  assert.equal(slotView([{ name: "x", days: [4], time: "07:00", lastSent: null }], new Date("2026-12-17T14:00:00.000Z")).late, null);
 });

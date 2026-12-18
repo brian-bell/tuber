@@ -38,7 +38,77 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
 - `/skill list` and `/skill run <name> <text>` list and run installed skills,
   with no model. See [Skills](#skills).
 
+- Six technical briefings a week arrive in the chat on their own, Monday to
+  Saturday at about 7:00 AM New York time. See [Briefings](#briefings).
+
 The bot answers only your Telegram account, in your private chat with it.
+
+## Briefings
+
+Tuber sends one technical briefing a day, Monday to Saturday, to your chat at
+about 7:00 AM America/New_York, as a normal message that notifies you:
+
+| Day | Briefing | Name |
+| --- | --- | --- |
+| Mon | Java and Spring (JDK, JEPs, Spring releases, CVEs) | `java` |
+| Tue | Go | `go` |
+| Wed | Rust | `rust` |
+| Thu | Claude Code | `claude-code` |
+| Fri | Grok Build and Grok Bot | `grok` |
+| Sat | OpenAI Codex | `codex` |
+
+The briefings live in the ledger's `briefings` table, written once from the
+defaults in `src/briefings/defaults.ts`, which hold each scope, its sources and the
+versions to check. After that the ledger's copy is the one that counts, and a new
+install version does not overwrite it. `tuber-brief.timer` runs
+`brief due --notify` as `tuber` every five minutes. A slot is due from ten minutes
+before its time, is sent once, and stays open until 11:59 PM New York time that day;
+a slot that ends the day unsent is recorded failed. A poll with nothing due leaves
+no record. A send that fails is tried again at the next poll, three times, and then
+you are told.
+
+How one is made:
+
+1. Code reads the listed sources, official first, at most 30 seconds each: RSS and
+   Atom feeds, GitHub releases, issues and search, Hacker News (Algolia),
+   Reddit, Discourse, Homebrew casks, endoflife.date, go.dev/dl, the Rust stable
+   manifest, GitHub security advisories, and web pages through the browser service.
+   About 60,000 tokens of excerpts are kept.
+2. The window runs from the last briefing of that name (at most eight days) and
+   adds the three days before it, marked as older. Anything a dated log of earlier
+   briefings already gave is dropped.
+3. A model with no tools, the one `model` shows, returns JSON that cites item
+   numbers. It writes no addresses. It must have passed its check; in a paid trial
+   it is not asked.
+4. Code checks every claim: the cited items must exist, and each version, advisory
+   ID (CVE, GHSA, RUSTSEC, GO, JDK) and date in it must be in those items. A claim
+   that fails is dropped. Code makes the links from the cited items, the dates in New
+   York time, a version line from the sources' own version facts, and one line of
+   what could not be read, such as Reddit refusing this machine.
+5. One message is sent, then the dated log is saved.
+
+With no usable model, a trial, an answer that is not JSON, or nothing that checks
+out, the dated list of what the sources said is sent instead. No other provider is
+tried. A quiet week is one line and asks no model. Friday's sources include
+x.ai's changelog, which turns this machine away, so it shows as not reached and the
+feeds that replace it are used.
+
+On the machine (the first two send to the chat; `--print` sends nothing):
+
+```sh
+sudo -u tuber tuber-run brief list
+sudo -u tuber tuber-run brief run rust [--print]
+sudo -u tuber tuber-run brief due [--notify]
+```
+
+The status reader lists `briefings` as a fourth job beside the sweeps and the
+updater: its schedule is each briefing's slots, its next run the next slot, and it
+is late 30 minutes after a slot that nothing was sent for. A briefing's outcome is
+`changed` (sent), `quiet`, `partial` (a source that should have answered did not,
+or a slot was missed) or `failed` (nothing could be sent). A community site
+refusing a request is counted as not reached and does not make a run partial.
+Claude Code's briefing reads its GitHub releases, which carry the same text as
+`CHANGELOG.md`. Changing a briefing from chat is not built yet.
 
 ## Skills
 
@@ -248,7 +318,7 @@ and the outcomes of its last 10 runs in one file, `<job>.json`. The folder
 belongs to `tuber` and only the group `tuber-status` can read it.
 
 A read-only reader answers over stdio with one tool, `sweeps`. For the newsletter
-sweep, the saved-video sweep and the updater it gives the schedule, last trigger,
+sweep, the saved-video sweep, the briefings and the updater it gives the schedule, last trigger,
 next run, unit result and exit status from `systemctl show`, whether the timer is
 late (over 30 minutes past its time), the last record and the last 10 outcomes;
 for the updater, the release `/opt/tuber/live/current` points to and when it
@@ -289,7 +359,7 @@ An account named `tuber-status` that setup did not make is refused unless its ho
 is `/var/lib/tuber-status-home`, its shell `/bin/sh` and its password locked.
 Setup checks that `tuber-status` is in no other group and cannot read `/etc/tuber`
 or `/var/lib/tuber` before it installs a key, and ends by running the reader once
-as `tuber-status`: it says it answered only when the answer holds the newsletter, video and updater jobs once each and shows the status
+as `tuber-status`: it says it answered only when the answer holds the newsletter, video, briefings and updater jobs once each and shows the status
 folder read, every timer found and the release known; otherwise setup ends with
 an error, after everything else is done.
 
@@ -400,8 +470,9 @@ what code runs with your tokens.
   new connections.
 - `tuber.service`, `tuber-update.service`, `tuber-update.timer`,
   `tuber-sweep.service`, `tuber-sweep.timer`, `tuber-videos.service` and
-  `tuber-videos.timer`. The sweep timers are on once Google is signed in and
-  your Telegram account is set.
+  `tuber-videos.timer`, `tuber-brief.service` and `tuber-brief.timer`. The sweep
+  timers are on once Google is signed in and your Telegram account is set; the
+  briefing timer is on once the Telegram token and account are set.
 - `/usr/local/bin/tuber-sweeps`, which the status key starts, and its
   `authorized_keys` line in `/var/lib/tuber-status-home`, written only with
   `--status-key`.
@@ -423,8 +494,12 @@ sudo -u tuber tuber-run sweep newsletters [--list]
 sudo -u tuber tuber-run sweep videos
 sudo -u tuber tuber-run skip [add|remove <sender>]
 sudo -u tuber tuber-run keep [add|remove <sender>]
+sudo -u tuber tuber-run brief list
+sudo -u tuber tuber-run brief run <name> [--print]
+sudo -u tuber tuber-run brief due [--notify]
 ssh tuber-status@<machine> -i <key>   # the status reader: MCP over stdio, tool "sweeps"
 journalctl -u tuber          # the service's log
 journalctl -u tuber-sweep    # the newsletter sweeps
 journalctl -u tuber-videos   # the saved-video sweeps
+journalctl -u tuber-brief    # the briefings
 ```

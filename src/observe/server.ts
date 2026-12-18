@@ -9,7 +9,7 @@ export function buildServer(sources: Sources = DEFAULTS): McpServer {
     "sweeps",
     {
       description:
-        "When each of Tuber's scheduled jobs last ran and what happened: for the newsletter sweep, the saved-video sweep and the updater, its schedule, last trigger, next run, systemd's result and exit status, whether it is late, the last run's record and the outcomes of its last 10 runs.",
+        "When each of Tuber's scheduled jobs last ran and what happened: for the newsletter sweep, the saved-video sweep, the briefings and the updater, its schedule, last trigger, next run, systemd's result and exit status, whether it is late, the last run's record and the outcomes of its last 10 runs.",
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
