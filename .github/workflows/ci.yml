@@ -33,7 +33,7 @@ jobs:
       # Generated code runs under the skill unit's directives through a per-user systemd, and hosted CI fails
       # rather than run it as a plain child, so the runner needs one that can make a mount namespace. The runner's
       # default policy refuses user namespaces to unprofiled programs (the unit's mount directives fail with status 226),
-      # so a profile selected only for this account's user manager (a drop-in on user@UID.service, not a path attachment, so no other
+      # so a profile selected only for this account's user manager (a drop-in on user@UID.service that starts the manager through aa-exec, which replaces the label where the unit's own AppArmorProfile= stacks it on unconfined and keeps the restriction, and not a path attachment, so no other
       # systemd on the machine is affected) allows them. The sandbox executor inherits it, and the unit's payload is stacked with a
       # second profile that denies them (stacking keeps the setup label, which NoNewPrivileges requires). The manager is restarted
       # so it starts under the profile, and the step fails unless its live label and the payload's label, read with the unit's
@@ -76,14 +76,15 @@ jobs:
           }
           PROFILE
           sudo mkdir -p "/etc/systemd/system/user@$(id -u).service.d"
-          printf '[Service]\nAppArmorProfile=tuber-ci-systemd-sandbox\n' | sudo tee "/etc/systemd/system/user@$(id -u).service.d/apparmor.conf" >/dev/null
+          command -v aa-exec
+          printf '[Service]\nExecStart=\nExecStart=%s -p tuber-ci-systemd-sandbox -- /usr/lib/systemd/systemd --user\n' "$(command -v aa-exec)" | sudo tee "/etc/systemd/system/user@$(id -u).service.d/apparmor.conf" >/dev/null
           sudo systemctl daemon-reload
           sudo loginctl enable-linger "$USER"
           sudo systemctl restart "user@$(id -u).service"
           manager="$(systemctl show -p MainPID --value "user@$(id -u).service")"
           mlabel="$(sudo cat "/proc/$manager/attr/current")"
           echo "manager profile: $mlabel"
-          case "$mlabel" in tuber-ci-systemd-sandbox*) ;; *) echo "the user manager did not start under the setup profile"; exit 1;; esac
+          case "$mlabel" in "tuber-ci-systemd-sandbox (enforce)") ;; *) echo "the user manager did not start under the setup profile"; exit 1;; esac
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
