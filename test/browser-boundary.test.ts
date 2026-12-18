@@ -16,12 +16,13 @@ const skip = existsSync(CHROMIUM) ? false : "no Chromium on this computer";
 
 // Chromium's own sandbox needs a user namespace, which a hosted CI account may be denied: the browser then aborts at startup
 // whatever the code does. The network boundary under test does not depend on that sandbox, so there the tests run without it.
-const sandboxed = skip
-  ? false
-  : await chromium.launch({ executablePath: CHROMIUM, chromiumSandbox: true }).then(
-      (browser) => browser.close().then(() => true),
-      () => false,
-    );
+// It counts as denied only when Chromium starts without the sandbox and not with it; any other launch failure fails the suite.
+const started = (sandbox: boolean) =>
+  chromium.launch({ executablePath: CHROMIUM, chromiumSandbox: sandbox }).then(
+    (browser) => browser.close().then(() => true),
+    () => false,
+  );
+const sandboxed = skip ? false : (await started(true)) || ((await started(false)) ? false : assert.fail("Chromium does not start, with or without its sandbox"));
 const launch: typeof chromium.launch = (options) => chromium.launch({ ...options, chromiumSandbox: sandboxed });
 
 async function disposable(): Promise<{ server: Server; port: number; hits: { count: number; held: Set<() => void> } }> {
