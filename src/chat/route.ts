@@ -1,10 +1,12 @@
+import { terms } from "./context.js";
+
 // Which model call a message tries first. A message that may ask Tuber to act (save,
 // delete, change or send a briefing) or to look up a project's version, notes or advisories
 // goes first to the operational route, whose model has tools and sees only that one message.
 // The rules here are rough on purpose: when that model calls no tool the same message goes
 // on to the chat with its context, so a message sorted wrongly still gets a real answer.
-// Everything else is a conversation: no tools, and recalled context. A message that is not
-// worded as a request never reaches a tool, and a request to act never carries a transcript.
+// A message with a link, a reading id or the word inbox goes there first too. Everything else is a
+// conversation: no tools, and recalled context. A request to act never carries a transcript.
 // A reply is a conversation unless it opens with an explicit action or names a project or
 // version to look up.
 const READING_OR_LINK = /\b(?:rd|in)_[A-Za-z0-9]|https?:\/\//i;
@@ -67,10 +69,19 @@ const NAMED_VERSION = /\b(?:latest|newest|current)\s+(?!(?:version|release|one|o
 // "latest cobol?": one name after latest and nothing else.
 const LATEST_NAME = /\b(?:latest|newest)\s+(?!(?:version|release)s?\b)[\w.-]+\s*[?.!]*$/i;
 
+// Words for notes, advisories and what changed: whatever else the message names is the subject to
+// look up ("what's new in React 19?", "is tokio vulnerable?"), outside a reply. When the tools have none
+// the message goes on to the chat, so a rough subject costs one model call.
+const NOTES_WORDS = /\b(?:release notes|changelog|advisor(?:y|ies)|cves?|vulnerabilit(?:y|ies)|vulnerable|what changed|what(?:'s| is| are) (?:in|new)|new in|changes in)\b/i;
+// "that vulnerability", "the changelog" and "it" name what was said before, not a subject.
+const REFERS_BACK = /\b(?:the|this|that|these|those|its?)\s+(?:release notes|changelog|advisor(?:y|ies)|cves?|vulnerabilit(?:y|ies))\b/i;
+const hasNotesSubject = (said: string): boolean => NOTES_WORDS.test(said) && !REFERS_BACK.test(said) && terms(said.replace(new RegExp(NOTES_WORDS.source, "gi"), " ")).length > 0;
+
 // A recognized request for a project's version, notes or advisories.
 // In a reply, "latest model" is about what was replied to, so only a named project or version counts.
 function asksToLookUp(text: string, replying = false): boolean {
   const said = plain(text).trim().replace(POLITE, "");
+  if (!replying && hasNotesSubject(said)) return true;
   return LOOKUP_WORDS.test(said) && (namesProject(said) || NAMED_VERSION.test(said) || (!replying && LATEST_NAME.test(said)));
 }
 
@@ -87,6 +98,6 @@ export function isOperational(raw: string, names: string[] = [], replying = fals
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME].map(String),
-  ...[nameIn, onlyName, namesProject, plain, asksToAct, asksToLookUp, isOperational].map(String),
+  ...[READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK].map(String),
+  ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational].map(String),
 ].join("\n");

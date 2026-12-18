@@ -23,7 +23,7 @@ export interface Incoming {
 }
 
 export interface Chosen {
-  // The briefings carried: those the carried exchanges picked, then the one asked about or the newest.
+  // The briefings carried: up to two older ones the conversation asked about, then the one asked about or the newest.
   snapshots: BriefingSnapshot[];
   // The briefing this message is about, which its exchange is marked with; none when it named none.
   picked: BriefingSnapshot | undefined;
@@ -99,7 +99,7 @@ export function select(memory: ChatMemory, ledger: Ledger, scope: string, incomi
   const aboutBriefing = (snapshot: BriefingSnapshot): Chosen => ({ ...base, snapshots: [snapshot], picked: snapshot });
   // Otherwise the newest, and with it any older one a carried exchange picked, so what was asked of it stays answerable.
   const running = (extra: Partial<Chosen> = {}): Chosen => {
-    const older = turns.flatMap((turn) => snapshotAt(turn.snapshot) ?? []).filter((snapshot, at, all) => snapshot.messageId !== newest?.messageId && all.findIndex((other) => other.messageId === snapshot.messageId) === at);
+    const older = turns.flatMap((turn) => snapshotAt(turn.snapshot) ?? []).filter((snapshot, at, all) => snapshot.messageId !== newest?.messageId && all.findLastIndex((other) => other.messageId === snapshot.messageId) === at);
     return { ...base, snapshots: [...older.slice(-2), ...(newest ? [newest] : [])], picked: undefined, ...extra };
   };
 
@@ -200,13 +200,14 @@ export function render(chosen: Chosen): string {
         const what = source.status === "read" ? "read" : `${source.status === "refused" ? "refused by this machine" : "could not be read"}${source.reason ? `: ${cut(source.reason, 160)}` : ""}`;
         return { line: `- Source ${source.id} (${source.label}${source.url ? `, ${cut(source.url, 160)}` : ""}): ${what}; recorded when this machine tried it for the briefing, ${tried}, not a new check.`, spare: source.status === "read" && !named(source) };
       });
-    return { header, outcomes, claims };
+    return { header, outcomes, claims, id: snapshot.messageId };
   });
   // Turns travel whole; they are shortened only when the whole passes the limit. A turn whose reply
   // had not reached the person when this message was typed carries what they said and nothing of it.
   // The one being replied to is marked where it stands, and is never the one dropped.
   const earlier = chosen.turns.map((turn) => ({
     target: turn.id === chosen.target?.id,
+    snapshot: turn.snapshot,
     lines: [`[${stamp(turn.at)}] You: ${turn.user}`, ...(turn.reply ? [`[${stamp(turn.at)}] Tuber${turn.id === chosen.target?.id ? " (the message they are replying to)" : ""}: ${turn.reply}`] : [])],
   }));
   const notes = chosen.forgotten ? ["The message being replied to is no longer remembered."] : [];
@@ -219,23 +220,42 @@ export function render(chosen: Chosen): string {
       ...(earlier.length ? ["Earlier in this conversation:", ...earlier.flatMap((entry) => entry.lines)] : []),
     ].join("\n");
   const over = () => bytes(build()) > CHAT_LIMITS.carryBytes;
-  // Spare source lines first, then the oldest exchanges but never the latest or the one replied to, then
-  // the newest briefing's claims and outcomes down to one each; what still does not fit is shortened.
+  // Spare source lines first. While an older briefing travels beside the newest, the newest one's
+  // claims go next, so two digests never push the conversation out. Then the oldest exchanges, never
+  // the latest or the one replied to; an older briefing goes with the last exchange that picked it.
+  // Then the claims and outcomes of what is left, and what still does not fit is shortened.
   for (const block of blocks) block.outcomes = block.outcomes.filter((outcome) => !(over() && outcome.spare));
+  const newestBlock = blocks[blocks.length - 1];
+  if (newestBlock && blocks.length > 1) while (over() && newestBlock.claims.length > 0) newestBlock.claims.pop();
   while (over() && earlier.length > 1) {
     const drop = earlier.findIndex((entry, at) => !entry.target && at < earlier.length - 1);
     if (drop < 0) break;
-    earlier.splice(drop, 1);
+    const [gone] = earlier.splice(drop, 1);
+    const picked = gone!.snapshot;
+    if (picked !== null && picked !== newestBlock?.id && !earlier.some((entry) => entry.snapshot === picked)) {
+      const at = blocks.findIndex((block) => block.id === picked);
+      if (at >= 0) blocks.splice(at, 1);
+    }
   }
   for (const block of [...blocks].reverse()) while (over() && block.claims.length > 0) block.claims.pop();
   for (const block of [...blocks].reverse()) while (over() && block.outcomes.length > 1) block.outcomes.pop();
-  if (over()) for (const entry of earlier) entry.lines = entry.lines.map((line, index) => cut(line, index === 0 ? 1024 : 3072));
+  if (over()) {
+    // What is left of the limit once the fixed lines are written is shared by the exchanges that stay:
+    // a person's words get one part and Tuber's reply three, so the whole is within the limit.
+    const lines = earlier.flatMap((entry) => entry.lines);
+    const weights = earlier.reduce((sum, entry) => sum + (entry.lines.length > 1 ? 4 : 1), 0);
+    const fixed = bytes(build()) - lines.reduce((sum, line) => sum + bytes(line), 0);
+    const unit = weights === 0 ? 0 : Math.max(16, Math.floor((CHAT_LIMITS.carryBytes - fixed) / weights));
+    for (const entry of earlier) entry.lines = entry.lines.map((line, index) => cut(line, index === 0 ? unit : unit * 3));
+  }
   return chosen.turns.length === 0 && blocks.length === 0 && !chosen.forgotten ? "" : build();
 }
 
 // The briefing a person picked from those offered: by replying to one, or by naming exactly one.
 export function pickOffered(offered: BriefingSnapshot[], replyTo: number | undefined, text: string): BriefingSnapshot | undefined {
-  if (replyTo !== undefined) return offered.find((snapshot) => snapshot.messageId === replyTo || snapshot.ids?.includes(replyTo));
+  const replied = replyTo === undefined ? undefined : offered.find((snapshot) => snapshot.messageId === replyTo || snapshot.ids?.includes(replyTo));
+  // A reply to the question itself carries the answer in its words.
+  if (replied) return replied;
   const own = terms(text);
   const named = offered.filter((snapshot) => overlap(own, nameTerms(snapshot)) > 0);
   return named.length === 1 ? named[0] : undefined;

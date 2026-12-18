@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { CHAT_INSTRUCTIONS } from "../src/chat/answer.js";
-import { render, select } from "../src/chat/context.js";
+import { pickOffered, render, select } from "../src/chat/context.js";
 import { chatScope, reconcileChat } from "../src/chat/scope.js";
 import { ChatMemory, CHAT_LIMITS } from "../src/chat/memory.js";
 import { isOperational, ROUTE_POLICY } from "../src/chat/route.js";
@@ -32,7 +32,7 @@ import { fixture } from "./sources.js";
 // context". Its terms: the chat route has no tools; a briefing is indexed by its
 // Telegram message; every message carries the recent exchanges and the newest
 // briefing, or the one an exchange last picked; 12 exchanges, 24 hours and 8 KiB
-// are carried at most; /new, a provider change and a restart clear them; the route that has tools never sees a transcript.
+// are carried at most; /new and a provider change clear them, and a restart does only with the RAM setting; the route that has tools never sees a transcript.
 
 // 7:05 AM on Wednesday 2026-12-23 in New York.
 const WEDNESDAY = Date.parse("2026-12-23T12:05:00.000Z");
@@ -1285,7 +1285,7 @@ test("a reply to an older long answer marks it in the list with its question, an
   await say(w, bot, "say that in one line", older);
 
   const sent = lastChat(w);
-  assert.ok(Buffer.byteLength(sent) <= 9 * 1024);
+  assert.ok(Buffer.byteLength(sent.slice(sent.indexOf("Recalled context"))) <= 8 * 1024);
   assert.equal(sent.match(/Otters sleep in holts\./g)?.length, 1);
   assert.match(sent, /You: how do otters sleep\?\n\[[^\]]+\] Tuber \(the message they are replying to\): Otters sleep in holts\./);
 });
@@ -1342,4 +1342,91 @@ test("a version lookup is remembered, so 'is that a big jump from 3.5?' is answe
   await say(w, bot, "is that a big jump from 3.5?");
 
   assert.match(lastChat(w), /You: latest Spring Boot\?[\s\S]*Spring Boot 4\.2\.0 \(2026-11-19\) https:\/\/github\.com\/spring-projects\/spring-boot\/releases\/tag\/v4\.2\.0/);
+});
+
+const bigDigest = (over: Partial<Parameters<Ledger["addSnapshot"]>[0]>) =>
+  snapshotOf({ claims: Array.from({ length: 10 }, (_, i) => ({ text: `Claim text ${i}: ${"The release changes how builds are cached and signed. ".repeat(6)}`, from: ["Rust Blog"] })), ...over });
+
+// Intent: "a running context": two ordinary digests, one carried because the person asked about it, must not push the conversation out; the newest digest's claims go first.
+test("two digests of ten claims each cost the newest digest's claims before any exchange", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  for (let i = 0; i < 6; i++) memory.record(OWNER, { snapshot: null, userMessage: 10 + 2 * i, replyMessage: 11 + 2 * i, user: `question ${i}`, reply: `answer ${i} ${"y".repeat(400)}`, at: WEDNESDAY });
+  const older = bigDigest({ messageId: 90, name: "golang", title: "Go news" });
+  const newest = bigDigest({ messageId: 100 });
+
+  const rendered = render({ snapshots: [older, newest] as never, picked: undefined, turns: memory.turns(OWNER, WEDNESDAY), forgotten: false, asksAboutSources: false, terms: [] });
+
+  assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
+  for (let i = 0; i < 6; i++) assert.match(rendered, new RegExp(`You: question ${i}\\b`));
+  assert.match(rendered, /Briefing "Go news"/);
+});
+
+// Intent: an older digest is carried because an exchange asked about it; when that exchange goes for room the digest goes with it.
+test("an older digest is dropped together with the last exchange that picked it", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  memory.record(OWNER, { snapshot: 90, userMessage: 10, replyMessage: 11, user: "question about go", reply: "answer about go", at: WEDNESDAY });
+  for (let i = 1; i < 7; i++) memory.record(OWNER, { snapshot: null, userMessage: 10 + 2 * i, replyMessage: 11 + 2 * i, user: `question ${i}`, reply: `answer ${i} ${"z".repeat(1400)}`, at: WEDNESDAY });
+  const older = bigDigest({ messageId: 90, name: "golang", title: "Go news" });
+  const newest = bigDigest({ messageId: 100 });
+
+  const rendered = render({ snapshots: [older, newest] as never, picked: undefined, turns: memory.turns(OWNER, WEDNESDAY), forgotten: false, asksAboutSources: false, terms: [] });
+
+  assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
+  assert.doesNotMatch(rendered, /question about go/);
+  assert.doesNotMatch(rendered, /Briefing "Go news"/);
+  assert.match(rendered, /You: question 6\b/);
+});
+
+// Intent: "the digest I asked about last" stays: of several older digests the two asked about most recently are carried, whatever order they were first asked about.
+test("older digests are ordered by their latest pick", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  const days = [4, 3, 2].map((d) => new Date(WEDNESDAY - d * 24 * HOUR).toISOString());
+  [90, 91, 92].forEach((id, i) => store.addSnapshot(snapshotOf({ messageId: id, name: `n${id}`, title: `Digest ${id}`, sentAt: days[i]! })));
+  store.addSnapshot(snapshotOf({ messageId: 100 }));
+  [90, 91, 92, 90].forEach((id, i) => memory.record(OWNER, { snapshot: id, userMessage: 10 + 2 * i, replyMessage: 11 + 2 * i, user: `q${i}`, reply: `a${i}`, at: WEDNESDAY - (4 - i) * 60_000 }));
+
+  const chosen = select(memory, store, "k", { chatId: OWNER, messageId: 200, replyTo: undefined, text: "and then?", now: WEDNESDAY });
+
+  assert.ok(!("ask" in chosen));
+  assert.deepEqual("snapshots" in chosen ? chosen.snapshots.map((snapshot) => snapshot.messageId) : [], [92, 90, 100]);
+});
+
+// Intent: the plan's question back, "Which briefing do you mean? ... Reply to the one you mean": replying to that very question and typing the name settles it.
+test("a reply to the which-briefing question itself, with a name, picks that briefing", () => {
+  const rust = snapshotOf({ messageId: 100, name: "rustblog", title: "Rust blog" });
+  const news = snapshotOf({ messageId: 101, name: "language", title: "Language news" });
+  const rustSnapshot = { ...rust, ids: undefined } as never;
+
+  assert.equal(pickOffered([rustSnapshot, { ...news, ids: undefined } as never], 555, "the Rust one")?.messageId, 100);
+  assert.equal(pickOffered([rustSnapshot, { ...news, ids: undefined } as never], 100, "that one")?.messageId, 100);
+  assert.equal(pickOffered([rustSnapshot, { ...news, ids: undefined } as never], 555, "the other one"), undefined);
+});
+
+// Intent: the 8 KiB limit the plan and README state: a reply to an older long answer keeps two exchanges and the briefing, and the carried context itself stays within it.
+test("two long exchanges and a briefing carry at most 8 KiB, the whole of it", () => {
+  const store = ledger();
+  const memory = new ChatMemory(store.database);
+  memory.scope("k");
+  memory.record(OWNER, { snapshot: null, userMessage: 10, replyMessage: 11, user: `old question ${"q".repeat(3000)}`, reply: `old answer ${"a".repeat(6000)}`, at: WEDNESDAY });
+  memory.record(OWNER, { snapshot: null, userMessage: 12, replyMessage: 13, user: `new question ${"q".repeat(3000)}`, reply: `new answer ${"a".repeat(6000)}`, at: WEDNESDAY });
+  const turns = memory.turns(OWNER, WEDNESDAY);
+
+  const rendered = render({ snapshots: [snapshotOf() as never], picked: undefined, turns, forgotten: false, asksAboutSources: false, terms: [], target: turns[0]! });
+
+  assert.ok(Buffer.byteLength(rendered) <= 8 * 1024, `${Buffer.byteLength(rendered)} bytes`);
+  assert.match(rendered, /old question/);
+  assert.match(rendered, /new question/);
+});
+
+// Intent: the captain's answer "Pass it to the chat; let more messages try tools first": a lookup of any project goes to the tools first, and a question about what was said does not.
+test("notes, advisories and what changed in any named project reach the tools, and the same words in a reply do not", () => {
+  for (const message of ["what's new in React 19?", "what changed in Kubernetes 1.36?", "does lodash have any CVEs?", "is tokio vulnerable?"]) assert.equal(isOperational(message), true, message);
+  assert.equal(isOperational("is it vulnerable?"), false);
+  assert.equal(isOperational("what's new in React 19?", [], true), false);
 });

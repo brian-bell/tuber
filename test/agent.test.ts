@@ -102,3 +102,18 @@ test("lookup results become facts of version, date and link, or advisory numbers
   assert.deepEqual(notesFacts({ label: "Claude Code", version: "2.1.0", title: "v2.1.0", date: "2026-12-01T00:00:00Z", link: "https://github.com/anthropics/claude-code/releases/tag/v2.1.0", text: "Breaking: the old flag is gone." }), ["Claude Code 2.1.0: v2.1.0 (2026-12-01) https://github.com/anthropics/claude-code/releases/tag/v2.1.0"]);
   assert.deepEqual(advisoryFacts({ advisories: [{ ids: ["RUSTSEC-2021-0072", "GHSA-xxxx"], title: "Task dropped in wrong thread", date: "2021-07-07", link: "https://rustsec.org/advisories/RUSTSEC-2021-0072.html" }], notReached: [] }), ["RUSTSEC-2021-0072, GHSA-xxxx: Task dropped in wrong thread (2021-07-07) https://rustsec.org/advisories/RUSTSEC-2021-0072.html"]);
 });
+
+// Intent: the captain's answer "Remember titles, versions, dates, advisory numbers and links for a day": an inbox item looked up by id leaves its title and link, and body text never.
+test("an inbox item looked up by its id leaves its title and link as facts, and none of its text", async () => {
+  const facts: string[] = [];
+
+  await runTurn({ model: callsThenSays("get_inbox_item", { item_id: "in_9" }, "It is a letter."), reasoning: "low" }, deps(new Library()), "what is inbox item in_9?", facts);
+
+  assert.deepEqual(facts, ['Inbox item "The Sunday letter" https://readinglite.ai/inbox/in_9']);
+});
+
+// Intent: the same choice: a lookup that finds nothing is still remembered, so "and for hyper?" has a subject, and it still says when a source was not reached.
+test("an advisory lookup that finds none is a fact naming the package, and says when a source was not reached", () => {
+  assert.deepEqual(advisoryFacts({ advisories: [], notReached: [] }, "tokio"), ["No advisories found for tokio"]);
+  assert.deepEqual(advisoryFacts({ advisories: [], notReached: ["OSV (not readable)"] }, "tokio"), ["No advisories found for tokio, and some sources were not reached"]);
+});

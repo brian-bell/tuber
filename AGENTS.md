@@ -33,7 +33,7 @@ the tests; `npm run build` only builds.
   briefing text or confirmation. When that model calls no tool, the same message goes
   on to the chat route. Every other message goes there directly. The chat route's model
   has no tools and sees only recalled context that code chose: the recent exchanges
-  and the newest delivered briefing (its claims and recorded source outcomes, never
+  and the newest delivered briefing, with up to two older ones the conversation asked about (their claims and recorded source outcomes, never
   fetched bodies), each with when it was observed, at most 8 KiB; code names only what
   a message names exactly (a reply's target, a briefing by name or day). Context is kept
   for 12 exchanges and 24 hours, scoped to one provider: `/new` and a provider change

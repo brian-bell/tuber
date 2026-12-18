@@ -17,8 +17,11 @@ export function notesFacts(notes: unknown): string[] {
   return [`${text(field(notes, "label"))} ${text(field(notes, "version"))}: ${text(field(notes, "title"))}${date ? ` (${date})` : ""} ${text(field(notes, "link"))}`.trim()];
 }
 
-export function advisoryFacts(result: unknown): string[] {
-  return list(field(result, "advisories")).slice(0, 5).map((entry) => `${list(field(entry, "ids")).map(text).filter(Boolean).join(", ")}: ${text(field(entry, "title"))}${day(field(entry, "date")) ? ` (${day(field(entry, "date"))})` : ""} ${text(field(entry, "link"))}`.trim());
+// An empty lookup is a fact too, so "and for hyper?" has a subject; it says when a source was not reached.
+export function advisoryFacts(result: unknown, name = ""): string[] {
+  const found = list(field(result, "advisories"));
+  if (found.length === 0) return [`No advisories found for ${text(name) || "the package"}${list(field(result, "notReached")).length ? ", and some sources were not reached" : ""}`];
+  return found.slice(0, 5).map((entry) => `${list(field(entry, "ids")).map(text).filter(Boolean).join(", ")}: ${text(field(entry, "title"))}${day(field(entry, "date")) ? ` (${day(field(entry, "date"))})` : ""} ${text(field(entry, "link"))}`.trim());
 }
 
 // "Saved" only for what was kept: a link that failed, or that waits in the inbox, is not a saved reading.
@@ -29,6 +32,10 @@ export function savedFacts(result: { title?: string | undefined; status: string;
 
 export function inboxFacts(baseUrl: string, items: unknown): string[] {
   return list(items).slice(0, 10).map((item) => `Inbox item "${text(field(item, "title")) || "untitled"}" ${baseUrl}/inbox/${text(field(item, "id"))}`);
+}
+
+export function inboxItemFacts(baseUrl: string, id: string, item: unknown): string[] {
+  return [`Inbox item "${text(field(item, "title")) || "untitled"}" ${baseUrl}/inbox/${text(id)}`];
 }
 
 export function diagnosisFacts(baseUrl: string, id: string, diagnosis: unknown): string[] {

@@ -170,7 +170,7 @@ nothing to tell them apart, Tuber asks which. A failure shown is the one recorde
 the briefing was made, not a new check.
 
 Like any chat with a running context, every message carries the recent exchanges and the
-newest briefing of the last day, and the model judges what matters. The conversation
+newest briefing of the last day, and with it up to two older ones the conversation asked about, and the model judges what matters. The conversation
 keeps 12 exchanges for 24 hours, on disk so a restart keeps them (`TUBER_CHAT_MEMORY=ram`
 keeps them in memory only). A request carries at most 8 KiB of it, each turn with the time
 it was said. A reply to one of Tuber's answers also names that answer. What a request
