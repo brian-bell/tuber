@@ -1,0 +1,51 @@
+{
+ "vulns": [
+  {
+   "id": "GHSA-2grh-hm3w-w7hv",
+   "summary": "Race condition in tokio",
+   "details": "When aborting a task with JoinHandle::abort, the future is dropped in the thread calling abort if the task is not currently being executed. This is incorrect for tasks spawned on a LocalSet. This can easily result in race conditions as many projects use Rc or RefCell in their Tokio tasks for better ",
+   "aliases": [
+    "CVE-2021-38191",
+    "RUSTSEC-2021-0072"
+   ],
+   "modified": "2023-11-08T04:06:25.982475Z",
+   "published": "2021-08-25T20:55:51Z",
+   "schema_version": "1.9.0"
+  },
+  {
+   "id": "GHSA-4q83-7cq4-p6wg",
+   "summary": "`tokio::io::ReadHalf<T>::unsplit` is Unsound",
+   "details": "`tokio::io::ReadHalf<T>::unsplit` can violate the `Pin` contract\n\nThe soundness issue is described in the [tokio/issues#5372](https://github.com/tokio-rs/tokio/issues/5372)\n\nSpecific set of conditions needed to trigger an issue (a !Unpin type in ReadHalf)\nis unusual, combined with the difficulty of ",
+   "aliases": [
+    "RUSTSEC-2023-0005"
+   ],
+   "modified": "2026-09-10T03:49:56.588581223Z",
+   "published": "2023-02-04T00:30:37Z",
+   "schema_version": "1.9.0"
+  },
+  {
+   "id": "GHSA-5wjr-9356-4wc8",
+   "summary": "Tokio: Race condition in `tokio::time::Interval`",
+   "details": "### Summary\n\nOn the multi-threaded runtime, there is a race condition between `Interval::poll_tick` and the runtime's time driver.\n\nThis affects `Interval` only. `Sleep` and `Timeout` are **not** affected.\n\n### Details\n\nIn Tokio v1.54.0, a race condition between `tokio::time::Interval::poll_tick` (i",
+   "aliases": [
+    "CVE-2026-115567",
+    "RUSTSEC-2026-0384"
+   ],
+   "modified": "2026-10-23T21:10:33.527479876Z",
+   "published": "2026-10-23T20:54:00Z",
+   "schema_version": "1.9.0"
+  },
+  {
+   "id": "GHSA-7rrj-xr53-82p7",
+   "summary": "Tokio reject_remote_clients configuration may get dropped when creating a Windows named pipe",
+   "details": "### Impact\n\nWhen configuring a Windows named pipe server, setting `pipe_mode` will reset `reject_remote_clients` to `false`. If the application has previously configured `reject_remote_clients` to `true`, this effectively undoes the configuration. This also applies if `reject_remote_clients` is not ",
+   "aliases": [
+    "CVE-2023-22466",
+    "RUSTSEC-2023-0001"
+   ],
+   "modified": "2026-09-10T03:49:51.032327041Z",
+   "published": "2023-01-06T21:40:58Z",
+   "schema_version": "1.9.0"
+  }
+ ]
+}

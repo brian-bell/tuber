@@ -1,4 +1,8 @@
 import { generateText, isStepCount, type ModelMessage } from "ai";
+import { BriefingChat } from "../briefings/chat.js";
+import { ChangeError } from "../briefings/edit.js";
+import { LookupError } from "../briefings/lookup.js";
+import { ProbeError } from "../briefings/probe.js";
 import { deleteTarget } from "../command.js";
 import type { DeleteGate } from "../gate.js";
 import { formatImport, publicReadingUrl, type Importer } from "../importer.js";
@@ -19,6 +23,10 @@ export interface AgentDeps {
   gate: DeleteGate;
   baseUrl: string;
   status: () => Promise<string>;
+  briefings: BriefingChat;
+  // False when the message was forwarded or composed by an inline bot: it may be
+  // looked up from, but it cannot propose a change or send a briefing.
+  typed?: boolean;
 }
 
 export interface Exchange {
@@ -57,7 +65,43 @@ export function liveHandlers(deps: AgentDeps, outputs: string[], failures: strin
       return { error: errorText(err) };
     }
   };
+  // What the person is told for a refusal is written by code, never by the model.
+  const refusal = async (run: () => Promise<unknown>): Promise<unknown> => {
+    try {
+      return await run();
+    } catch (err) {
+      if (err instanceof ChangeError || err instanceof LookupError || err instanceof ProbeError) {
+        outputs.push(err.message);
+        return { error: err.message };
+      }
+      failures.push(errorText(err));
+      return { error: errorText(err) };
+    }
+  };
+  const typed = deps.typed !== false;
+  // One question at a time: a second would replace the first, which the person was shown.
+  let acted = false;
+  const once = (run: () => Promise<string>) => async () => {
+    if (acted) return { asked: true };
+    acted = true;
+    try {
+      outputs.push(await run());
+    } catch (err) {
+      acted = false;
+      throw err;
+    }
+    return { done: true, note: "The person has been shown the result. Nothing changes until they say yes." };
+  };
+  const lookup = (found: { text: string; model: unknown }) => {
+    outputs.push(found.text);
+    return found.model;
+  };
   return {
+    propose_briefing_change: (input) => refusal(once(() => deps.briefings.propose(input, typed))),
+    run_briefing: (input) => refusal(once(() => deps.briefings.runBriefing(input, typed))),
+    latest_version: ({ subject }) => refusal(async () => lookup(await deps.briefings.latestVersion(subject))),
+    release_notes: ({ subject, version }) => refusal(async () => lookup(await deps.briefings.releaseNotes(subject, version))),
+    advisories: ({ ecosystem, package: name }) => refusal(async () => lookup(await deps.briefings.advisories(ecosystem, name))),
     import_url: ({ url }) =>
       guard(async () => {
         const result = await deps.importer.import(url);

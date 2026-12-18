@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { runTurn, type AgentDeps } from "../src/model/agent.js";
+import { BriefingChat } from "../src/briefings/chat.js";
+import { ChangeGate } from "../src/briefings/gate.js";
 import { ledger, Library } from "./fakes.js";
 import { callsThenSays } from "./models.js";
 
@@ -18,6 +20,17 @@ function deps(library: Library): AgentDeps {
     gate: new DeleteGate(library, store, "https://readinglite.ai"),
     baseUrl: "https://readinglite.ai",
     status: async () => "ok",
+    briefings: new BriefingChat({
+      ledger: store,
+      chat: { sendMessage: async () => 0 },
+      ownerId: 1,
+      statusDir: "/nonexistent",
+      read: { fetch, page: undefined },
+      writer: () => ({ unavailable: "test" }),
+      fetch,
+      now: () => new Date("2026-12-23T12:05:00Z"),
+      gate: new ChangeGate(),
+    }),
   };
 }
 
@@ -28,7 +41,7 @@ test("the model is offered these tools and no others", async () => {
 
   assert.deepEqual(
     model.doGenerateCalls[0]!.tools!.map((tool) => tool.name),
-    ["import_url", "get_reading", "list_inbox", "get_inbox_item", "get_diagnostics", "ask_to_delete_reading", "status"],
+    ["import_url", "get_reading", "list_inbox", "get_inbox_item", "get_diagnostics", "ask_to_delete_reading", "status", "propose_briefing_change", "run_briefing", "latest_version", "release_notes", "advisories"],
   );
   assert.equal(model.doGenerateCalls[0]!.reasoning, "low");
 });

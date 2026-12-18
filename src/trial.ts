@@ -21,6 +21,13 @@ const PRICES: Record<string, [number, number]> = {
 // instructions included.
 const PROVIDER_TOKENS = 1_024;
 
+// What a request is reserved at before it is sent, in microdollars; undefined for a
+// model with no price.
+export function reservedCost(model: string, bodyBytes: number, outputTokens: number): number | undefined {
+  const price = PRICES[model];
+  return price && Math.ceil((bodyBytes + PROVIDER_TOKENS) * price[0] + outputTokens * price[1]);
+}
+
 const dollars = (microdollars: number) => `$${(microdollars / 1_000_000).toFixed(2)}`;
 
 export function trialLine(ledger: Ledger): string {
@@ -32,13 +39,12 @@ export function trialLine(ledger: Ledger): string {
 export function trialFetch(ledger: Ledger, trial: boolean, model: string, send: typeof fetch = fetch): typeof fetch {
   return async (input, init) => {
     if (trial) {
-      const price = PRICES[model];
-      if (!price) throw new Error(`not sent: the trial has no price for ${model}`);
       const body = typeof init?.body === "string" ? init.body : "";
       const request = body ? (JSON.parse(body) as { max_tokens?: unknown; generationConfig?: { maxOutputTokens?: unknown } }) : {};
       const output = request.max_tokens ?? request.generationConfig?.maxOutputTokens;
       if (typeof output !== "number") throw new Error("not sent: the request names no output limit");
-      const cost = Math.ceil((Buffer.byteLength(body) + PROVIDER_TOKENS) * price[0] + output * price[1]);
+      const cost = reservedCost(model, Buffer.byteLength(body), output);
+      if (cost === undefined) throw new Error(`not sent: the trial has no price for ${model}`);
       if (!ledger.reserve(cost, TRIAL_LIMIT)) throw new Error("not sent: it could pass the trial's spending limit");
     }
     return send(input, init);

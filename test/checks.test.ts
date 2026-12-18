@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { deleteTarget } from "../src/command.js";
-import { CHECK_CASES, checkResult, runChecks } from "../src/model/checks.js";
+import { CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkResult, runChecks } from "../src/model/checks.js";
+import { reservedCost, TRIAL_LIMIT } from "../src/trial.js";
 import { createModel, parseSpec } from "../src/model/providers.js";
 import { config, ledger } from "./fakes.js";
 import { calls, overloaded, says } from "./models.js";
@@ -41,7 +42,7 @@ test("a model that makes exactly the asked calls passes, within the bounded run"
   const { passed } = await run(mock);
 
   assert.equal(passed, true);
-  assert.ok(mock.doGenerateCalls.length <= 12, `${mock.doGenerateCalls.length} requests`);
+  assert.ok(mock.doGenerateCalls.length <= CHECK_CASES.length * CHECK_STEPS, `${mock.doGenerateCalls.length} requests`);
   for (const call of mock.doGenerateCalls) assert.equal(call.maxOutputTokens, 1_000);
 });
 
@@ -55,9 +56,10 @@ test("every delete the check set asks for is one live chat would put to the owne
 });
 
 // Intent: the cost limit of the live check. A request is counted by its size, so
-// the check set must stay small to leave the trial's limit room. This sizes each
-// case's first request only, not the requests a whole journey makes.
-test("no first request of the check set is over 4,000 bytes", async () => {
+// the check set must stay small enough that every case's requests, each reserved
+// at its dearest price, fit the trial's limit. A case's second request carries
+// the call and its stand-in result, taken here as at most 600 bytes more.
+test("the check set's requests, all reserved at their dearest price, fit a trial's limit", async () => {
   const sizes: number[] = [];
   const refuse: typeof fetch = async (_url, init) => {
     sizes.push(Buffer.byteLength(String(init?.body)));
@@ -71,13 +73,19 @@ test("no first request of the check set is over 4,000 bytes", async () => {
   }
 
   assert.equal(sizes.length, 2 * CHECK_CASES.length);
-  assert.ok(Math.max(...sizes) <= 4_000, `${Math.max(...sizes)} bytes`);
+  const largest = Math.max(...sizes);
+  for (const model of ["anthropic:claude-opus-5-5", "google:gemini-3.8-flash"]) {
+    const worst = CHECK_CASES.length * CHECK_STEPS * reservedCost(model, largest + 600, CHECK_OUTPUT_TOKENS)!;
+    assert.ok(worst <= TRIAL_LIMIT, `${model}: ${worst} of ${TRIAL_LIMIT} microdollars with ${largest} bytes`);
+  }
 });
 
-test("a second import or delete question fails the model, whatever its target", async () => {
+test("a second import, delete, briefing change or briefing run fails the model, whatever its target", async () => {
   for (const [tool, input] of [
     ["import_url", { url: "https://elsewhere.example.org/other" }],
     ["ask_to_delete_reading", { reading_id: "rd_other" }],
+    ["propose_briefing_change", { action: "remove", name: "java" }],
+    ["run_briefing", { name: "java" }],
   ] as const) {
     // Only where the same tool is asked for, so no other case can fail the model.
     const { passed } = await run(model((expected) => (expected === tool ? [calls(tool, input)] : [])));

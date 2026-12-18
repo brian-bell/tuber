@@ -1,0 +1,280 @@
+[
+ {
+  "ghsa_id": "GHSA-5wjr-9356-4wc8",
+  "cve_id": "CVE-2026-115567",
+  "url": "https://api.github.com/advisories/GHSA-5wjr-9356-4wc8",
+  "html_url": "https://github.com/advisories/GHSA-5wjr-9356-4wc8",
+  "summary": "Tokio: Race condition in `tokio::time::Interval`",
+  "description": "### Summary\n\nOn the multi-threaded runtime, there is a race condition between `Interval::poll_tick` and the runtime's time driver.\n\nThis affects `Interval` only. `Sleep` and `Timeout` are **not** affected.\n\n### Details\n\nIn Tokio v1.54.0, a race condition between `tokio::time::Interval::poll_tick` (i",
+  "type": "reviewed",
+  "severity": "medium",
+  "repository_advisory_url": "https://api.github.com/repos/tokio-rs/tokio/security-advisories/GHSA-5wjr-9356-4wc8",
+  "source_code_location": "https://github.com/tokio-rs/tokio",
+  "identifiers": [
+   {
+    "value": "GHSA-5wjr-9356-4wc8",
+    "type": "GHSA"
+   },
+   {
+    "value": "CVE-2026-115567",
+    "type": "CVE"
+   }
+  ],
+  "references": [
+   "https://github.com/tokio-rs/tokio/security/advisories/GHSA-5wjr-9356-4wc8",
+   "https://nvd.nist.gov/vuln/detail/CVE-2026-115567",
+   "https://github.com/tokio-rs/tokio/pull/8458",
+   "https://github.com/tokio-rs/tokio/pull/8692",
+   "https://github.com/tokio-rs/tokio/commit/2b4eba7833864c04ecd2f3e5f4a97ff4f6fa28d0",
+   "https://github.com/tokio-rs/tokio/commit/5ed619bbaba87357ee5103d71b75e7c84cad99c9",
+   "https://github.com/tokio-rs/tokio/releases/tag/tokio-1.54.1",
+   "https://rustsec.org/advisories/RUSTSEC-2026-0384.html",
+   "https://github.com/advisories/GHSA-5wjr-9356-4wc8"
+  ],
+  "published_at": "2026-10-23T20:54:00Z",
+  "updated_at": "2026-10-23T20:54:01Z",
+  "github_reviewed_at": "2026-10-23T20:54:00Z",
+  "nvd_published_at": "2026-10-23T18:17:21Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "tokio"
+    },
+    "vulnerable_version_range": "= 1.54.0",
+    "first_patched_version": "1.54.1",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:L/AC:H/AT:P/PR:L/UI:N/VC:N/VI:L/VA:H/SC:N/SI:N/SA:N",
+    "score": 5.8
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-362",
+    "name": "Concurrent Execution using Shared Resource with Improper Synchronization"
+   }
+  ],
+  "credits": [
+   {
+    "user": {
+     "login": "ByteZ1337",
+     "id": 42820438,
+     "node_id": "MDQ6VXNlcjQyODIwNDM4",
+     "avatar_url": "https://avatars.githubusercontent.com/u/42820438?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/ByteZ1337",
+     "html_url": "https://github.com/ByteZ1337",
+     "followers_url": "https://api.github.com/users/ByteZ1337/followers",
+     "following_url": "https://api.github.com/users/ByteZ1337/following{/other_user}",
+     "gists_url": "https://api.github.com/users/ByteZ1337/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/ByteZ1337/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/ByteZ1337/subscriptions",
+     "organizations_url": "https://api.github.com/users/ByteZ1337/orgs",
+     "repos_url": "https://api.github.com/users/ByteZ1337/repos",
+     "events_url": "https://api.github.com/users/ByteZ1337/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/ByteZ1337/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   },
+   {
+    "user": {
+     "login": "carabistouflette",
+     "id": 75278340,
+     "node_id": "MDQ6VXNlcjc1Mjc4MzQw",
+     "avatar_url": "https://avatars.githubusercontent.com/u/75278340?v=4",
+     "gravatar_id": "",
+     "url": "https://api.github.com/users/carabistouflette",
+     "html_url": "https://github.com/carabistouflette",
+     "followers_url": "https://api.github.com/users/carabistouflette/followers",
+     "following_url": "https://api.github.com/users/carabistouflette/following{/other_user}",
+     "gists_url": "https://api.github.com/users/carabistouflette/gists{/gist_id}",
+     "starred_url": "https://api.github.com/users/carabistouflette/starred{/owner}{/repo}",
+     "subscriptions_url": "https://api.github.com/users/carabistouflette/subscriptions",
+     "organizations_url": "https://api.github.com/users/carabistouflette/orgs",
+     "repos_url": "https://api.github.com/users/carabistouflette/repos",
+     "events_url": "https://api.github.com/users/carabistouflette/events{/privacy}",
+     "received_events_url": "https://api.github.com/users/carabistouflette/received_events",
+     "type": "User",
+     "user_view_type": "public",
+     "site_admin": false
+    },
+    "type": "reporter"
+   }
+  ],
+  "comments": 1,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  },
+  "epss": {
+   "percentage": 0.00111,
+   "percentile": 0.01437
+  }
+ },
+ {
+  "ghsa_id": "GHSA-rr8g-9fpq-6wmg",
+  "cve_id": null,
+  "url": "https://api.github.com/advisories/GHSA-rr8g-9fpq-6wmg",
+  "html_url": "https://github.com/advisories/GHSA-rr8g-9fpq-6wmg",
+  "summary": "Tokio broadcast channel calls clone in parallel, but does not require `Sync`",
+  "description": "The broadcast channel internally calls `clone` on the stored value when receiving it, and only requires `T:Send`. This means that using the broadcast channel with values that are `Send` but not `Sync` can trigger unsoundness if the `clone` implementation makes use of the value being `!Sync`.\n\nThank ",
+  "type": "reviewed",
+  "severity": "low",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/tokio-rs/tokio",
+  "identifiers": [
+   {
+    "value": "GHSA-rr8g-9fpq-6wmg",
+    "type": "GHSA"
+   }
+  ],
+  "references": [
+   "https://github.com/tokio-rs/tokio/pull/7232",
+   "https://github.com/tokio-rs/tokio",
+   "https://rustsec.org/advisories/RUSTSEC-2025-0023.html",
+   "https://github.com/advisories/GHSA-rr8g-9fpq-6wmg"
+  ],
+  "published_at": "2025-04-07T21:12:50Z",
+  "updated_at": "2025-04-07T21:12:51Z",
+  "github_reviewed_at": "2025-04-07T21:12:50Z",
+  "nvd_published_at": null,
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "tokio"
+    },
+    "vulnerable_version_range": ">= 1.44.0, < 1.44.2",
+    "first_patched_version": "1.44.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "tokio"
+    },
+    "vulnerable_version_range": ">= 0.2.5, < 1.38.2",
+    "first_patched_version": "1.38.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "tokio"
+    },
+    "vulnerable_version_range": ">= 1.39.0, < 1.43.1",
+    "first_patched_version": "1.43.1",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N/E:U",
+    "score": 2.7
+   }
+  },
+  "cwes": [
+   {
+    "cwe_id": "CWE-664",
+    "name": "Improper Control of a Resource Through its Lifetime"
+   }
+  ],
+  "credits": [],
+  "comments": 0,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  }
+ },
+ {
+  "ghsa_id": "GHSA-4q83-7cq4-p6wg",
+  "cve_id": null,
+  "url": "https://api.github.com/advisories/GHSA-4q83-7cq4-p6wg",
+  "html_url": "https://github.com/advisories/GHSA-4q83-7cq4-p6wg",
+  "summary": "`tokio::io::ReadHalf<T>::unsplit` is Unsound",
+  "description": "`tokio::io::ReadHalf<T>::unsplit` can violate the `Pin` contract\n\nThe soundness issue is described in the [tokio/issues#5372](https://github.com/tokio-rs/tokio/issues/5372)\n\nSpecific set of conditions needed to trigger an issue (a !Unpin type in ReadHalf)\nis unusual, combined with the difficulty of ",
+  "type": "reviewed",
+  "severity": "low",
+  "repository_advisory_url": null,
+  "source_code_location": "https://github.com/tokio-rs/tokio",
+  "identifiers": [
+   {
+    "value": "GHSA-4q83-7cq4-p6wg",
+    "type": "GHSA"
+   }
+  ],
+  "references": [
+   "https://github.com/tokio-rs/tokio/issues/5372",
+   "https://rustsec.org/advisories/RUSTSEC-2023-0005.html",
+   "https://github.com/advisories/GHSA-4q83-7cq4-p6wg"
+  ],
+  "published_at": "2023-02-04T00:30:37Z",
+  "updated_at": "2023-02-04T00:30:37Z",
+  "github_reviewed_at": "2023-02-04T00:30:37Z",
+  "nvd_published_at": null,
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "tokio"
+    },
+    "vulnerable_version_range": ">= 1.21.0, < 1.24.2",
+    "first_patched_version": "1.24.2",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "tokio"
+    },
+    "vulnerable_version_range": ">= 1.19.0, < 1.20.4",
+    "first_patched_version": "1.20.4",
+    "vulnerable_functions": []
+   },
+   {
+    "package": {
+     "ecosystem": "rust",
+     "name": "tokio"
+    },
+    "vulnerable_version_range": ">= 0.2.0, < 1.18.5",
+    "first_patched_version": "1.18.5",
+    "vulnerable_functions": []
+   }
+  ],
+  "cvss_severities": {
+   "cvss_v3": {
+    "vector_string": null,
+    "score": 0.0
+   },
+   "cvss_v4": {
+    "vector_string": null,
+    "score": 0.0
+   }
+  },
+  "cwes": [],
+  "credits": [],
+  "comments": 0,
+  "cvss": {
+   "vector_string": null,
+   "score": null
+  }
+ }
+]
