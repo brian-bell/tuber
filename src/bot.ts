@@ -531,7 +531,11 @@ export class Bot {
     const { config, ledger, web } = this.deps;
     const controller = new AbortController();
     this.lookup = { controller };
-    const deadline = AbortSignal.timeout(this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs);
+    // A held timer, not AbortSignal.timeout: that one never keeps the process alive, so a lookup waiting on a page that
+    // never answers could be left pending with nothing else running to end it.
+    const deadlineController = new AbortController();
+    const deadline = deadlineController.signal;
+    const deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The lookup passed its deadline", "TimeoutError")), this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs);
     const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
     const chatId = message.chat.id;
     const done = (async () => {
@@ -574,6 +578,7 @@ export class Bot {
     })()
       .catch((err) => log(`lookup failed: ${errorText(err)}`))
       .finally(() => {
+        clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
       });
     this.running.add(done);
