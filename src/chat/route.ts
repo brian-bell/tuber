@@ -20,6 +20,8 @@ const BRIEFING_OBJECT = /^(?:give|make|write|run|turn|send|create)\s+(?:(?:me|us
 // What may follow the briefing that is a verb's object: nothing, a topic or a time, or a schedule word.
 const OBJECT_TAIL = /^\s*[.!?]*$|^\s+(?:on|off|about|for|at|every|go(?:es)? out|of|called|with|now|please|again|today|right now)\b/i;
 const OBJECT_VERBS = /^(?:save|import|keep|delete|remove|erase|trash|discard|purge|get rid of)\b/i;
+// The verb governs the request only when what it acts on comes right after it: "save time by reading rd_9" acts on nothing.
+const ACTS_ON = /^(?:save|import|keep|delete|remove|erase|trash|discard|purge|get rid of)\s+(?:(?:me|us|the|a|an|my|this|that|these|those|all|both|every|old|new|duplicate)\s+)*(?:(?:readings?|articles?|essays?|links?|pages?|posts?|videos?)\b|https?:\/\/|(?:rd|in)_[A-Za-z0-9])/i;
 // A link, an id or a reading word names what to act on. A bare "this", "that" or "it" does so only as the
 // verb's whole object ("save this", "delete it for later"): "keep it under 30 minutes" is about a reply.
 const OBJECT = /\b(?:reading|article|essay|link|page|post|video)\b/i;
@@ -54,7 +56,7 @@ const plain = (text: string) => text.replace(/[\u2018\u2019]/g, "'");
 
 export function asksToAct(text: string, names: string[]): boolean {
   const said = plain(text).trim().replace(POLITE, "");
-  if (OBJECT_VERBS.test(said) && (READING_OR_LINK.test(said) || OBJECT.test(said) || WHOLE_OBJECT.test(said.replace(OBJECT_VERBS, "").trim()))) return true;
+  if (ACTS_ON.test(said) || (OBJECT_VERBS.test(said) && WHOLE_OBJECT.test(said.replace(OBJECT_VERBS, "").trim()))) return true;
   if (BRIEFING_VERBS.test(said) && BRIEFING_WORD.test(said)) return true;
   const object = BRIEFING_OBJECT.exec(said);
   // Nobody creates a briefing that exists, so whatever follows is its description: "create a briefing that covers Kubernetes".
@@ -154,7 +156,7 @@ export function mayAct(raw: string, names: string[] = []): boolean {
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
+  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
   String(terms), [...STOP].sort().join(" "),
   ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
 ].join("\n");

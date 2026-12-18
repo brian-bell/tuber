@@ -119,7 +119,8 @@ export function parseReaderOutput(text: string): ReaderOutput {
 // 2026-12-18 is not 18-12-2026), with the units and time qualifiers that follow it: 44°F is not 44°C and 2:54 pm is not 2:54 am.
 const UNIT = String.raw`(?:\s?(?:°\s?[CF]\b|°|%|(?:mph|km\/h|kph|mm|cm|km|mi|ft|kg|lb|am|pm|est|edt|cst|cdt|mst|mdt|pst|pdt|utc|gmt|z|[cf]|usd|eur|gbp|dollars?|euros?|k|m|bn|thousand|million|billion|trillion)\b))`;
 // A currency sign before the number belongs to it: $4 is not €4.
-const FIGURE = new RegExp(String.raw`(?:([$€£¥])\s?)?((?:(?<=^|[\s(])[-+])?\d+(?:[.,:/-]\d+)*)(${UNIT}*)`, "gi");
+// The sign stays with the amount wherever it is written: -$5, $-5 and -5 are one value, and $5 is another.
+const FIGURE = new RegExp(String.raw`((?<=^|[\s(])[-+])?(?:([$€£¥])\s?([-+])?)?(\d+(?:[.,:/-]\d+)*)(${UNIT}*)`, "gi");
 // A name that carries both letters and digits (v1.90.0, CVE-2024-1234, S3) must stand in the passage whole, prefix included.
 const IDENTIFIER = /[A-Za-z][\w.-]*\d[\w.-]*|\d[\w.-]*[A-Za-z][\w.-]*/g;
 const normal = (text: string) => text.replace(/[\u2212\u2013]/g, "-").replace(/\u00a0/g, " ");
@@ -133,8 +134,8 @@ const MAGNITUDE = new Set(["k", "m", "bn", "thousand", "million", "billion", "tr
 const SAME_UNIT: Record<string, string> = { usd: "$", dollar: "$", dollars: "$", eur: "€", euro: "€", euros: "€", gbp: "£" };
 const figures = (text: string): Figure[] =>
   [...normal(text).matchAll(FIGURE)].map((found) => ({
-    number: found[2]!.replace(/(?<=\d),(?=\d{3}(?!\d))/g, ""),
-    units: [...(found[1] ? [found[1]] : []), ...(found[3]!.match(UNIT_WORD) ?? []).map((unit) => unit.toLowerCase().replace(/\s/g, "").replace(/^°(?=[cf])/, ""))].map((unit) => SAME_UNIT[unit] ?? unit),
+    number: `${found[1] ?? found[3] ?? ""}${found[4]!.replace(/(?<=\d),(?=\d{3}(?!\d))/g, "")}`,
+    units: [...(found[2] ? [found[2]] : []), ...(found[5]!.match(UNIT_WORD) ?? []).map((unit) => unit.toLowerCase().replace(/\s/g, "").replace(/^°(?=[cf])/, ""))].map((unit) => SAME_UNIT[unit] ?? unit),
   }));
 const identifiers = (text: string) => (normal(text).match(IDENTIFIER) ?? []).map((id) => id.replace(/[.-]+$/, "").toLowerCase());
 
@@ -160,11 +161,21 @@ function check(raw: { text: string; spans: string[] }, evidence: Evidence, disti
 }
 
 // A claim that reports a disagreement must stand on at least two pages.
-export function verifyReading(out: ReaderOutput, evidence: Evidence): Read {
+// What makes a passage an observation of now rather than a forecast or a schedule: a labelled update time, or a clock time with an "as of".
+const FORECAST = /\b(?:tonight|tomorrow|forecast|chance of|expected|likely|high near|low around|this (?:afternoon|evening|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|kick-?off|fixtures?|scheduled)\b/i;
+const OBSERVATION = /\b(?:last\s+updated?|updated|as\s+of|observed|observations?|current conditions|currently|reported)\b/i;
+
+export function verifyReading(out: ReaderOutput, evidence: Evidence, presentMoment = false): Read {
   let dropped = 0;
   const keep = (list: ReaderOutput["claims"], distinct: number) =>
     list.flatMap((raw) => {
       const checked = check(raw, evidence, distinct);
+      // For a question about this moment a claim may not stand on a forecast or a schedule alone.
+      const cited = raw.spans.map((id) => evidence.spans.get(id.trim())?.text ?? "");
+      if (checked && presentMoment && cited.some((text) => FORECAST.test(text)) && !cited.some((text) => OBSERVATION.test(text))) {
+        dropped++;
+        return [];
+      }
       if (!checked) dropped++;
       return checked ? [checked] : [];
     });
@@ -195,4 +206,4 @@ export function modelReader(model: Model, tally?: { input: number; output: numbe
 }
 
 // Part of the check set's version: the rules that keep a claim, with the code that applies them.
-export const READER_POLICY = [FIGURE, IDENTIFIER, ADDRESS, READER_INSTRUCTIONS].map(String).concat([figures, identifiers, grounded, check, verifyReading, parseReaderOutput, buildEvidence].map(String)).join("\n");
+export const READER_POLICY = [FIGURE, IDENTIFIER, ADDRESS, READER_INSTRUCTIONS].map(String).concat([figures, identifiers, grounded, check, verifyReading, parseReaderOutput, buildEvidence].map(String).concat([String(FORECAST), String(OBSERVATION), String(MAGNITUDE.size)])).join("\n");

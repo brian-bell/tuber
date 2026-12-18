@@ -191,7 +191,7 @@ export class Bot {
         this.deps.gate.drop();
         this.changes.drop();
       });
-      done = this.respond(message, command, intake);
+      done = this.respond(message, command, intake, false);
     } else {
       done = this.queue.then(() => this.respond(message, command, intake));
       this.queue = done;
@@ -204,13 +204,14 @@ export class Bot {
     return Promise.allSettled([...this.running]);
   }
 
-  private async respond(message: TelegramMessage, command: Command, intake: string | undefined): Promise<void> {
+  // `ordered` is false for a link or a repair, which does not wait its turn: only a message in the queue's order may end or answer a pending question.
+  private async respond(message: TelegramMessage, command: Command, intake: string | undefined, ordered = true): Promise<void> {
     const chatId = message.chat.id;
     // Any message, of whatever kind, takes the waiting question: only the very next one can answer it.
     const waiting = this.waiting;
     this.waiting = undefined;
     // The same holds for "Which one do you mean?": a command or a confirmation that comes first also ends it.
-    if (this.which) {
+    if (ordered && this.which) {
       this.offered.set(message.message_id, this.which);
       this.which = undefined;
     }

@@ -462,8 +462,10 @@ test("words around a delete request that are not one arm nothing", async () => {
     await bot.handle(chat.says(message));
     await bot.handle(chat.says("yes"));
 
-    // Either the gate's refusal (the words reach the tool route with every tool) or no delete wording at all (a read-only request is not offered the tool).
-    assert.ok(chat.texts[0] === "To delete a reading, send: delete <its link>. One at a time." || !/\bdelete\b/i.test(chat.texts[0]!), `${message}: ${chat.texts[0]}`);
+    // "delete rd_essay only if it is a duplicate" is a request to delete and reaches the gate, whose refusal it gets; the others only talk about one.
+    const reachesGate = message === "delete rd_essay only if it is a duplicate";
+    if (reachesGate) assert.equal(chat.texts[0], "To delete a reading, send: delete <its link>. One at a time.", message);
+    else assert.doesNotMatch(chat.texts[0]!, /\bdelete\b/i, message);
     assert.deepEqual(library.deleted, [], message);
   }
 });

@@ -23,9 +23,22 @@ export type Query = { query: string } | { refused: string };
 const CONTEXT = /\b(?:because|since|so that|in case|asking for|on behalf of|for a friend|for someone|for a client)\b/i;
 // A public question is a subject and a few search words; more than this carries context that cannot be told from the subject.
 export const MAX_QUERY_TERMS = 6;
-// A capitalized name after for, with, to, from, about or by is who the question is for or about, which a search cannot tell
-// from a public subject: "is GitHub down for Dana Whitfield?". A place or team follows in, at, near or against, or stands as the subject.
-const NAMED = /\b(?:for|with|to|from|about|by)\s+(?!the\b)[A-Z][\w'-]*/;
+// "for", "with", "to", "from", "about" or "by" before anything but a time word says who the question is for or about, which a
+// search cannot tell from a public subject, in any casing: "is github down for dana whitfield?". A place follows in, at or near.
+const FOR_WHOM = /\b(?:for|with|to|from|about|by)\s+(?!(?:today|tonight|tomorrow|yesterday|now|the (?:week|weekend|day)|this|next|last|a (?:week|day|while))\b)\S/i;
+// The words a question about something that changes is made of. Whatever is left is its subject (a place, a team, a service); a
+// question with more than SUBJECT_TERMS of those, outside a place, cannot be told from a name and is asked again.
+const QUESTION_WORDS = new Set(
+  "weather forecast temperature rain raining snow snowing score scores standings won win wins lose lost play played news headlines headline breaking outage status page incident incidents game match race fight result results price prices rate rates value level cost current currently live latest newest today tonight tomorrow yesterday last night week weekend morning afternoon evening down up back working broken open closed available happening again ok okay ongoing continuing persisting affected active still yet fixed resolved update updated changed official feed link search web find version release released notes advisories advisory kickoff fixtures fixture time close closes opens right moment".split(" "),
+);
+export const SUBJECT_TERMS = 2;
+const PLACE_TERMS = /\b(?:in|at|near|around)\s+([^?.!]+)/i;
+function subjectTerms(said: string): number {
+  const place = PLACE_TERMS.exec(said);
+  const unknown = (text: string) => terms(text).filter((word) => !QUESTION_WORDS.has(word));
+  // A place after in, at or near may be a few words ("new york city"); the words before it, and any after those, count as the subject.
+  return place ? unknown(said.slice(0, place.index)).length + Math.max(0, unknown(place[1]!).length - 3) : unknown(said).length;
+}
 const ASK_AGAIN = "Ask again with only the public subject in a few words, such as a place, a team or a service's name.";
 
 // What is sent is never the owner's wording: it is the content words of the one question (and of the topic it follows up or the
@@ -35,12 +48,12 @@ export function publicQuery(text: string, extra: string[] = []): Query {
   for (const [pattern, what] of PRIVATE) if (pattern.test(said)) return { refused: `Your message has ${what} in it, so I did not send it to a search. Ask again with only public words, such as a place, a team or a service's name.` };
   const own = terms(said);
   if (own.length === 0) return { refused: "There is nothing there I can look up." };
-  if (own.length > MAX_QUERY_TERMS || CONTEXT.test(said) || NAMED.test(said)) return { refused: `That has more in it than a search needs, and I cannot tell the subject from the rest, so I did not send it. ${ASK_AGAIN}` };
+  if (own.length > MAX_QUERY_TERMS || CONTEXT.test(said) || FOR_WHOM.test(said) || subjectTerms(said) > SUBJECT_TERMS) return { refused: `That has more in it than a search needs, and I cannot tell the subject from the rest, so I did not send it. ${ASK_AGAIN}` };
   return { query: [...new Set([...extra.flatMap(terms), ...own])].join(" ").slice(0, MAX_QUERY_CHARS).trim() };
 }
 
-// A question about this moment, whose answer a forecast or an old page cannot be. Carried to the reader beside the terms that were sent.
-export const asksForNow = (text: string): boolean => /\b(?:right now|currently|now|today|tonight|at the moment|as of now|latest|current|live|still)\b/i.test(text);
+// A question about this moment, whose answer a forecast or an old page cannot be. Tonight, today and tomorrow ask for a forecast or a schedule, and are not this. Carried to the reader beside the terms that were sent.
+export const asksForNow = (text: string): boolean => /\b(?:right now|currently|at the moment|as of now|current|now)\b/i.test(text);
 
 // "is it fixed now?" names nothing by itself: after a lookup it is about that lookup's topic.
 const FOLLOW = /\b(?:still|yet|now|fixed|resolved|update|updated|anymore|tomorrow|tonight|today|latest|newer|changed)\b/i;
@@ -54,4 +67,4 @@ export function withTopic(text: string, topic: string | undefined): string {
 }
 
 // Part of the check set's version: the words that decide what may be sent and what a follow-up is, with the code that applies them.
-export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(asksForNow), String(MAX_QUERY_TERMS), String(CONTEXT), String(NAMED), String(publicQuery), String(isFollowUp), String(withTopic)].join("\n");
+export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(asksForNow), String(MAX_QUERY_TERMS), String(CONTEXT), String(FOR_WHOM), String([...QUESTION_WORDS]), String(SUBJECT_TERMS), String(PLACE_TERMS), String(subjectTerms), String(publicQuery), String(isFollowUp), String(withTopic)].join("\n");

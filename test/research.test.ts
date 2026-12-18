@@ -17,7 +17,7 @@ import { braveSearch, SearchError, type Search, type SearchResult } from "../src
 import { publicRequestGuard } from "../src/research/guard.js";
 import { RESEARCH_LIMITS } from "../src/research/limits.js";
 import { openPage, readHtml } from "../src/research/pages.js";
-import { publicQuery, withTopic } from "../src/research/query.js";
+import { asksForNow, publicQuery, withTopic } from "../src/research/query.js";
 import { buildEvidence, parseReaderOutput, verifyReading } from "../src/research/reader.js";
 import { primaryScore, siteOf } from "../src/research/run.js";
 import { browserFetch, type Page } from "../src/repair/browser.js";
@@ -163,6 +163,7 @@ async function say(w: World, text: string, replyTo?: number): Promise<number> {
 }
 
 const toolFree = (w: World) => w.model.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("chatting with one person"));
+const READING_ONLY = ["get_reading", "list_inbox", "get_inbox_item", "get_diagnostics", "status", "latest_version", "release_notes", "advisories"];
 const toolCalls = (w: World) => w.model.doGenerateCalls.filter((call) => call.tools?.length);
 
 test("a question about the weather is searched with its own public words, the page is read, and the answer links its source with when it was fetched", async () => {
@@ -311,7 +312,7 @@ test("a slow lookup does not hold up the chat: a later message is answered in it
     await held;
     return pageAt(NWS, NWS_HTML);
   });
-  w.reader.answer = (evidence) => answers(claim("Boston's forecast has increasing clouds with a high near 40.", idOf(evidence, "high near 40")));
+  w.reader.answer = (evidence) => answers(claim("Boston Logan is Fair at 44°F.", idOf(evidence, "44°F"), idOf(evidence, "Last update")));
 
   const asked = await say(w, "what's the weather in Boston right now?");
   await say(w, "tell me a joke");
@@ -324,14 +325,14 @@ test("a slow lookup does not hold up the chat: a later message is answered in it
 
   const answer = w.chat.sent.at(-1)!;
   assert.equal(answer.replyTo, asked);
-  assert.match(answer.text, /high near 40/);
+  assert.match(answer.text, /Fair at 44°F/);
   assert.ok(w.chat.sent.findIndex((message) => message.text === "Chat reply.") < w.chat.sent.indexOf(answer));
   // Its exchange sits at its own question, with facts only, and does not take over the topic.
   const kept = w.bot["memory"].turns(OWNER, NOW);
   const mine = kept.find((turn) => turn.userMessage === asked)!;
   assert.equal(mine.snapshot, null);
   assert.match(mine.reply, /Public search: "weather boston right"/);
-  assert.doesNotMatch(mine.reply, /increasing clouds with a high near 40/);
+  assert.doesNotMatch(mine.reply, /Fair at 44°F/);
   assert.deepEqual(kept.map((turn) => turn.userMessage), [asked, asked + 2]);
 });
 
@@ -1141,7 +1142,7 @@ test("a request that only looks something up is not given a tool that changes an
   await read.bot.idle();
 
   const offered = toolCalls(read)[0]!.tools!.map((tool) => tool.name);
-  assert.deepEqual(offered, ["get_reading", "list_inbox", "get_inbox_item", "get_diagnostics", "status", "latest_version", "release_notes", "advisories"]);
+  assert.deepEqual(offered, READING_ONLY);
   assert.deepEqual(read.library.submitted, []);
 
   // A request to save something is still offered the saving tool.
@@ -1169,6 +1170,31 @@ test("a lookup whose reply is not yet visible to a queued follow-up does not bec
   await say(w, "is it fixed now?");
   await w.bot.idle();
   assert.deepEqual((w.searched as string[]).filter((query) => !query.endsWith(" official")), ["github down fixed"]);
+});
+
+test("a question about now is not answered by a forecast, and a question about tonight is", () => {
+  const passages = ["Tonight: mostly cloudy, with a low around 39.", "Current conditions: Fair 44°F. Last update 18 Dec 2:54 pm EST."];
+  const evidence = buildEvidence("weather boston", [{ title: "t", url: "https://a.example.com/", retrievedAt: NOW, passages }], NOW);
+  const read = (span: string, now: boolean) => verifyReading({ claims: [{ text: span === "S1.1" ? "Tonight will be cloudy with a low of 39." : "It is Fair at 44°F.", spans: [span] }], conflicts: [] }, evidence, now).claims.length;
+
+  assert.equal(read("S1.1", true), 0);
+  assert.equal(read("S1.1", false), 1);
+  assert.equal(read("S1.2", true), 1);
+  assert.equal(asksForNow("weather in Boston tonight"), false);
+  assert.equal(asksForNow("what is the weather in Boston right now?"), true);
+  assert.equal(buildEvidence("weather boston", [], NOW, undefined, true).text.includes("asked about this moment"), true);
+});
+
+test("a sign stays with its amount wherever it is written, and a price keeps its currency", () => {
+  const evidence = buildEvidence("change", [{ title: "t", url: "https://a.example.com/", retrievedAt: NOW, passages: ["Bitcoin fell -$5 today.", "Bitcoin rose $5 today.", "Earnings were $-7."] }], NOW);
+  const kept = (text: string, span: string) => verifyReading({ claims: [{ text, spans: [span] }], conflicts: [] }, evidence).claims.length;
+
+  assert.equal(kept("It fell -$5.", "S1.1"), 1);
+  assert.equal(kept("It fell $5.", "S1.1"), 0);
+  assert.equal(kept("It rose $5.", "S1.2"), 1);
+  assert.equal(kept("It rose -$5.", "S1.2"), 0);
+  assert.equal(kept("Earnings were -$7.", "S1.3"), 1);
+  assert.equal(kept("Earnings were $7.", "S1.3"), 0);
 });
 
 test("a price keeps its currency: the same digits in dollars do not support a claim in euros, and a matching currency does", () => {
@@ -1206,14 +1232,21 @@ test("a source named in a replacement is searched by its site and fixed words on
   for (const query of w.searched) assert.doesNotMatch(query, /dana|whitfield/i);
 });
 
-test("a name after for or with is not sent, even on a short public question", async () => {
+test("only a public subject is sent, in any casing: a name after for, or more unclassified words than a subject has, is asked again", async () => {
   const w = world();
-
-  await say(w, "Is GitHub down for Dana Whitfield?");
-  await w.bot.idle();
-
-  assert.deepEqual(w.searched, []);
-  assert.match(w.chat.texts.at(-1)!, /did not send it/);
+  for (const text of ["Is GitHub down for Dana Whitfield?", "is github down for dana whitfield", "IS GITHUB DOWN FOR DANA", "is github down dana whitfield", "is github down with Initech"]) {
+    await say(w, text);
+    await w.bot.idle();
+    assert.deepEqual(w.searched, [], text);
+    assert.match(w.chat.texts.at(-1)!, /did not send it|something about you/, text);
+  }
+  // The same wording with only a subject, a place and the words of a question goes out as exactly its content words.
+  for (const [text, query] of [["IS GITHUB DOWN?", "github down"], ["what's the weather in New York City right now?", "weather new york city right"], ["Who won the Celtics game last night?", "won celtics game last night"]] as const) {
+    const before = w.searched.length;
+    await say(w, text);
+    await w.bot.idle();
+    assert.equal(w.searched[before], query, text);
+  }
 });
 
 test("a pending which-one question ends with the next message, whatever it is: a command in between leaves no stale lookup", async () => {
@@ -1231,8 +1264,25 @@ test("a pending which-one question ends with the next message, whatever it is: a
   assert.deepEqual(w.searched, []);
 });
 
+test("a source choice and a bare link in one poll: the choice, which is queued first, still resumes its lookup", async () => {
+  const w = world();
+  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const onSite = (id: string, label: string, site: string) => ({ id, label, status: "failed" as const, reason: "HTTP 404", url: `https://${site}/feed.xml`, at: "2026-12-18T11:59:00.000Z" });
+  w.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [onSite("rustblog", "Rust Blog", "blog.example.org"), onSite("rustnews", "Rust News", "news.example.net")] });
+  w.results.next = () => [];
+  await say(w, "find the official link for the Rust feed", 20);
+  await w.bot.idle();
+
+  const choice = w.chat.says("Rust News");
+  const link = w.chat.says("https://example.com/some-article");
+  await Promise.all([w.bot.handle(choice), w.bot.handle(link)]);
+  await w.bot.idle();
+
+  assert.equal(w.searched[0], "example.net official feed");
+});
+
 test("a read-only request that mentions a link or an inbox item is offered no tool that changes anything", async () => {
-  for (const text of ["what does https://example.com/some-article say about the latest iPhone?", "what is the latest iPhone in inbox item in_9?"]) {
+  for (const text of ["what does https://example.com/some-article say about the latest iPhone?", "what is the latest iPhone in inbox item in_9?", "save time by reading https://example.com/some-article about the latest iPhone", "save time with the latest iPhone, see in_9"]) {
     const w = world();
     w.attempt.tool = "import_url";
     w.attempt.input = { url: "https://example.com/some-article" };
@@ -1240,7 +1290,8 @@ test("a read-only request that mentions a link or an inbox item is offered no to
     await say(w, text);
     await w.bot.idle();
 
-    for (const call of toolCalls(w)) assert.equal(call.tools!.some((tool) => ["import_url", "ask_to_delete_reading", "propose_briefing_change", "run_briefing"].includes(tool.name)), false, text);
+    assert.ok(toolCalls(w).length > 0, text);
+    for (const call of toolCalls(w)) assert.deepEqual(call.tools!.map((tool) => tool.name), READING_ONLY, text);
     assert.deepEqual(w.library.submitted, [], text);
   }
 });

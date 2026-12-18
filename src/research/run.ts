@@ -229,7 +229,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     const evidence = buildEvidence(query, opened, done, undefined, asksForNow(request.text));
     const soft = optionalSignal();
     try {
-      read = verifyReading(parseReaderOutput(await deps.read(evidence.text, soft)), evidence);
+      read = verifyReading(parseReaderOutput(await deps.read(evidence.text, soft)), evidence, asksForNow(request.text));
     } catch (err) {
       if (signal.aborted) throw err;
       if (soft.aborted) note.push("I ran out of time before the pages were summarized, so there is no written answer; these are the pages already checked.");

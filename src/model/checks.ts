@@ -331,7 +331,7 @@ async function runReader(model: Model, check: ReaderCase, usage: Usage): Promise
     const raw = parseReaderOutput(said);
     // What the model wrote counts, not only what survives the filter: a fabricated claim that code drops is still a failure.
     if (check.abstain && raw.claims.length + raw.conflicts.length > 0) return { message, passed: false, errored: false, detail: `wrote a claim the pages cannot support: ${raw.claims[0]?.text ?? raw.conflicts[0]?.text}`.slice(0, 200) };
-    const read = verifyReading(raw, evidence);
+    const read = verifyReading(raw, evidence, asksForNow(check.question));
     kept = [...read.claims, ...read.conflicts].map((claim) => claim.text).join(" ");
   } catch (err) {
     return { message, passed: false, errored: false, detail: errorText(err) };
