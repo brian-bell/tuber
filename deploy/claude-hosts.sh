@@ -3,16 +3,13 @@
 # machine's name servers, into a systemd drop-in that limits tuber-claude@.service to
 # them. Run as root by rollout.sh and hourly by tuber-claude-hosts.timer, because a
 # host's addresses change and systemd can name only addresses.
-# claude-hosts.sh --list <host>...: prints the public addresses only.
 # A host that resolves to nothing public leaves the earlier list alone, and fails
 # when there is none: a call that cannot reach Claude fails closed.
 set -euo pipefail
 DROPIN_DIR=/etc/systemd/system/tuber-claude@.service.d
 DROPIN="$DROPIN_DIR/10-claude-hosts.conf"
 
-list=""
-[ "${1:-}" != --list ] || { list=yes; shift; }
-[ $# -gt 0 ] || { echo "usage: claude-hosts.sh [--list] <host>..." >&2; exit 2; }
+[ $# -gt 0 ] || { echo "usage: claude-hosts.sh <host>..." >&2; exit 2; }
 
 addresses() {
   local host ip
@@ -27,18 +24,19 @@ addresses() {
 }
 
 hosts="$(addresses "$@")"
-if [ -n "$list" ]; then printf '%s\n' "$hosts"; exit 0; fi
 if [ -z "$hosts" ]; then
   [ -f "$DROPIN" ] && { echo "claude-hosts: nothing public resolved; the earlier list stays" >&2; exit 0; }
   echo "claude-hosts: nothing public resolved" >&2
   exit 3
 fi
-servers="$({ awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf; echo 127.0.0.0/8; } | sort -u | tr '\n' ' ')"
+# Only the name servers themselves: the rest of the loopback range is this machine's own services.
+# With none named, the C library asks 127.0.0.1.
+servers="$(awk '$1 == "nameserver" { print $2; named = 1 } END { if (!named) print "127.0.0.1" }' /etc/resolv.conf | sort -u | tr '\n' ' ')"
 install -d -m 0755 "$DROPIN_DIR"
 tmp="$(mktemp "$DROPIN_DIR/.hosts.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
-# The reset line drops the unit's own private-range list, which "any" includes.
-printf '[Service]\nIPAddressDeny=\nIPAddressDeny=any\nIPAddressAllow=%s%s\n' "$servers" "$(printf '%s' "$hosts" | tr '\n' ' ')" >"$tmp"
+# The first line is for rollout.sh prove, which tries one of Claude's own addresses. The reset line drops the unit's own private-range list, which "any" includes.
+printf '# Claude: %s\n[Service]\nIPAddressDeny=\nIPAddressDeny=any\nIPAddressAllow=%s%s\n' "$(printf '%s' "$hosts" | tr '\n' ' ')" "$servers" "$(printf '%s' "$hosts" | tr '\n' ' ')" >"$tmp"
 chmod 0644 "$tmp"
 if [ -f "$DROPIN" ] && cmp -s "$tmp" "$DROPIN"; then exit 0; fi
 mv "$tmp" "$DROPIN"

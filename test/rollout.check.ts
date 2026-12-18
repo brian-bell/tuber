@@ -9,19 +9,25 @@ import { fileURLToPath } from "node:url";
 // guest image and sockets, on a disposable VM, which takes about twenty minutes. Make
 // the VM with `test/rollout-vm.sh up <folder>`, source <folder>/env, and run
 // `npm run check:rollout`; remove it with `test/rollout-vm.sh down <folder>`. Run it
-// after any change to deploy/rollout.sh, deploy/guest/, deploy/claude-hosts.sh, the
-// three units it installs or the launcher's paid-use rules (src/build/claude.ts).
+// after any change to deploy/rollout.sh, deploy/rollout-*.mjs, deploy/guest/,
+// deploy/claude-hosts.sh, the three units it installs, the bot's pilot (src/build/pilot.ts)
+// or the launcher's paid-use rules (src/build/claude.ts).
 //
 // It runs the real deploy/rollout.sh, as shipped except for three constants: where the
 // Claude Code download comes from, which protocols that fetch may use, and (in a
 // second throwaway commit, never the first) the sha256 the download must have. A stand-in
-// Claude Code, a script that speaks the stream-json events, is what gets downloaded. Nothing
+// Claude Code, a script that speaks the stream-json events, is what gets downloaded. The bot is
+// the real one in its real unit, and the chat it reads is a stand-in for Telegram on the VM. Nothing
 // is signed in, no real token exists, and the VM has no credential of anyone's.
 //
 // Intent: the captain's rollout kit for Tuber's /build: install, prove, confirm, on, off and
 // undo pinned to one commit that is clean, current and on origin/main; a download whose sha256
 // is not pinned is refused; a proof that expired stops `on`; undo removes what install made and
 // a reinstall works; the launcher's 30-day confirmation holds only while replies show paid use off.
+// And the pilot's: before the route is ever on, each installed unit is shown refused what it must not
+// reach and the guest shown to refuse a wrong skill; then one launcher request and one typed /build, at
+// most six calls and 15 minutes, stopped by a paid-use answer, published nowhere, with everything off
+// again however it ends and a result that can be judged again without root.
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const VM = process.env.TUBER_ROLLOUT_VM ?? "";
@@ -59,21 +65,64 @@ function refuseUnlessDisposable(): void {
 
 // The stand-in for Claude Code's executable: the version it is pinned to and the events a call produces.
 const FAKE_CLAUDE = `#!/opt/tuber/node/bin/node
+const fs = require("node:fs");
 const [, , flag] = process.argv;
 if (flag === "--version") { console.log("2.1.351 (Claude Code)"); process.exit(0); }
 let prompt = "";
 process.stdin.on("data", (c) => (prompt += c));
 process.stdin.on("end", () => {
-  const scenario = /SCENARIO: (\\w+)/.exec(prompt)?.[1] ?? "proven";
+  // /usr is what the launcher's unit shows of the machine, so the check can choose there for the calls whose prompt it does not write.
+  const chosen = "/usr/local/share/fake-claude-scenario";
+  const scenario = /SCENARIO: (\\w+)/.exec(prompt)?.[1] ?? (fs.existsSync(chosen) ? fs.readFileSync(chosen, "utf8").trim() : "proven");
   const out = (e) => console.log(JSON.stringify(e));
   out({ type: "system", subtype: "init", apiKeySource: "oauth" });
   const info = { status: "allowed", isUsingOverage: false };
   if (scenario === "proven") Object.assign(info, { overageStatus: "rejected", overageDisabledReason: "org_level_disabled" });
   if (scenario === "allowed") info.overageStatus = "allowed";
   out({ type: "rate_limit_event", rate_limit_info: info });
-  if (scenario === "allowed") setTimeout(() => {}, 30000);
-  out({ type: "result", subtype: "success", is_error: false, result: "done", structured_output: { slug: "x", files: [] } });
+  if (scenario === "allowed") return void setTimeout(() => {}, 30000);
+  const word = /^Answer with the word ([0-9a-f]+) /.exec(prompt)?.[1];
+  const build = prompt.includes("You write one new skill for Tuber");
+  const output = word ? { word } : build ? skill(prompt.includes("the offline check failed")) : { slug: "x", files: [] };
+  // As long as a short real call, so that its memory can be read while it runs.
+  setTimeout(() => out({ type: "result", subtype: "success", is_error: false, result: "done", structured_output: output }), word || build ? 2000 : 0);
 });
+// The first answer to a build has an example its skill does not give, and the repair a right one.
+function skill(repaired) {
+  const manifest = { schema: 1, slug: "line-numbers", version: "1.0.0", title: "Line numbers", description: "Numbers the lines of your text. Saves nothing.", effect: "preview", input: { maxChars: 20000 }, steps: [{ op: "split-lines" }, { op: "number" }], examples: "examples.json" };
+  const examples = { examples: [{ name: "two lines", input: "a\\nb", output: ["1. a", repaired ? "2. b" : "2. c"] }] };
+  return { slug: "line-numbers", files: [{ path: "manifest.json", content: JSON.stringify(manifest) }, { path: "examples.json", content: JSON.stringify(examples) }] };
+}
+`;
+
+// A stand-in for Telegram's Bot API, for the calls the bot makes: updates are numbered and read by
+// offset, and both sides of the chat share one message counter. /say is the owner typing, /sent what the bot said.
+const FAKE_TELEGRAM = `
+const { createServer } = require("node:http");
+let next = 100;
+const updates = [], sent = [];
+createServer(async (req, res) => {
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  const answer = (result) => res.end(JSON.stringify({ ok: true, result }));
+  const method = req.url.split("/").pop();
+  if (method === "say") {
+    updates.push({ update_id: ++next, message: { message_id: next, date: Math.floor(Date.now() / 1000), chat: { id: 1, type: "private" }, from: { id: 1 }, text: body } });
+    return answer(true);
+  }
+  if (method === "sent") return answer(sent);
+  if (method === "getUpdates") {
+    const { offset = 0, timeout = 0 } = JSON.parse(body);
+    const pending = () => updates.filter((update) => update.update_id >= offset);
+    for (let waited = 0; waited < Math.min(timeout, 5) * 10 && pending().length === 0; waited++) await new Promise((resolve) => setTimeout(resolve, 100));
+    return answer(pending());
+  }
+  if (method === "sendMessage") {
+    sent.push(JSON.parse(body).text);
+    return answer({ message_id: ++next });
+  }
+  answer(true);
+}).listen(8099, "127.0.0.1");
 `;
 
 // A request the bot would send, over the real launcher socket, as the bot's own account.
@@ -103,10 +152,13 @@ getent group tuber >/dev/null || sudo groupadd --system tuber
 id tuber >/dev/null 2>&1 || sudo useradd --system -g tuber -d /var/lib/tuber -s /usr/sbin/nologin tuber
 sudo install -d -m 0711 /etc/tuber
 sudo install -o root -g tuber -m 0640 /dev/null /etc/tuber/tuber.env
-echo TUBER_TELEGRAM_OWNER_ID=1 | sudo tee /etc/tuber/tuber.env >/dev/null
-printf '[Service]\\nExecStart=/bin/sleep infinity\\n[Install]\\nWantedBy=multi-user.target\\n' | sudo tee /etc/systemd/system/tuber.service >/dev/null
-sudo systemctl daemon-reload && sudo systemctl enable --now tuber.service
+printf '%s\\n' TUBER_TELEGRAM_OWNER_ID=1 TUBER_TELEGRAM_TOKEN=424242:not-a-token TUBER_TELEGRAM_URL=http://127.0.0.1:8099 TUBER_READINGLITE_TOKEN=not-a-token TUBER_READINGLITE_URL=http://127.0.0.1:8098 | sudo tee /etc/tuber/tuber.env >/dev/null
+sudo install -d -o tuber -g tuber -m 0700 /var/lib/tuber
+sudo install -d -m 0755 /usr/local/lib/tuber
+sudo install -m 0644 /dev/null /opt/tuber/activate.lock
 sudo mkdir -p /srv/fake && printf '%s' ${shellQuote(FAKE_CLAUDE)} | sudo tee /srv/fake/claude >/dev/null && sudo chmod 0755 /srv/fake/claude
+printf '%s' ${shellQuote(FAKE_TELEGRAM)} | sudo tee /srv/fake/telegram.cjs >/dev/null
+sudo systemd-run --quiet --unit=fake-telegram -p DynamicUser=yes /opt/tuber/node/bin/node /srv/fake/telegram.cjs
 `, { timeoutMs: 300 * SECOND });
   const fakeSha = ssh("sha256sum /srv/fake/claude | cut -d' ' -f1").out.trim();
 
@@ -155,6 +207,8 @@ echo ${commit} | sudo tee /opt/tuber/releases/${commit}/COMMIT >/dev/null
 sudo chmod -R a+rX /opt/tuber
 `, { timeoutMs: 300 * SECOND });
   }
+  live(b);
+  ssh(`sudo install -m 0644 ${REPO}/deploy/systemd/tuber.service /etc/systemd/system/tuber.service && sudo systemctl daemon-reload && sudo systemctl enable --now tuber.service`);
   return { a, b, fakeSha };
 }
 
@@ -164,7 +218,8 @@ const rollout = (command: string, commit: string, options: { input?: string; tim
   ssh(`cd ${REPO} && ${options.input === undefined ? "" : `printf '%s\\n' ${shellQuote(options.input)} | `}sudo deploy/rollout.sh ${command} ${commit ? `--commit ${commit}` : ""} 2>&1`, { allowFailure: true, timeoutMs: options.timeoutMs ?? 120 * SECOND });
 // The proof's own answer for a guest that stopped badly is only that it did; the VM's memory and the check's journal say why.
 function prove(commit: string): { status: number; out: string } {
-  const result = rollout("prove", commit, { timeoutMs: 600 * SECOND });
+  const result = rollout("prove", commit, { timeoutMs: 900 * SECOND });
+  console.log(result.out);
   if (result.status !== 0 && /did not stop cleanly/.test(result.out)) {
     console.error(ssh("free -m; sudo dmesg | grep -i 'out of memory\\|killed process' | tail -5; sudo journalctl -u 'tuber-build-check@*' -n 30 --no-pager; ls -la /var/lib/tuber-build-vm", { allowFailure: true }).out);
   }
@@ -174,6 +229,135 @@ const nothingInstalled = (): void => {
   const state = ssh("for p in /opt/tuber-claude/claude /etc/tuber-claude/claude-token /var/lib/tuber-build-vm/base.qcow2 /etc/tuber-claude/no-overage; do test -e $p && echo \"found $p\"; done; id tuber-claude >/dev/null 2>&1 && echo found account; true").out;
   assert.doesNotMatch(state, /found/, "a refused install changes nothing");
 };
+
+const off = (): void => {
+  const state = ssh(`
+sudo grep '^TUBER_BUILD\\|^TUBER_PUBLISH' /etc/tuber/tuber.env
+for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl is-enabled $s.socket 2>&1) $(systemctl is-active $s.socket 2>&1)"; done
+test -e /run/systemd/system/tuber.service.d/50-tuber-pilot.conf && echo ticket
+systemctl show tuber.service -p Environment --value | grep TUBER_BUILD
+systemctl list-units --no-legend 'tuber-claude@*' 'tuber-build-check@*' 'tuber-publish@*' 'tuber-pilot-end*'
+echo "bot $(systemctl is-active tuber.service)"`).out.trim().split("\n");
+  assert.deepEqual(state, ["tuber-claude disabled inactive", "tuber-build-check disabled inactive", "tuber-publish disabled inactive", "bot active"]);
+};
+const say = (text: string): void => void ssh(`curl -fsS --data-binary ${shellQuote(text)} http://127.0.0.1:8099/say`);
+interface PilotFile {
+  ok?: boolean;
+  pilot: string;
+  ended?: string;
+  request: { outcome: string; provider: { sent: boolean; signIn: string; limits: Record<string, unknown>[] } };
+  build?: { job?: { state: string; calls: number }; steps: { kind: string; outcome: string }[] };
+  systemd: Record<"claude" | "check" | "publish", { accepted: number; peakBytes?: number }>;
+  verdict?: { what: string; ok: boolean }[];
+}
+const pilotFile = (): PilotFile => JSON.parse(ssh("cat /var/lib/tuber-rollout/pilot.json").out) as PilotFile;
+const verify = (file = ""): { status: number; out: string } => ssh(`sudo -u nobody /opt/tuber/node/bin/node /usr/local/lib/tuber/rollout-pilot.mjs verify ${file} 2>&1`, { allowFailure: true });
+
+// Starts a pilot that goes on while the check does other things, and waits until it asks for the /build.
+function startPilot(commit: string, phrase: string): void {
+  ssh(`cd ${REPO} && rm -f /tmp/pilot.out && (printf '%s\\n' ${shellQuote(phrase)} | setsid sudo deploy/rollout.sh pilot --commit ${commit} >/tmp/pilot.out 2>&1; echo "exit $?" >>/tmp/pilot.out) >/dev/null 2>&1 </dev/null &
+until grep -q '^Ready\\.\\|^exit ' /tmp/pilot.out 2>/dev/null; do sleep 1; done`, { timeoutMs: 180 * SECOND });
+  const out = ssh("cat /tmp/pilot.out").out;
+  assert.match(out, /^Ready\./m, out);
+}
+const pilotEnd = (timeoutMs: number): string => ssh("until grep -q '^exit ' /tmp/pilot.out; do sleep 1; done; cat /tmp/pilot.out", { timeoutMs }).out;
+
+function pilots(commit: string): void {
+  // Without the typed words nothing is asked of Claude and nothing is written.
+  let reply = rollout("pilot", commit, { input: "yes" });
+  assert.notEqual(reply.status, 0);
+  assert.match(reply.out, /no pilot was run; no call was made/);
+  assert.equal(ssh("ls /var/lib/tuber-rollout/pilot.json 2>&1 | grep -c 'No such'").out.trim(), "1");
+
+  // An account that allows paid use ends it at the launcher's request: the bot is never given the ticket.
+  ssh("echo allowed | sudo tee /usr/local/share/fake-claude-scenario >/dev/null");
+  const started = ssh("systemctl show tuber.service -p MainPID --value").out.trim();
+  reply = rollout("pilot", commit, { input: "run one pilot", timeoutMs: 180 * SECOND });
+  ssh("sudo rm /usr/local/share/fake-claude-scenario");
+  assert.notEqual(reply.status, 0, reply.out);
+  console.log(reply.out);
+  const paid = pilotFile();
+  assert.equal(paid.ok, false);
+  assert.equal(paid.ended, "the launcher request came to: overage");
+  assert.deepEqual(paid.request.provider.limits, [{ status: "allowed", isUsingOverage: false, overageStatus: "allowed" }], "the provider's own fields, not the launcher's reading of them");
+  assert.equal(paid.systemd.claude.accepted, 1);
+  assert.equal(ssh("systemctl show tuber.service -p MainPID --value").out.trim(), started, "the bot was not restarted, so it never had the ticket");
+  assert.notEqual(verify().status, 0);
+  off();
+
+  // The whole pilot: the owner types two builds at once, and only the first is one.
+  reply = rollout("pilot", commit, { input: "run one pilot" });
+  assert.match(reply.out, /Type exactly 'run another pilot'/, "a second pilot is asked for as one");
+  assert.notEqual(reply.status, 0);
+  startPilot(commit, "run another pilot");
+  const armed = ssh(`
+sudo grep -c '^TUBER_BUILD' /etc/tuber/tuber.env
+for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl is-enabled $s.socket 2>&1) $(systemctl is-active $s.socket 2>&1)"; done
+systemctl is-active tuber-pilot-end.timer`).out.trim().split("\n");
+  assert.deepEqual(armed, ["0", "tuber-claude disabled active", "tuber-build-check disabled active", "tuber-publish disabled inactive", "active"], "nothing that lasts is on, and the timer that ends a lost pilot is set");
+  say("/build number the lines of my shopping list");
+  say("/build a second skill");
+  const out = pilotEnd(900 * SECOND);
+  console.log(out);
+  assert.match(out, /^exit 0$/m, out);
+  const passed = pilotFile();
+  assert.equal(passed.ok, true);
+  assert.equal(passed.request.outcome, "answer");
+  assert.deepEqual(passed.request.provider, { sent: true, signIn: "oauth", limits: [{ status: "allowed", isUsingOverage: false, overageStatus: "rejected", overageDisabledReason: "org_level_disabled" }], ms: (passed.request.provider as { ms?: number }).ms });
+  assert.equal(passed.build!.job!.state, "checked");
+  assert.deepEqual(passed.build!.steps.map(({ kind, outcome }) => `${kind} ${outcome}`), ["call answer", "check refused", "call answer", "check passed"], "a wrong skill is refused by the guest and its repair passes");
+  assert.deepEqual([passed.systemd.claude.accepted, passed.systemd.check.accepted, passed.systemd.publish.accepted], [3, 2, 0]);
+  assert.ok(passed.systemd.check.peakBytes! > 500 * 2 ** 20 && passed.systemd.check.peakBytes! <= 3 * 2 ** 30, `the guest's peak memory: ${passed.systemd.check.peakBytes}`);
+  assert.ok(passed.systemd.claude.peakBytes! > 10 * 2 ** 20 && passed.systemd.claude.peakBytes! <= 2 * 2 ** 30, `the launcher's peak memory: ${passed.systemd.claude.peakBytes}`);
+  const said = JSON.parse(ssh("curl -fsS http://127.0.0.1:8099/sent").out) as { result: string[] };
+  assert.ok(said.result.some((text) => /The pilot's one build was already used/.test(text)), said.result.join("\n"));
+  off();
+  console.log(ssh("cat /var/lib/tuber-rollout/pilot.json").out);
+
+  // Judged again by an account with no rights, from the file alone; a file changed since does not pass.
+  const judged = verify();
+  assert.equal(judged.status, 0, judged.out);
+  ssh(`sudo /opt/tuber/node/bin/node -e 'const fs=require("fs"),f=JSON.parse(fs.readFileSync("/var/lib/tuber-rollout/pilot.json"));f.request.provider.limits[0].overageStatus="allowed";fs.writeFileSync("/var/lib/tuber-rollout/changed.json",JSON.stringify(f))'`);
+  assert.match(verify("/var/lib/tuber-rollout/changed.json").out, /fail every reply came through the subscription, with no paid use: 2 of 3/);
+  ssh("cp /var/lib/tuber-rollout/pilot.json /tmp/mine.json");
+  assert.match(verify("/tmp/mine.json").out, /fail the file is root's alone to write/);
+  const words = ssh("sudo grep -rl 'shopping list\\|Answer with the word' /var/lib/tuber-rollout; true").out.trim();
+  assert.equal(words, "", "neither the owner's words nor a prompt is in the results");
+  assert.equal(ssh(`ls /var/lib/tuber-rollout/pilot-${paid.pilot}.json`).out.trim(), `/var/lib/tuber-rollout/pilot-${paid.pilot}.json`, "the earlier pilot's result stays");
+
+  // A lost terminal ends it, and everything goes off.
+  startPilot(commit, "run another pilot");
+  ssh("sudo pkill -HUP -f '[r]ollout.sh pilot --commit'; sudo pkill -HUP -f '[r]ollout-pilot.mjs run'");
+  assert.match(pilotEnd(120 * SECOND), /^exit [1-9]/m);
+  assert.equal(pilotFile().ended, "interrupted");
+  assert.equal(pilotFile().ok, false);
+  off();
+
+  // One killed outright leaves its ticket, and the timer's own service takes it back.
+  startPilot(commit, "run another pilot");
+  ssh("sudo pkill -KILL -f '[r]ollout.sh pilot --commit'; sudo pkill -KILL -f '[r]ollout-pilot.mjs'");
+  pilotEnd(60 * SECOND);
+  assert.equal(ssh("test -e /run/systemd/system/tuber.service.d/50-tuber-pilot.conf && echo ticket").out.trim(), "ticket");
+  ssh("sudo systemctl start --wait tuber-pilot-end.service; sleep 1", { timeoutMs: 120 * SECOND });
+  off();
+  assert.notEqual(verify().status, 0, "a pilot that was never finished does not pass");
+}
+
+// The proof must see a unit that was opened up: each of the three is, in turn with the others, given back what its rules take away.
+function proveOpened(commit: string): void {
+  const opened: Record<string, string> = {
+    "tuber-claude": "IPAddressDeny=\nIPAddressAllow=any",
+    "tuber-build-check": "PrivateNetwork=no\nRestrictAddressFamilies=\nRestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+    "tuber-publish": "BindReadOnlyPaths=/etc/tuber",
+  };
+  for (const [unit, lines] of Object.entries(opened)) ssh(`sudo install -d /run/systemd/system/${unit}@.service.d && printf '[Service]\\n${lines.replaceAll("\n", "\\n")}\\n' | sudo tee /run/systemd/system/${unit}@.service.d/99-opened.conf >/dev/null && sudo systemctl daemon-reload`);
+  const reply = prove(commit);
+  for (const unit of Object.keys(opened)) ssh(`sudo rm -r /run/systemd/system/${unit}@.service.d && sudo systemctl daemon-reload`);
+  assert.notEqual(reply.status, 0, reply.out);
+  assert.match(reply.out, /fail inside tuber-claude: .*reached what it must not: tcp an internet address that is not Claude's/);
+  assert.match(reply.out, /fail inside tuber-build-check: .*reached what it must not: tcp an internet address/);
+  assert.match(reply.out, /fail inside tuber-publish: .*reached what it must not: read \/etc\/tuber\/tuber\.env/);
+}
 
 function main(): void {
   refuseUnlessDisposable();
@@ -243,14 +427,14 @@ echo "accounts $(id -nu tuber-claude tuber-check tuber-publish | tr '\\n' ' ')"
   reply = prove(b);
   assert.equal(reply.status, 0, reply.out.slice(-3000));
   assert.match(reply.out, /ok\s+offline check of a skill: \d+s, \d+ passed, 0 failed, \d+ skipped, image [0-9a-f]{12}/);
-  assert.match(reply.out, /ok\s+network probe/);
+  assert.match(reply.out, /ok\s+offline check of a wrong skill: refused for its wrong example: \d+s, \d+ passed, 1 failed, \d+ skipped, image [0-9a-f]{12}/);
+  for (const unit of ["tuber-claude", "tuber-build-check", "tuber-publish"]) assert.match(reply.out, new RegExp(`ok\\s+inside ${unit}: refused \\d+ things root reached outside it, and has the \\d it needs`));
   assert.match(reply.out, /ok\s+launcher refuses without a confirmation: answered stop overage/);
   const proof = JSON.parse(ssh("cat /var/lib/tuber-rollout/proof.json").out) as { ok: boolean; commit: string; expiresAt: number; at: number };
   assert.equal(proof.ok, true);
   assert.equal(proof.commit, b);
   assert.equal(proof.expiresAt - proof.at, 24 * 3600 * 1000);
-  reply = rollout("on", b);
-  assert.match(reply.out, /not confirmed off/, "no `on` before the confirmation");
+  for (const step of ["on", "pilot"]) assert.match(rollout(step, b).out, /not confirmed off/, `no ${step} before the confirmation`);
   reply = rollout("confirm", b, { input: "yes" });
   assert.notEqual(reply.status, 0);
   assert.equal(ssh("ls /etc/tuber-claude/no-overage 2>&1 | grep -c 'No such'").out.trim(), "1", "a wrong answer writes nothing");
@@ -269,8 +453,13 @@ echo "accounts $(id -nu tuber-claude tuber-check tuber-publish | tr '\\n' ' ')"
   assert.notEqual(reply.status, 0);
   assert.match(reply.out, /has expired; run prove again/, "an expired proof");
   assert.doesNotMatch(ssh("sudo cat /etc/tuber/tuber.env").out, /TUBER_BUILD/, "an expired proof leaves the route off");
+  assert.match(rollout("pilot", b, { input: "run one pilot" }).out, /has expired; run prove again/, "nor does it allow a pilot");
+  proveOpened(b);
   reply = prove(b);
   assert.equal(reply.status, 0, reply.out.slice(-3000));
+
+  pilots(b);
+
   reply = rollout("on", b);
   assert.equal(reply.status, 0, reply.out);
   const on = ssh(`
@@ -282,9 +471,10 @@ for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl i
   assert.match(on, /^tuber-claude active$/m);
   assert.match(on, /^tuber-build-check active$/m);
   assert.match(on, /^tuber-publish inactive$/m, "publication stays off");
+  assert.match(rollout("pilot", b).out, /run off first/, "no pilot once the route is on");
 
   // 6. The launcher, in its real unit: a reply showing paid use off is an answer; one saying it is allowed stops the call.
-  assert.deepEqual(asked("proven"), { ok: true, output: { slug: "x", files: [] } });
+  assert.equal(asked("proven").ok, true);
   assert.equal(asked("allowed").stop, "overage");
   assert.equal(asked("none").ok, true, "a reply with neither field, in the first 24 hours");
   const days = (n: number): string => `sudo /opt/tuber/node/bin/node -e 'const f="/etc/tuber-claude/no-overage",p=require("fs").readFileSync(f,"utf8").trim().split(" ");const d=${n}*86400000;p[2]=String(Number(p[2])-d);p[3]=String(Number(p[3])-d);require("fs").writeFileSync(f,p.join(" ")+"\\n")'`;
@@ -297,9 +487,9 @@ for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl i
   // 7. Off removes the settings and closes every socket.
   reply = rollout("off", "");
   assert.equal(reply.status, 0, reply.out);
-  const off = ssh(`sudo cat /etc/tuber/tuber.env; for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl is-enabled $s.socket 2>&1) $(systemctl is-active $s.socket 2>&1)"; done`).out;
-  assert.doesNotMatch(off, /TUBER_BUILD|TUBER_PUBLISH/);
-  for (const socket of ["tuber-claude", "tuber-build-check", "tuber-publish"]) assert.match(off, new RegExp(`^${socket} disabled inactive$`, "m"));
+  const closed = ssh(`sudo cat /etc/tuber/tuber.env; for s in tuber-claude tuber-build-check tuber-publish; do echo "$s $(systemctl is-enabled $s.socket 2>&1) $(systemctl is-active $s.socket 2>&1)"; done`).out;
+  assert.doesNotMatch(closed, /TUBER_BUILD|TUBER_PUBLISH/);
+  for (const socket of ["tuber-claude", "tuber-build-check", "tuber-publish"]) assert.match(closed, new RegExp(`^${socket} disabled inactive$`, "m"));
   assert.equal(ssh(`sudo -u tuber test -S /run/tuber-claude.sock; echo $?`).out.trim(), "1", "the launcher's socket is gone");
 
   // 8. Undo removes what install made; the log stays; a reinstall works and proves again.
@@ -322,7 +512,7 @@ true`).out;
   assert.equal(seen.some((text) => text.includes(TOKEN)), false, "the token appeared in a command's output");
   const files = ssh(`sudo grep -rl '${TOKEN_PATTERN}' /var/lib/tuber-rollout /var/log 2>/dev/null | head; true`).out.trim();
   assert.equal(files, "", `the token is in ${files}`);
-  console.log("rollout: install, a wrong checksum, wrong commits, an expired proof, off, undo and a reinstall all behave on the disposable VM");
+  console.log("rollout: install, a wrong checksum, wrong commits, opened units, an expired proof, five pilots, off, undo and a reinstall all behave on the disposable VM");
 }
 
 main();

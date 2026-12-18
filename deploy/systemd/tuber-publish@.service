@@ -35,7 +35,9 @@ LimitCORE=0
 TemporaryFileSystem=/:ro
 BindReadOnlyPaths=-/usr -/lib -/lib64 -/bin -/sbin -/etc/ld.so.cache -/etc/ssl -/etc/ca-certificates -/etc/resolv.conf -/etc/hosts -/etc/nsswitch.conf -/etc/host.conf -/etc/localtime -/run/systemd/resolve -/opt/tuber
 BindPaths=/var/lib/tuber-publish /run/tuber-build-check.sock
-IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
+# Nor are this machine's own services; 127.0.0.53 is the system's name resolver.
+IPAddressAllow=127.0.0.53
+IPAddressDeny=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 NoNewPrivileges=yes
 CapabilityBoundingSet=

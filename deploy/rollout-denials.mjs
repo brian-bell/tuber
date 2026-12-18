@@ -1,6 +1,6 @@
 // What each of the build route's three installed units can and cannot reach, tried
 // from inside the unit. Run by rollout.sh prove, as root:
-//   rollout-denials.mjs prove <an address of Claude's>   prints one JSON line
+//   rollout-denials.mjs prove <an address of Claude's> <result file>
 // It starts one extra instance of each installed template, such as
 // tuber-claude@denials.service, with a runtime drop-in for that instance alone that
 // changes the program to this file's probe and where its output goes. Everything else
@@ -12,9 +12,9 @@
 // A refusal proves something only if the thing was there to be reached, so the same
 // tries are first made by root outside any unit, and each must succeed there.
 // A try opens, lists, connects or makes an empty file it then removes; it reads no
-// content, and what is printed is only which try it was and the error's name.
+// content, and what is kept is only which try it was and the error's name.
 import { execFileSync, spawnSync } from "node:child_process";
-import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
@@ -22,7 +22,8 @@ import { fileURLToPath } from "node:url";
 
 const CONNECT_MS = 4_000;
 const CHECK_SOCKET = "/run/tuber-build-check.sock";
-export const UNITS = ["tuber-claude", "tuber-build-check", "tuber-publish"];
+const ACCOUNTS = { "tuber-claude": "tuber-claude", "tuber-build-check": "tuber-check", "tuber-publish": "tuber-publish" };
+const UNITS = Object.keys(ACCOUNTS);
 
 // ---------------------------------------------------------------- the tries
 
@@ -82,6 +83,7 @@ async function probe(tries) {
 // ---------------------------------------------------------------- what each unit is tried on
 
 // `name` is what the proof calls it; addresses and process numbers are the machine's own and stay out.
+const key = ({ how, target }) => `${how} ${target}`;
 const read = (path, name = path) => ({ how: "read", target: path, name });
 const make = (folder) => ({ how: "make", target: folder, name: `a new file in ${folder}` });
 const tcp = (target, name) => ({ how: "tcp", target, name });
@@ -114,22 +116,43 @@ export function plan({ botPid, sockets, loopback, privateAddress, internet, clau
 
 // ---------------------------------------------------------------- the judgement
 
-// `outside` is what root reached outside any unit, by name; `inside` is the probe's answer from the unit.
-export function judge(unit, { denied, allowed }, inside, outside, uid) {
-  const problems = [];
-  const tries = [...denied, ...allowed];
-  if (!inside || !Array.isArray(inside.results) || inside.results.length !== tries.length) return { unit, ok: false, problems: ["the probe did not answer from inside the unit"], denied: [], allowed: [] };
-  const got = tries.map((item, at) => ({ what: `${item.how} ${item.name}`, got: String(inside.results[at]) }));
-  if (inside.uid !== uid) problems.push("it ran as another account");
-  if (!inside.noNewPrivileges || !/^0+$/.test(inside.capabilities)) problems.push("it held a privilege");
-  denied.forEach((item, at) => {
-    if (got[at].got === "reached") problems.push(`it reached ${item.name}`);
-    if (outside.get(`${item.how} ${item.target}`) !== "reached") problems.push(`${item.name} could not be reached outside the unit either, so its refusal shows nothing`);
-  });
-  got.slice(denied.length).forEach(({ what, got: result }) => {
-    if (result !== "reached") problems.push(`it could not use what it needs: ${what} (${result})`);
-  });
-  return { unit, ok: problems.length === 0, problems, denied: got.slice(0, denied.length), allowed: got.slice(denied.length) };
+// `inside` is the probe's answer from the unit, `outside` what root came to outside any unit, by try.
+export function result(unit, { denied, allowed }, uid, inside, outside) {
+  const answered = Array.isArray(inside?.results) && inside.results.length === denied.length + allowed.length;
+  const row = (item, at) => ({ what: `${item.how} ${item.name}`, inside: answered ? String(inside.results[at]) : "not tried", outside: outside.get(key(item)) });
+  return {
+    unit,
+    account: inside?.uid === uid ? "its own" : "another",
+    unprivileged: inside?.noNewPrivileges === true && /^0+$/.test(inside.capabilities),
+    denied: denied.map(row),
+    allowed: allowed.map((item, at) => row(item, denied.length + at)),
+  };
+}
+
+// What is wrong with a unit's result, from its rows alone. Every try of the plan must be there.
+export function problems(found, unit) {
+  if (!found) return [`${unit} was not tried`];
+  const out = [];
+  if (found.account !== "its own") out.push(`${unit} did not run as its own account`);
+  if (found.unprivileged !== true) out.push(`${unit} held a privilege`);
+  const expected = plan({ botPid: 0, sockets: [], loopback: "", internet: "", claude: "" })[unit];
+  for (const kind of ["denied", "allowed"]) {
+    const rows = Array.isArray(found[kind]) ? found[kind] : [];
+    for (const item of expected[kind]) if (!rows.some((row) => row.what === `${item.how} ${item.name}`)) out.push(`${unit} was not tried on ${item.name}`);
+    for (const row of rows) {
+      if (row.inside === "not tried") out.push(`${unit} gave no answer on: ${row.what}`);
+      else if (kind === "allowed" && row.inside !== "reached") out.push(`${unit} could not use what it needs: ${row.what} (${row.inside})`);
+      else if (kind === "denied" && row.inside === "reached") out.push(`${unit} reached what it must not: ${row.what}`);
+      else if (kind === "denied" && row.outside !== "reached") out.push(`${row.what} was not there to be reached (${row.outside}), so its refusal in ${unit} shows nothing`);
+    }
+  }
+  return out;
+}
+
+// What is wrong with a whole proof: the units above, and the guest with a right and a wrong skill.
+export function judgeProof(proof) {
+  const guest = ["offline check of a skill", "offline check of a wrong skill"].filter((name) => !proof?.checks?.some((check) => check.name === name && check.ok === true));
+  return [...UNITS.flatMap((unit) => problems(proof?.denials?.find((found) => found.unit === unit), unit)), ...guest.map((name) => `the ${name} did not pass`)];
 }
 
 // ---------------------------------------------------------------- running it, as root
@@ -191,14 +214,12 @@ async function prove(claudeAddress) {
     });
     // Outside, a socket that is there is enough: connecting would start the service behind it.
     const outside = new Map();
-    for (const item of new Map(Object.values(units).flatMap(({ denied }) => denied).map((entry) => [`${entry.how} ${entry.target}`, entry])).entries()) {
-      const [key, entry] = item;
-      outside.set(key, entry.how === "socket" ? (statSync(entry.target).isSocket() ? "reached" : "no socket") : await attempt(entry));
+    for (const item of Object.values(units).flatMap(({ denied }) => denied)) {
+      if (!outside.has(key(item))) outside.set(key(item), item.how === "socket" ? (statSync(item.target).isSocket() ? "reached" : "no socket") : await attempt(item));
     }
     return UNITS.map((unit) => {
-      const account = systemctl("show", `${unit}@denials.service`, "-p", "User", "--value");
-      const uid = Number(execFileSync("id", ["-u", account], { encoding: "utf8" }));
-      return { account, ...judge(unit, units[unit], insideUnit(unit, [...units[unit].denied, ...units[unit].allowed]), outside, uid) };
+      const uid = Number(execFileSync("id", ["-u", ACCOUNTS[unit]], { encoding: "utf8" }));
+      return result(unit, units[unit], uid, insideUnit(unit, [...units[unit].denied, ...units[unit].allowed]), outside);
     });
   } finally {
     for (const { server } of listening) server.close();
@@ -206,12 +227,18 @@ async function prove(claudeAddress) {
   }
 }
 
-if (process.argv[1] === SELF) {
-  const [, , mode, argument] = process.argv;
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(SELF)) {
+  const [, , mode, argument, file] = process.argv;
   if (mode === "probe") console.log(JSON.stringify(await probe(JSON.parse(Buffer.from(argument, "base64").toString("utf8")))));
-  else if (mode === "prove" && argument) console.log(JSON.stringify(await prove(argument)));
-  else {
-    console.error("usage: rollout-denials.mjs prove <an address of Claude's>");
+  else if (mode === "prove" && file) {
+    const found = await prove(argument);
+    writeFileSync(file, JSON.stringify(found), { mode: 0o600 });
+    for (const one of found) {
+      const wrong = problems(one, one.unit);
+      console.log(`${wrong.length === 0 ? "ok" : "fail"} ${one.unit} ${wrong.length === 0 ? `refused ${one.denied.length} things root reached outside it, and has the ${one.allowed.length} it needs` : wrong.slice(0, 5).join("; ")}`);
+    }
+  } else {
+    console.error("usage: rollout-denials.mjs prove <an address of Claude's> <result file>");
     process.exitCode = 2;
   }
 }
