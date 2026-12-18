@@ -74,14 +74,13 @@ jobs:
             /usr/lib/systemd/systemd-executor ix,
             /usr/lib/systemd/systemd ix,
             /usr/bin/setpriv ix,
-            /usr/bin/env ix,
             /** px -> tuber-ci-systemd-sandbox//&tuber-ci-systemd-nouserns,
           }
           PROFILE
           sudo mkdir -p "/etc/systemd/system/user@$(id -u).service.d"
           command -v aa-exec
           uid="$(id -u)"; gid="$(id -g)"
-          printf '[Service]\nExecStart=\nExecStart=+%s -p tuber-ci-systemd-sandbox -- /usr/bin/setpriv --reuid=%s --regid=%s --init-groups /usr/bin/env XDG_RUNTIME_DIR=/run/user/%s HOME=%s /usr/lib/systemd/systemd --user\n' "$(command -v aa-exec)" "$uid" "$gid" "$uid" "$HOME" | sudo tee "/etc/systemd/system/user@$uid.service.d/apparmor.conf" >/dev/null
+          printf '[Service]\nEnvironment=XDG_RUNTIME_DIR=/run/user/%s HOME=%s\nExecStart=\nExecStart=+%s -p tuber-ci-systemd-sandbox -- /usr/bin/setpriv --reuid=%s --regid=%s --init-groups /usr/lib/systemd/systemd --user\n' "$uid" "$HOME" "$(command -v aa-exec)" "$uid" "$gid" | sudo tee "/etc/systemd/system/user@$uid.service.d/apparmor.conf" >/dev/null
           sudo systemctl daemon-reload
           sudo loginctl enable-linger "$USER"
           sudo systemctl restart "user@$(id -u).service"
