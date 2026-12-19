@@ -19,7 +19,7 @@ export function htmlToMarkdown(html: string): string {
 }
 
 // Publishers mark a page whose full text is paid for, for search engines.
-function paywalled(document: Document): boolean {
+export function paywalled(document: Document): boolean {
   return [...document.querySelectorAll('script[type="application/ld+json"]')].some((script) =>
     /"isAccessibleForFree"\s*:\s*"?false/i.test(script.textContent ?? ""),
   );

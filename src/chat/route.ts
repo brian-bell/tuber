@@ -1,3 +1,4 @@
+import { isFollowUp } from "../research/query.js";
 import { STOP, terms } from "./context.js";
 
 // Which model call a message tries first. A message that may ask Tuber to act (save,
@@ -19,11 +20,34 @@ const BRIEFING_OBJECT = /^(?:give|make|write|run|turn|send|create)\s+(?:(?:me|us
 // What may follow the briefing that is a verb's object: nothing, a topic or a time, or a schedule word.
 const OBJECT_TAIL = /^\s*[.!?]*$|^\s+(?:on|off|about|for|at|every|go(?:es)? out|of|called|with|now|please|again|today|right now)\b/i;
 const OBJECT_VERBS = /^(?:save|import|keep|delete|remove|erase|trash|discard|purge|get rid of)\b/i;
+// The verb governs the request only when what it acts on comes right after it: "save time by reading rd_9" acts on nothing.
+const ACTS_ON = /^(?:save|import|keep|delete|remove|erase|trash|discard|purge|get rid of)\s+(?:(?:me|us|the|a|an|my|this|that|these|those|all|both|every|old|new|duplicate)\s+)*(?:(?:readings?|articles?|essays?|links?|pages?|posts?|videos?)\b|https?:\/\/|(?:rd|in)_[A-Za-z0-9])/i;
 // A link, an id or a reading word names what to act on. A bare "this", "that" or "it" does so only as the
 // verb's whole object ("save this", "delete it for later"): "keep it under 30 minutes" is about a reply.
 const OBJECT = /\b(?:reading|article|essay|link|page|post|video)\b/i;
 const WHOLE_OBJECT = /^(?:this|that|it)(?:\s+(?:one|please|now|too|again|for later|for me))*\s*[.!?]*$/i;
 const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
+// The verb governs the briefing when only plain words stand between them ("add the rust feed at example.org to the rust briefing"),
+// not when a preposition or a second verb does: "start by explaining the Rust briefing".
+const EXPLAINING = "explain|summari[sz]e|describe|show|tell|read|list|review|understand|check|see|look|learn|compare|analy[sz]e|discuss|outline";
+const NOT_OBJECT_WORD = new RegExp(`^(?:by|how|why|what|when|whether|if|about|from|so|and|then|${EXPLAINING})$|(?<!morn|even)ing$`, "i");
+// "to" asks for an explanation only before one of these verbs; "to testing and benchmarking" is a scope value.
+const EXPLAINING_VERB = new RegExp(`^(?:${EXPLAINING})$`, "i");
+// Only the words between the verb and the briefing's name tell what the verb governs; what follows the name is the change asked for
+// ("change Rust scope to include async programming"). After the name, "by" followed by an explaining word, or "to" followed by an explaining verb, still makes the
+// request an explanation: "start Rust programming by explaining ownership now".
+const explains = (said: string, names: string[]): boolean => {
+  const words = said.split(/\s+/).slice(1).map((word) => word.replace(/[^\w'-]/g, ""));
+  const at = words.findIndex((word) => nameIn(word, names));
+  const before = words.slice(0, at >= 0 ? at : words.length);
+  const purpose = words.some((word, i) => (/^by$/i.test(word) && NOT_OBJECT_WORD.test(words[i + 1] ?? "")) || (/^to$/i.test(word) && EXPLAINING_VERB.test(words[i + 1] ?? "")));
+  return purpose || before.some((word) => NOT_OBJECT_WORD.test(word));
+};
+function governsBriefing(said: string): boolean {
+  const words = said.split(/\s+/).slice(1);
+  const at = words.findIndex((word) => BRIEFING_WORD.test(word));
+  return at >= 0 && !words.slice(0, at).some((word) => NOT_OBJECT_WORD.test(word.replace(/[^\w']/g, "")));
+}
 // What names a project: one of the known ones, an owner/repo, a package or library, or Go the language.
 // "version" and "release" name nothing, and neither does the verb "go" ("should I go for the latest iPhone?").
 const PROJECT = /\b(?:jdk|java|golang|rust|spring|boot|claude|codex|grok|node|python|npm|crate|maven)\b|\b[\w.-]+\/[\w.-]+\b|\bgo\s+(?:version|release|language|toolchain|\d+\.\d+)\b|\b(?:version|release)s? of go\b|\b(?:version|release)s? of (?!(?:it|this|that|the|them|those|these|my|our|your)\b)[\w.-]+/i;
@@ -53,13 +77,13 @@ const plain = (text: string) => text.replace(/[\u2018\u2019]/g, "'");
 
 export function asksToAct(text: string, names: string[]): boolean {
   const said = plain(text).trim().replace(POLITE, "");
-  if (OBJECT_VERBS.test(said) && (READING_OR_LINK.test(said) || OBJECT.test(said) || WHOLE_OBJECT.test(said.replace(OBJECT_VERBS, "").trim()))) return true;
-  if (BRIEFING_VERBS.test(said) && BRIEFING_WORD.test(said)) return true;
+  if (ACTS_ON.test(said) || (OBJECT_VERBS.test(said) && WHOLE_OBJECT.test(said.replace(OBJECT_VERBS, "").trim()))) return true;
+  if (BRIEFING_VERBS.test(said) && governsBriefing(said)) return true;
   const object = BRIEFING_OBJECT.exec(said);
   // Nobody creates a briefing that exists, so whatever follows is its description: "create a briefing that covers Kubernetes".
   if (object && (/^create\b/i.test(said) || OBJECT_TAIL.test(object[1]!) || SCHEDULE.test(object[1]!))) return true;
   if (!NAME_VERBS.test(said)) return false;
-  return onlyName(said, names) || (nameIn(said, names) && SCHEDULE.test(said));
+  return !explains(said, names) && (onlyName(said, names) || (nameIn(said, names) && SCHEDULE.test(said)));
 }
 
 // What asks for a lookup: a project's version, notes, advisories or whether a release is out.
@@ -85,6 +109,54 @@ function asksToLookUp(text: string, replying = false): boolean {
   return LOOKUP_WORDS.test(said) && (namesProject(said) || NAMED_VERSION.test(said) || (!replying && LATEST_NAME.test(said)));
 }
 
+// What asks for a fact that changes: the weather, a score, the news, whether a service is down, a price,
+// anything "right now" or "latest", or an explicit request to search. The words are rough on purpose, as the
+// route rules above are: a message sorted the wrong way is answered by the chat, which says what it cannot check.
+const QUESTION = /^(?:what|what's|whats|who|when|where|why|how|is|are|was|were|does|do|did|has|have|can|will|any|which|show|tell|give)\b|\?\s*$/i;
+const CREATIVE = /^(?:write|draft|compose|translate|summari[sz]e|rewrite|explain|code|implement|fix|debug|refactor|generate)\b/i;
+// Subjects that are about now whenever they are asked about, and subjects that are about now only with a time beside them:
+// "what is the weather in Boston?" is a lookup, "at what temperature does water boil?" is not, and "what time does the
+// Louvre close today?" is one because of "today".
+const LIVE_TOPIC = /\b(?:weather|forecast|scores?|standings|who (?:won|is winning|scored)|did (?:the )?[\w. ]{2,30} (?:win|lose|play)|news|headlines?|breaking|outage|status page|exchange rate|stock price|share price|election results?|kick-?off|(?:current|live|spot|latest) (?:price|rate|value|level|cost)s?|(?:bitcoin|btc|ethereum|gold|silver|oil) price|price of (?:bitcoin|btc|ethereum|eth|gold|silver|oil))\b/i;
+const SOFT_TOPIC = /\b(?:temperature|rain(?:ing)?|snow(?:ing)?|incident|fixtures?|(?:game|match|race|fight)(?: result)?)\b/i;
+const TIME_ANCHOR = /\b(?:today|tonight|tomorrow|yesterday|last night|right now|currently|at the moment|as of now|this (?:morning|afternoon|evening|week|weekend)|still|latest|newest|up to date)\b/i;
+// "why does it rain" and "how does a forecast work" ask for an explanation, which stays with the chat.
+const EXPLAINER = /^(?:why|how (?:do|does|did)|what causes|explain|define|what (?:is|are|does) (?:a|an)\b|what does .{1,40} mean|what(?:'s| is| are) the (?:difference|meaning|definition|origin|history|purpose)\b|(?:what|how) .{0,30}\bdifference between\b)/i;
+// A place named after "in": what makes "the temperature in Boston" a question about now.
+const PLACE = /\b(?:in|near|around)\s+(?!(?:general|winter|summer|spring|autumn|fall|theory|the (?:past|winter|summer|spring|autumn|fall))\b)[\w'-]{3,}/i;
+// What is about the owner is not public: "what should I eat today?" or "when does my flight leave?".
+const PERSONAL = /\b(?:i|i'm|i'll|my|we|our)\b/i;
+const CURRENT_FACT = new RegExp(`${LIVE_TOPIC.source}|${SOFT_TOPIC.source}`, "i");
+const IS_DOWN = /\b(?:is|are|was|were)\b.{1,40}\b(?:down|up|working|resolved|fixed|back up|unavailable|degraded)\b/i;
+const EXPLICIT_SEARCH = /\b(?:search (?:the )?(?:web|online|internet|for)|look (?:it|that|this|them)? ?up online|google (?:it|that|this|for)|find (?:me )?(?:an? |the )?(?:official |new |current |working |replacement )+(?:link|page|site|url|feed|address)|official (?:link|page|site|feed))\b/i;
+
+export function asksForCurrent(raw: string, replying = false): boolean {
+  const said = plain(raw).trim().replace(POLITE, "");
+  // What is about the owner is not public, however it is asked; the chat says what it cannot check.
+  if (PERSONAL.test(said)) return false;
+  if (CREATIVE.test(said) && !EXPLICIT_SEARCH.test(said)) return false;
+  if (EXPLICIT_SEARCH.test(said)) return true;
+  if (BRIEFING_WORD.test(said) || READING_OR_LINK.test(said)) return false;
+  // In a reply "now" and "still" are about what was replied to, so a reply needs a fact that changes.
+  if (replying && !CURRENT_FACT.test(said) && !IS_DOWN.test(said)) return false;
+  const asking = QUESTION.test(said);
+  const anchored = TIME_ANCHOR.test(said);
+  if (asking && LIVE_TOPIC.test(said) && (anchored || !EXPLAINER.test(said))) return true;
+  if (asking && SOFT_TOPIC.test(said) && (anchored || PLACE.test(said)) && !EXPLAINER.test(said)) return true;
+  // "is it fixed now?" names nothing: only after a lookup, which gives it a topic, is it a question to search.
+  if (IS_DOWN.test(said) && asking && terms(said).length >= 2) return true;
+  // A time word with a subject of its own: "what time does the Louvre close today?", but not "what day is it today?".
+  return asking && anchored && !EXPLAINER.test(said) && terms(said.replace(new RegExp(`${TIME_ANCHOR.source}|\\b(?:day|date|time|week|month|year)\\b`, "gi"), " ")).length >= 1;
+}
+
+// A request for the replacement of a source that failed: "find the official link for the Rust feed", "where did it move".
+const REPLACEMENT = /\b(?:(?:official|new|working|replacement)\s+(?:link|page|site|url|feed|address)|replacement|replace|moved|(?:find|get)\b.*\b(?:link|feed|address))\b/i;
+export const asksForReplacement = (raw: string): boolean => REPLACEMENT.test(plain(raw));
+
+// Whether a message is one for a public lookup: it asks about something that changes, or it is a bare follow-up
+// ("is it fixed now?") to the exchange just before it, whose lookup left `topic`.
+export const asksForLookup = (raw: string, replying: boolean, topic: string | undefined): boolean => asksForCurrent(raw, replying) || (topic !== undefined && isFollowUp(raw));
+
 export function isOperational(raw: string, names: string[] = [], replying = false): boolean {
   const text = plain(raw);
   if (asksToAct(text, names)) return true;
@@ -95,10 +167,17 @@ export function isOperational(raw: string, names: string[] = [], replying = fals
   return READING_OR_LINK.test(text) || /\binbox\b/i.test(text) || asksToLookUp(text);
 }
 
+// Whether the tool route may be given the tools that change something: only a request to act, in words. A message that only
+// looks something up or mentions a link or an inbox item (a version, notes, advisories, a public question) gets the tools that read, so a model that is led astray has no
+// saving, deleting, briefing or running tool to call.
+export function mayAct(raw: string, names: string[] = []): boolean {
+  return asksToAct(plain(raw), names);
+}
+
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[READING_OR_LINK, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK].map(String),
+  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, NOT_OBJECT_WORD, EXPLAINING_VERB, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
   String(terms), [...STOP].sort().join(" "),
-  ...[nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational].map(String),
+  ...[explains, governsBriefing, nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
 ].join("\n");

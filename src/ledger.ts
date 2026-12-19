@@ -84,6 +84,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS briefing_slots (name TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (name, day));
       ${CHAT_SCHEMA}
       CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
+      CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
   }
@@ -139,6 +140,23 @@ export class Ledger {
         )
         .run(amount, amount, limit).changes === 1
     );
+  }
+
+  // A search is paid for the moment it is reserved, whether or not the provider answers. One
+  // statement, so the bot and a command beside it cannot both take the last of the allowance.
+  reserveSearch(now: number, limit: number, windowMs: number): boolean {
+    this.db.prepare("DELETE FROM search_log WHERE at <= ?").run(now - windowMs);
+    return this.db.prepare("INSERT INTO search_log (at) SELECT ? WHERE (SELECT COUNT(*) FROM search_log WHERE at > ?) < ?").run(now, now - windowMs, limit).changes === 1;
+  }
+
+  searchesUsed(now: number, windowMs: number): number {
+    return Number(this.db.prepare("SELECT COUNT(*) AS n FROM search_log WHERE at > ?").get(now - windowMs)!.n);
+  }
+
+  // When the oldest search in the window ages out, so a refusal can say when one is free again.
+  nextSearchFree(now: number, windowMs: number): number | undefined {
+    const row = this.db.prepare("SELECT MIN(at) AS at FROM search_log WHERE at > ?").get(now - windowMs);
+    return row?.at === null || row?.at === undefined ? undefined : Number(row.at) + windowMs;
   }
 
   endTrial(): void {

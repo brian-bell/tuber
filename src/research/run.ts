@@ -1,0 +1,248 @@
+// One lookup for one owner message: search with public words, open at most three public pages
+// in the browser service, and answer from them with links written by code. Every call spends
+// from a budget (two searches and three pages a turn, a hundred searches in thirty days), and
+// nothing is retried or sent to another provider.
+import { stamp, terms } from "../chat/context.js";
+import type { ProbeDeps } from "../briefings/probe.js";
+import type { Fetch } from "../repair/browser.js";
+import type { Search, SearchResult } from "./brave.js";
+import { RESEARCH_LIMITS, TOPIC_MARK } from "./limits.js";
+import { openPage, type OpenedPage } from "./pages.js";
+import { buildEvidence, parseReaderOutput, verifyReading, type Read, type Read1 } from "./reader.js";
+import { asksForForecast, asksForNow, isFollowUp, publicQuery } from "./query.js";
+
+export type Reserve = () => { ok: true } | { ok: false; freeAt: number | undefined };
+
+export interface ResearchDeps {
+  search: Search;
+  page: Fetch;
+  resolve: ProbeDeps["resolve"];
+  reserve: Reserve;
+  // The reader, in excerpts mode only. Metadata mode gives none, so no model is ever called.
+  read: Read1 | undefined;
+  now: () => number;
+  // How long one page may take; the limit unless a test sets it.
+  pageMs?: number;
+  // The turn's own deadline, which optional steps are cut short before; the limit unless a test sets it.
+  deadlineMs?: number;
+}
+
+export interface Request {
+  text: string;
+  // The topic of the newest earlier lookup in this conversation, for a follow-up.
+  topic?: string | undefined;
+  // A source of a briefing that failed, when the question is about replacing it.
+  failed?: { label: string; url?: string | undefined } | undefined;
+}
+
+export interface Outcome {
+  text: string;
+  // The public subject this lookup was about, for a follow-up to search under; set only by code from a query that was sent.
+  subject?: string;
+  // Titles, dates and links as code wrote them, kept in the conversation; never what a model said.
+  facts: string[];
+}
+
+const SECOND_LEVEL = /^(?:co|com|org|net|gov|ac|edu)$/;
+
+// The name a site is known by: example.co.uk, not docs.example.co.uk.
+export function siteOf(url: string): string {
+  const labels = new URL(url).hostname.replace(/^www\./, "").toLowerCase().split(".");
+  return labels.slice(labels.length >= 3 && SECOND_LEVEL.test(labels.at(-2)!) && labels.at(-1)!.length === 2 ? -3 : -2).join(".");
+}
+
+const TALL = new Set(["reddit.com", "quora.com", "pinterest.com", "facebook.com", "x.com", "twitter.com", "medium.com"]);
+
+// Higher is closer to the source: the site of a failed source, a government or university, a status, docs or blog
+// site, a project's own host. A forum or social page is below the rest.
+export function primaryScore(url: string, question: string, failedUrl?: string): number {
+  const u = new URL(url);
+  const host = u.hostname.replace(/^www\./, "").toLowerCase();
+  const site = siteOf(url);
+  let score = 0;
+  if (failedUrl && siteOf(failedUrl) === site) score += 4;
+  if (/\.(?:gov|edu)(?:\.[a-z]{2})?$/.test(host) || /(?:^|\.)gov\.[a-z]{2}$/.test(host)) score += 2;
+  if (/^(?:status|docs|developer|developers|blog|support|help)\./.test(host)) score += 2;
+  const label = site.split(".")[0]!;
+  if (terms(question).some((word) => word.length >= 4 && label.includes(word))) score += 2;
+  if (TALL.has(site)) score -= 2;
+  return score;
+}
+
+const PRIMARY_AT = 2;
+
+function usable(results: SearchResult[]): SearchResult[] {
+  const seen = new Set<string>();
+  return results.filter((result) => {
+    let url: URL;
+    try {
+      url = new URL(result.url);
+    } catch {
+      return false;
+    }
+    if (url.protocol !== "https:") return false;
+    const key = `${url.hostname}${url.pathname}`.replace(/\/$/, "");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+// Where a page ended, without the scheme, a leading www or a closing slash.
+const sourceKey = (url: string) => {
+  const u = new URL(url);
+  return `${u.hostname.replace(/^www\./, "")}${u.pathname.replace(/\/$/, "")}${u.search}`;
+};
+
+const dayOf = (iso: string) => iso.slice(0, 10);
+
+function describe(page: OpenedPage, n: number, now: number): string {
+  const when = page.published ? `published ${dayOf(page.published)}${now - Date.parse(page.published) > RESEARCH_LIMITS.staleMs ? ", more than 3 days before this check" : ""}` : "no publication date found";
+  return `[${n}] ${page.title || new URL(page.url).hostname} (${new URL(page.url).hostname.replace(/^www\./, "")}; ${when}; retrieved ${stamp(page.retrievedAt)})\n${page.url}`;
+}
+
+const refs = (pages: number[]) => pages.map((n) => `[${n}]`).join("");
+
+function render(opened: OpenedPage[], failures: string[], read: Read | undefined, mode: "excerpts" | "metadata", note: string[], now: number): string {
+  const lines: string[] = [];
+  if (read && read.claims.length + read.conflicts.length > 0) {
+    lines.push(...read.claims.map((claim) => `${claim.text} ${refs(claim.pages)}`));
+    for (const conflict of read.conflicts) lines.push(`The sources disagree: ${conflict.text} ${refs(conflict.pages)}`);
+  } else if (opened.length > 0) {
+    lines.push(
+      mode === "metadata"
+        ? "These pages opened and are public. No model read them and I am not stating an answer from them:"
+        : "I could not check an answer against what the pages say, so I am not stating one. These pages opened:",
+    );
+  }
+  if (opened.length === 0) lines.push("I could not open any public page for that, so I have no answer.");
+  lines.push("", ...note);
+  if (read && read.dropped > 0) lines.push(`${read.dropped} statement${read.dropped === 1 ? " was" : "s were"} left out because the pages did not support it.`);
+  lines.push(...failures.map((failure) => `Could not open ${failure}`));
+  if (opened.length > 0) lines.push("", "Sources:", ...opened.map((page, at) => describe(page, at + 1, now)));
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+export async function research(deps: ResearchDeps, request: Request, signal: AbortSignal): Promise<Outcome> {
+  const now = deps.now();
+  const started = Date.now();
+  // Optional steps (the official-alternative search and the reader) stop at this point, leaving a tenth of the turn to
+  // render and send the pages already checked with a notice instead of losing them to the deadline.
+  const hardMs = deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs;
+  const softMs = hardMs - Math.floor(hardMs / 10);
+  const remaining = () => Math.max(0, softMs - (Date.now() - started));
+  const optionalSignal = () => AbortSignal.any([signal, AbortSignal.timeout(remaining())]);
+  const skipped: string[] = [];
+  const follows = request.topic !== undefined && isFollowUp(request.text);
+  // A replacement is looked for by the failed source's site, which was saved only as a public https address;
+  // its label is whatever the owner chose to call it, so it is never sent.
+  const host = request.failed?.url ? siteOf(request.failed.url) : undefined;
+  // Naming a source to replace sends only its site and fixed words: what the owner typed may hold their own label for it.
+  const asked = host ? publicQuery(`${host} official feed`, []) : publicQuery(request.text, follows ? [request.topic!] : []);
+  if ("refused" in asked) return { text: asked.refused, facts: [] };
+  const query = asked.query;
+  // What a later follow-up is about: the subject as first asked, never a question stacked on it.
+  const subject = follows ? request.topic! : query;
+  let searches = 0;
+  const answerLimit = (freeAt: number | undefined) => `I have used all ${RESEARCH_LIMITS.searchesPerWindow} searches for this month, so I did not look that up${freeAt ? `; the next one is free after ${stamp(freeAt)}` : ""}.`;
+
+  const run = async (q: string, via: AbortSignal = signal): Promise<SearchResult[] | { stop: string }> => {
+    if (searches >= RESEARCH_LIMITS.searchesPerTurn) return { stop: "" };
+    const taken = deps.reserve();
+    if (!taken.ok) return { stop: answerLimit(taken.freeAt) };
+    searches++;
+    try {
+      return usable(await deps.search(q, via));
+    } catch (err) {
+      if (signal.aborted) throw err;
+      if (via !== signal && via.aborted) return { stop: "" };
+      return { stop: `The search failed: ${err instanceof Error ? err.message : "it did not answer"}. I did not look anything up, and no other search is tried.` };
+    }
+  };
+
+  const found = await run(query);
+  if ("stop" in found) return { text: found.stop, facts: [] };
+  const rank = (list: SearchResult[]) => [...list].sort((a, b) => primaryScore(b.url, query, request.failed?.url) - primaryScore(a.url, query, request.failed?.url));
+  let ranked = rank(found);
+  // The second search goes for the source itself, only when the first found none or nothing at all.
+  if (!ranked.some((result) => primaryScore(result.url, query, request.failed?.url) >= PRIMARY_AT)) {
+    const soft = optionalSignal();
+    const more = await run(`${query} official`, soft);
+    if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
+    else if (more.stop && ranked.length === 0) return { text: more.stop, facts: [] };
+    if (soft.aborted && !signal.aborted) skipped.push("The search for an official page took too long, so I stopped it.");
+  }
+  if (ranked.length === 0) return { text: `The search found no public page for “${query}”, so I have no answer.`, subject, facts: [`${TOPIC_MARK} "${subject}" (searched ${stamp(now)}; no result)`] };
+
+  // Two pages are opened first, together. The third is kept back: after a failure it goes to an official alternative the
+  // second search finds, and with no failure it is the next-best page. A failure is reported and nothing is retried.
+  const opened: OpenedPage[] = [];
+  const failures: string[] = [];
+  const tried = new Set<string>();
+  const openBatch = async (list: SearchResult[]) => {
+    for (const result of list) tried.add(result.url);
+    const settled = await Promise.all(
+      list.map(async (result): Promise<Awaited<ReturnType<typeof openPage>>> => {
+        // A page opened late in the turn gets only the time left before the optional steps are cut, never more than its own limit.
+        const slow = AbortSignal.timeout(Math.max(1, Math.min(deps.pageMs ?? RESEARCH_LIMITS.pageMs, remaining() + Math.floor(hardMs / 20))));
+        try {
+          return await openPage(deps.page, deps.resolve, result.url, deps.now, AbortSignal.any([signal, slow]));
+        } catch (err) {
+          if (signal.aborted || !slow.aborted) throw err;
+          return { failed: "it took too long to open" };
+        }
+      }),
+    );
+    let failed = 0;
+    settled.forEach((result, at) => {
+      if ("page" in result) {
+        // Two addresses that end on one page are one source, not two that agree.
+        const key = sourceKey(result.page.url);
+        if (opened.some((page) => sourceKey(page.url) === key)) return;
+        opened.push(result.page);
+      } else {
+        failed++;
+        failures.push(`${new URL(list[at]!.url).hostname}: ${result.failed}`);
+      }
+    });
+    return failed;
+  };
+  const failedFirst = await openBatch(ranked.slice(0, RESEARCH_LIMITS.fetchesPerTurn - 1));
+  if (failedFirst > 0 && searches < RESEARCH_LIMITS.searchesPerTurn) {
+    const soft = optionalSignal();
+    const more = await run(`${query} official`, soft);
+    if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
+    if (soft.aborted && !signal.aborted) skipped.push("The search for an official alternative took too long, so I stopped it.");
+  }
+  const rest = ranked.filter((result) => !tried.has(result.url)).slice(0, RESEARCH_LIMITS.fetchesPerTurn - tried.size);
+  if (rest.length > 0 && remaining() > 0) await openBatch(rest);
+  else if (rest.length > 0) skipped.push("I ran out of time before opening every page I had picked.");
+
+  const done = deps.now();
+  const note: string[] = [...skipped];
+  if (request.failed) note.push(`These are suggestions only: I changed nothing${request.failed.url ? ` about ${request.failed.label}` : ""}. To replace a saved source, say so plainly.`);
+  const sameSite = request.failed?.url ? opened.filter((page) => siteOf(page.url) === siteOf(request.failed!.url!)) : [];
+  if (request.failed?.url && opened.length > 0) note.push(sameSite.length > 0 ? `${sameSite.length} of these pages are on the same site as the source that failed.` : "None of these pages is on the same site as the source that failed.");
+
+  let read: Read | undefined;
+  if (deps.read && opened.length > 0) {
+    const evidence = buildEvidence(query, opened, done, undefined, asksForNow(request.text));
+    const soft = optionalSignal();
+    try {
+      read = verifyReading(parseReaderOutput(await deps.read(evidence.text, soft)), evidence, asksForNow(request.text), asksForForecast(request.text));
+    } catch (err) {
+      if (signal.aborted) throw err;
+      if (soft.aborted) note.push("I ran out of time before the pages were summarized, so there is no written answer; these are the pages already checked.");
+      else note.push(`The reader could not be used (${err instanceof Error ? err.message : "it failed"}), so there is no written answer.`);
+    }
+  }
+  // The freshness note is about the pages the answer stands on: those it cites, or all that opened when it states nothing.
+  const cited = read ? [...new Set([...read.claims, ...read.conflicts].flatMap((claim) => claim.pages))].map((n) => opened[n - 1]!) : [];
+  const standing = cited.length > 0 ? cited : opened;
+  if (standing.length > 0 && standing.every((page) => !page.published)) note.push("No page gives a publication date, so I cannot say how current this is.");
+  else if (standing.length > 0 && standing.every((page) => page.published && done - Date.parse(page.published) > RESEARCH_LIMITS.staleMs)) note.push("Every page with a date is more than 3 days old, so this may be out of date.");
+
+  const facts = [`${TOPIC_MARK} "${subject}" (retrieved ${stamp(done)})`, ...opened.map((page) => `"${page.title || new URL(page.url).hostname}" (${page.published ? `published ${dayOf(page.published)}` : "undated"}) ${page.url}`)];
+  const mode = deps.read ? "excerpts" : "metadata";
+  return { text: render(opened, failures, read, mode, note, done), subject, facts };
+}

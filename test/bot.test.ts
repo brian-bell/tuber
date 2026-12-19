@@ -333,7 +333,8 @@ test("a model cannot put a delete question the owner did not ask for", async () 
   await bot.handle(chat.says("what does rd_essay say?"));
   await bot.handle(chat.says("yes"));
 
-  assert.equal(chat.texts[0], "To delete a reading, send: delete <its link>. One at a time.");
+  // A request that only reads is not offered the deletion tool, so the model's attempt asks nothing, and a later yes deletes nothing.
+  assert.doesNotMatch(chat.texts[0]!, /\bdelete\b/i);
   assert.deepEqual(library.deleted, []);
 });
 
@@ -461,7 +462,10 @@ test("words around a delete request that are not one arm nothing", async () => {
     await bot.handle(chat.says(message));
     await bot.handle(chat.says("yes"));
 
-    assert.equal(chat.texts[0], "To delete a reading, send: delete <its link>. One at a time.", message);
+    // "delete rd_essay only if it is a duplicate" is a request to delete and reaches the gate, whose refusal it gets; the others only talk about one.
+    const reachesGate = message === "delete rd_essay only if it is a duplicate";
+    if (reachesGate) assert.equal(chat.texts[0], "To delete a reading, send: delete <its link>. One at a time.", message);
+    else assert.doesNotMatch(chat.texts[0]!, /\bdelete\b/i, message);
     assert.deepEqual(library.deleted, [], message);
   }
 });

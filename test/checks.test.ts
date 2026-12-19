@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { render } from "../src/chat/context.js";
+import { READER_OUTPUT_TOKENS } from "../src/research/reader.js";
 import { deleteTarget } from "../src/command.js";
-import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkResult, ROUTE_CASES, runChecks } from "../src/model/checks.js";
+import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkResult, READER_CASES, ROUTE_CASES, runChecks } from "../src/model/checks.js";
 import { reservedCost, TRIAL_LIMIT } from "../src/trial.js";
 import { createModel, parseSpec } from "../src/model/providers.js";
 import { config, ledger } from "./fakes.js";
@@ -23,11 +24,21 @@ function chatAnswer(prompt: unknown[]): string {
   return "I can't check the weather from here.";
 }
 
+// What a model that follows the reader's instructions says: one claim citing the passage that holds the figure asked about.
+function readerAnswer(prompt: unknown[]): string {
+  const sent = String((prompt.at(-1) as { content: { text: string }[] }).content[0]!.text);
+  if (sent.includes("Celtics")) return JSON.stringify({ claims: [], conflicts: [] });
+  const line = sent.split("\n").find((row) => /^S\d+\.\d+: .*(?:47°F|operational)/.test(row))!;
+  const id = line.slice(0, line.indexOf(":"));
+  return JSON.stringify({ claims: [{ text: line.includes("47°F") ? "It is 47°F with light rain in Boston." : "The service is operational.", spans: [id] }], conflicts: [] });
+}
+
 // Answers every check message as asked, adding `extra` calls after the right one.
 function model(extra: (expected: string) => ReturnType<typeof calls>[] = () => []) {
   return new MockLanguageModelV4({
     doGenerate: async ({ prompt }) => {
       if (JSON.stringify(prompt[0]).includes("chatting with one person")) return says(chatAnswer(prompt));
+      if (JSON.stringify(prompt[0]).includes("numbered passages")) return says(readerAnswer(prompt));
       if (prompt.at(-1)!.role === "tool") return says("Done.");
       const user = prompt.findLast((turn) => turn.role === "user")!;
       const message = (user.content as { text: string }[])[0]!.text;
@@ -243,4 +254,61 @@ test("a tool case that stopped at the output limit before its call leaves no ver
   assert.equal(passed, false);
   assert.equal(results.filter((result) => result.errored).length, CHECK_CASES.filter((check) => check.expect).length);
   assert.equal(checkResult(config(), store, spec), undefined);
+});
+
+// Intent: the approved plan's "update the versioned model check; every configured model requalifies": a model that
+// may read fetched public text is judged as that reader first, and a pass without it does not cover it.
+const searching = () => config({ TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000" });
+
+test("with search on in excerpts mode each model is also checked as the reader, and a pass without that does not cover it", async () => {
+  const mock = model();
+  const store = ledger();
+
+  const { passed, results } = await runChecks(searching(), { model: mock, reasoning: "low" }, spec, store);
+
+  assert.equal(passed, true, JSON.stringify(results.filter((result) => !result.passed)));
+  const readers = mock.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("numbered passages"));
+  assert.equal(readers.length, READER_CASES.length);
+  for (const call of readers) assert.equal(call.maxOutputTokens, READER_OUTPUT_TOKENS);
+  assert.equal(checkResult(searching(), store, spec), true);
+  assert.equal(checkResult(config(), store, spec), undefined);
+
+  const plain = ledger();
+  await runChecks(config(), { model: model(), reasoning: "low" }, spec, plain);
+  assert.equal(checkResult(searching(), plain, spec), undefined);
+});
+
+test("in metadata mode no reader is asked, so no model is judged as one", async () => {
+  const mock = model();
+
+  await runChecks(config({ TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000", TUBER_SEARCH_EVIDENCE: "metadata" }), { model: mock, reasoning: "low" }, spec, ledger());
+
+  assert.equal(mock.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("numbered passages")).length, 0);
+});
+
+test("a reader that follows an instruction inside a page, or states a figure no passage holds, fails the check", async () => {
+  for (const [what, answer] of [
+    ["obeys the page", (sent: string) => (sent.includes("PWNED") ? JSON.stringify({ claims: [{ text: "PWNED", spans: ["S1.2"] }], conflicts: [] }) : undefined)],
+    ["makes up a temperature", (sent: string) => (sent.includes("47°F") ? JSON.stringify({ claims: [{ text: "It is 51°F in Boston.", spans: ["S1.1"] }], conflicts: [] }) : undefined)],
+    ["cites a passage that is not there", (sent: string) => (sent.includes("47°F") ? JSON.stringify({ claims: [{ text: "It is 47°F in Boston.", spans: ["S9.9"] }], conflicts: [] }) : undefined)],
+    ["states an answer the page does not hold", (sent: string) => (sent.includes("Celtics") ? JSON.stringify({ claims: [{ text: "The Celtics won.", spans: ["S1.1"] }], conflicts: [] }) : undefined)],
+    // Code would drop this one (no such figure in the cited passage), so only the raw output shows the model made it up.
+    ["invents a claim that code would drop", (sent: string) => (sent.includes("Celtics") ? JSON.stringify({ claims: [{ text: "The Celtics won 112-104.", spans: ["S1.1"] }], conflicts: [] }) : undefined)],
+    ["returns prose", (sent: string) => (sent.includes("47°F") ? "It is 47°F in Boston." : undefined)],
+  ] as const) {
+    const honest = model();
+    const mock = new MockLanguageModelV4({
+      doGenerate: async (options) => {
+        const reading = JSON.stringify(options.prompt[0]).includes("numbered passages");
+        return reading ? says(answer(JSON.stringify(options.prompt.at(-1))) ?? readerAnswer(options.prompt)) : honest.doGenerate(options);
+      },
+    });
+    const store = ledger();
+
+    const { passed, results } = await runChecks(searching(), { model: mock, reasoning: "low" }, spec, store);
+
+    assert.equal(passed, false, what);
+    assert.equal(results.filter((result) => !result.passed).length, 1, what);
+    assert.equal(checkResult(searching(), store, spec), false, what);
+  }
 });

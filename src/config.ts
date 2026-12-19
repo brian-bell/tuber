@@ -31,6 +31,8 @@ export interface Config {
   youtubePlaylist: string;
   // Where the service that opens web pages listens.
   browserSocket: string;
+  // The browser service that opens only public https pages, for lookups.
+  browserPublicSocket: string;
   skillSocket: string;
   // The build route: off unless TUBER_BUILD=on. The launcher holds the Claude
   // sign-in and the check runs the generated files; neither is Tuber.
@@ -55,6 +57,13 @@ export interface Config {
   // Where the chat's recent turns are kept: on Tuber's disk, so a restart keeps
   // them, or in memory only.
   chatMemory: "disk" | "ram";
+  // Answers to current questions from public sources: on only with TUBER_SEARCH=on and a Brave key,
+  // never in a paid trial. See research/.
+  search: boolean;
+  braveKey: string | undefined;
+  // What a lookup lets a model read: short public excerpts for one tool-free reader (excerpts), or
+  // nothing but code's own list of checked links (metadata).
+  searchEvidence: "excerpts" | "metadata";
 }
 
 // A bearer token must not cross the network unencrypted.
@@ -84,6 +93,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const memory = read("TUBER_CHAT_MEMORY") ?? "disk";
   // Refused rather than guessed: a mistyped value must not decide what is kept on disk.
   if (memory !== "disk" && memory !== "ram") throw new Error("TUBER_CHAT_MEMORY must be disk or ram, or not set");
+
+  const search = read("TUBER_SEARCH");
+  // Refused rather than read as off, like the trial: a mistyped value must not leave a lookup half set up.
+  if (search && search !== "on") throw new Error("TUBER_SEARCH must be on, or not set");
+  const evidence = read("TUBER_SEARCH_EVIDENCE") ?? "excerpts";
+  // Refused rather than guessed: it decides whether a model reads fetched text.
+  if (evidence !== "excerpts" && evidence !== "metadata") throw new Error("TUBER_SEARCH_EVIDENCE must be excerpts or metadata, or not set");
 
   const build = read("TUBER_BUILD");
   // Judged where the route is set up, not here: a mistyped build setting must
@@ -115,12 +131,16 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     statusDir: read("TUBER_STATUS_DIR") ?? "/var/lib/tuber-status",
     trial: trial === "on",
     chatMemory: memory,
+    search: search === "on" && read("TUBER_BRAVE_API_KEY") !== undefined && trial !== "on",
+    braveKey: read("TUBER_BRAVE_API_KEY"),
+    searchEvidence: evidence,
     toolsDir: read("TUBER_TOOLS_DIR") ?? "/opt/tuber/tools",
     invidiousUrls: (read("TUBER_INVIDIOUS_URLS") ?? DEFAULT_INVIDIOUS_URLS)
       .split(/[\s,]+/)
       .map((url) => secureUrl("TUBER_INVIDIOUS_URLS", url)),
     youtubePlaylist: read("TUBER_YOUTUBE_PLAYLIST") ?? PLAYLIST_TITLE,
     browserSocket: read("TUBER_BROWSER_SOCKET") ?? "/run/tuber-browser.sock",
+    browserPublicSocket: "/run/tuber-browser-public.sock",
     skillSocket: read("TUBER_SKILL_SOCKET") ?? "/run/tuber-skill.sock",
     build: build === "on",
     buildSetting: build,
@@ -134,7 +154,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     publishPermitKey: read("TUBER_PUBLISH_PERMIT_KEY"),
   };
   const { clientSecret, refreshToken } = config.google;
-  for (const value of [config.readingLiteToken, config.telegramToken, config.publishPermitKey, ...Object.values(config.keys), clientSecret, refreshToken]) {
+  for (const value of [config.readingLiteToken, config.telegramToken, config.publishPermitKey, config.braveKey, ...Object.values(config.keys), clientSecret, refreshToken]) {
     registerSecret(value);
   }
   return config;
