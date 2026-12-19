@@ -24,6 +24,7 @@ import { recordRun, SetupFault, type Job, type SweepResult, type Tally } from ".
 import { browserFetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
+import { searchSmoke } from "./research/smoke.js";
 import { loadSkills, SKILLS_DIR } from "./skills/registry.js";
 import { socketTransform } from "./skills/sandbox.js";
 import { Fetchers } from "./sources/index.js";
@@ -41,6 +42,8 @@ const USAGE = `usage: tuber <command>
   repair <inbox link>     read a staged X post or YouTube video again
   status                  show how the agent is set up
   check [provider:model]  run the check set a model must pass
+  search-check            try the search key and the public browser service,
+                          whether or not search is on
   sweep newsletters       import the newsletters in your Gmail inbox
       [--list]            only say what it would do, changing nothing
       [--notify]          also send what changed to the Telegram chat
@@ -90,6 +93,7 @@ function repairer(config: Config, client: ReadingLite, importer: Importer, ledge
 function known(command: string | undefined, args: string[]): boolean {
   switch (command) {
     case "status":
+    case "search-check":
     case "bot":
       return args.length === 0;
     case "import":
@@ -239,6 +243,8 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       console.log(`${spec.id}: ${passed ? "passed" : "failed"} (${usage.input} tokens in, ${usage.output} out)`);
       return passed ? 0 : 1;
     }
+
+    if (command === "search-check") return (await searchSmoke(config, ledger, console.log)) ? 0 : 1;
 
     if (command === "brief") return await brief(config, ledger, rest);
 
