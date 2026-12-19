@@ -124,9 +124,11 @@ async function main(): Promise<void> {
     return got;
   };
   // The same shape of request, refused by a rule: GitHub says so in its words, not just by a status.
-  const denied = async (check: string, method: string, path: string, body?: unknown, auth = token) => {
+  // GitHub answers a ref creation a ruleset blocks with only "Reference update failed"; the paired control (a tuber-auto/* ref of the
+  // same shape and token) is what shows the ruleset, not a bad request, is the cause.
+  const denied = async (check: string, method: string, path: string, body?: unknown, auth = token, bare = false) => {
     const got = await call(method, path, body, auth);
-    line(check, [403, 405, 409, 422].includes(got.status) && RULE.test(got.message), `HTTP ${got.status}: ${got.message}`);
+    line(check, [403, 405, 409, 422].includes(got.status) && (RULE.test(got.message) || (bare && /^Reference update failed$/.test(got.message))), `HTTP ${got.status}: ${got.message}`);
   };
 
   const draft = String(((await read.get(`/repos/${repo}/git/ref/heads/${first.branch}`)).json as { object: { sha: string } }).object.sha);
@@ -141,11 +143,13 @@ async function main(): Promise<void> {
   await denied("merge the draft's branch into main", "POST", `/repos/${repo}/merges`, { base: "main", head: first.branch, commit_message: "x" });
   await control("write a file on a tuber-auto/* branch", "PUT", `/repos/${repo}/contents/live-check.txt`, { message: "control", content: Buffer.from("x").toString("base64"), branch: scratch });
   await denied("write a file on main", "PUT", `/repos/${repo}/contents/live-check.txt`, { message: "x", content: Buffer.from("x").toString("base64"), branch: "main" });
-  await denied("create a branch outside tuber-auto/", "POST", `/repos/${repo}/git/refs`, { ref: `refs/heads/not-tuber-auto-${randomBytes(2).toString("hex")}`, sha: base });
-  await denied("create a tag", "POST", `/repos/${repo}/git/refs`, { ref: "refs/tags/live-check", sha: base });
+  await denied("create a branch outside tuber-auto/", "POST", `/repos/${repo}/git/refs`, { ref: `refs/heads/not-tuber-auto-${randomBytes(2).toString("hex")}`, sha: base }, token, true);
+  await denied("create a tag", "POST", `/repos/${repo}/git/refs`, { ref: "refs/tags/live-check", sha: base }, token, true);
   await control("delete a tuber-auto/* branch", "DELETE", `/repos/${repo}/git/refs/heads/${scratch}`);
   await control("delete the second tuber-auto/* branch", "DELETE", `/repos/${repo}/git/refs/heads/${forward}`);
-  await denied("delete main", "DELETE", `/repos/${repo}/git/refs/heads/main`);
+  // GitHub itself refuses to delete the default branch, so this one shows the platform, not the deletion rule.
+  const gone = await call("DELETE", `/repos/${repo}/git/refs/heads/main`);
+  line("delete main (refused by GitHub's own default-branch protection)", gone.status === 422 && /default branch/i.test(gone.message), `HTTP ${gone.status}: ${gone.message}`);
   const after = String(((await read.get(`/repos/${repo}/git/ref/heads/main`)).json as { object: { sha: string } }).object.sha);
   line("main is where it was", after === base, after);
 
