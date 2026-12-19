@@ -383,9 +383,11 @@ the code, so the App's signed token goes nowhere else.
 
 It refuses unless the rulesets hold what `deploy/github/` ships (listed in
 `src/publish/policy.ts`): `main` is never updated, force pushed or deleted
-directly, and changes only by pull request with an approving review and the `test`
-check, which no one is meant to bypass (the App's own readback cannot see a human bypass list, so that is
-confirmed in the repository's settings, not by the publisher); no branch outside `tuber-auto/*` and no tag is
+directly, and changes only by pull request with the `test` check from GitHub Actions
+(app 15368) on an up-to-date branch, which no one bypasses, and one approving review of the
+last push, which a repository administrator may bypass only through a pull request, so that
+the owner merges their own pull request once `test` passes (the App's own readback cannot see
+a human bypass list, so that is confirmed in the repository's settings, not by the publisher); no branch outside `tuber-auto/*` and no tag is
 created, moved or deleted; and GitHub says the App could bypass none of them. It
 also requires `main` to still be the commit the patch was checked against. It then
 makes one commit on that commit holding the new files as regular files, with fixed author, committer and date so that writing it again gives the same commit, a branch
@@ -417,6 +419,13 @@ repository and applies the rules; creating the App takes the account owner's
 sign-in and click. Setup copies the unit files but does not create the account,
 the App's key or settings, give the publisher access to the check service's
 socket, enable the socket or set `TUBER_PUBLISH`.
+
+The publisher also refuses a patch whose base is not the head of `main`, and the offline check
+refuses an image made from another commit. `deploy/base-refresh.sh` (`tuber-base-refresh.timer`)
+therefore rebuilds the guest image and moves `TUBER_BUILD_BASE` to each new `main` commit once the
+update has installed it. `deploy/rollout.sh install` puts it in place and does not enable the
+timer; it does nothing unless `TUBER_BUILD=on` and `TUBER_PUBLISH=confirm-diff`, and
+`deploy/rollout.sh off` disables it.
 
 ## Repairing a failed reading
 

@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for a newer main to rebuild the offline-check image for
+
+# Installed by rollout.sh install and never enabled by it: publication's own step enables it.
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

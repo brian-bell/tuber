@@ -9,6 +9,9 @@ export interface RuleSpec {
   minimum?: Record<string, number | boolean>;
   // For required_status_checks: contexts that must be required.
   contexts?: string[];
+  // For required_status_checks: the App that must report each context. Without it a
+  // check of that name from any other App, the publisher's own included, would pass.
+  integrationId?: number;
 }
 
 export interface RulesetSpec {
@@ -21,22 +24,30 @@ export interface RulesetSpec {
 
 export const BRANCH_PREFIX = "tuber-auto/";
 export const REQUIRED_CHECK = "test";
+// GitHub Actions: the check must come from this repository's workflow, not from a status someone posts.
+export const ACTIONS_APP_ID = 15368;
 
 // main: no direct update, force push or deletion (an administrator may bypass this
-// one only through a pull request); and, in a ruleset nobody bypasses, the
-// pull request, its review and its check. Every other branch and every tag is
-// closed to the App, except tuber-auto/*.
+// one only through a pull request); the test check from GitHub Actions on a branch
+// that is up to date, in a ruleset nobody bypasses; and one review of the last push,
+// which an administrator may bypass only through a pull request, so the owner of a
+// repository with no other collaborator can merge their own pull request once test
+// passes. Every other branch and every tag is closed to the App, except tuber-auto/*.
 export const POLICY: RulesetSpec[] = [
   { name: "tuber main: update only by a human through a pull request", target: "branch", include: ["~DEFAULT_BRANCH"], exclude: [], rules: [{ type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }] },
   {
-    name: "tuber main: review and test for everyone",
+    name: "tuber main: test from GitHub Actions for everyone",
     target: "branch",
     include: ["~DEFAULT_BRANCH"],
     exclude: [],
-    rules: [
-      { type: "pull_request", minimum: { required_approving_review_count: 1, dismiss_stale_reviews_on_push: true, require_last_push_approval: true } },
-      { type: "required_status_checks", minimum: { strict_required_status_checks_policy: true }, contexts: [REQUIRED_CHECK] },
-    ],
+    rules: [{ type: "required_status_checks", minimum: { strict_required_status_checks_policy: true }, contexts: [REQUIRED_CHECK], integrationId: ACTIONS_APP_ID }],
+  },
+  {
+    name: "tuber main: one review of the last push, administrators bypass through a pull request",
+    target: "branch",
+    include: ["~DEFAULT_BRANCH"],
+    exclude: [],
+    rules: [{ type: "pull_request", minimum: { required_approving_review_count: 1, dismiss_stale_reviews_on_push: true, require_last_push_approval: true } }],
   },
   { name: "tuber branches: only tuber-auto/* may be created by the App", target: "branch", include: ["~ALL"], exclude: [`refs/heads/${BRANCH_PREFIX}**`], rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }] },
   { name: "tuber tags: human only", target: "tag", include: ["~ALL"], exclude: [], rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }] },

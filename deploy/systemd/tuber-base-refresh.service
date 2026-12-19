@@ -1,0 +1,9 @@
+[Unit]
+Description=Rebuild Tuber's offline-check image for the newest main
+After=tuber-update.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/tuber/base-refresh.sh
+# An image build takes a few minutes; the bot restarts once at the end.
+TimeoutStartSec=40min

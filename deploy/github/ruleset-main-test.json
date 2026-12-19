@@ -1,0 +1,28 @@
+{
+  "name": "tuber main: test from GitHub Actions for everyone",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "~DEFAULT_BRANCH"
+      ],
+      "exclude": []
+    }
+  },
+  "bypass_actors": [],
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "required_status_checks": [
+          {
+            "context": "test",
+            "integration_id": 15368
+          }
+        ]
+      }
+    }
+  ]
+}

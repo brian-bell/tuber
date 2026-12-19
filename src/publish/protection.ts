@@ -61,8 +61,12 @@ function short(rule: RuleSpec, live: Record<string, unknown> | undefined): strin
     if (!fine) return `${rule.type}.${key} is not ${String(want)} or stricter`;
   }
   if (rule.contexts) {
-    const have = (Array.isArray(live.required_status_checks) ? live.required_status_checks : []).map((c) => obj(c).context);
-    for (const context of rule.contexts) if (!have.includes(context)) return `the ${context} check is not required`;
+    const have = (Array.isArray(live.required_status_checks) ? live.required_status_checks : []).map(obj);
+    for (const context of rule.contexts) {
+      const found = have.filter((c) => c.context === context);
+      if (found.length === 0) return `the ${context} check is not required`;
+      if (rule.integrationId !== undefined && !found.some((c) => c.integration_id === rule.integrationId)) return `the ${context} check is not required from app ${rule.integrationId}`;
+    }
   }
   return undefined;
 }

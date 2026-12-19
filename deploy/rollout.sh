@@ -49,6 +49,10 @@
 # sets TUBER_BUILD=on and TUBER_BUILD_BASE=<commit> and enables the launcher's and
 # the check's sockets. The publisher stays off: TUBER_PUBLISH and its socket are
 # a separate step.
+# The base refresh (deploy/base-refresh.sh, tuber-base-refresh.timer) is installed and not enabled.
+# Once publication is on it rebuilds the image and moves TUBER_BUILD_BASE for each new main
+# commit, because the publisher refuses a patch made on an older base; with TUBER_PUBLISH
+# unset it does nothing, and off disables the timer.
 # off removes both settings and a pilot's ticket, and disables all three sockets. undo is
 # off, and then removes everything install made, the token and the accounts included.
 #
@@ -290,6 +294,9 @@ cmd_install() {
   install_tools
   install -o root -g root -m 0755 "$HERE/deploy/claude-hosts.sh" "$LIB/claude-hosts.sh"
   install -o root -g root -m 0644 "$HERE/deploy/systemd/tuber-claude-hosts.service" "$HERE/deploy/systemd/tuber-claude-hosts.timer" "$UNIT_DIR/"
+  # The base refresh is installed and left off: it is a step of turning publication on.
+  install -o root -g root -m 0755 "$HERE/deploy/base-refresh.sh" "$LIB/base-refresh.sh"
+  install -o root -g root -m 0644 "$HERE/deploy/systemd/tuber-base-refresh.service" "$HERE/deploy/systemd/tuber-base-refresh.timer" "$UNIT_DIR/"
   systemctl daemon-reload
   write_hosts
   systemctl enable --quiet --now tuber-claude-hosts.timer
@@ -569,6 +576,7 @@ cmd_off() {
     systemctl daemon-reload
   fi
   systemctl stop tuber-pilot-end.timer 2>/dev/null || true
+  systemctl disable --quiet --now tuber-base-refresh.timer 2>/dev/null || true
   restart_bot
   record ok "off: settings and any pilot's ticket removed, sockets disabled"
   echo "Off: TUBER_BUILD and TUBER_PUBLISH are removed and the three sockets are disabled."
@@ -582,11 +590,12 @@ cmd_undo() {
   fi
   cmd_off
   systemctl disable --quiet --now tuber-claude-hosts.timer 2>/dev/null || true
+  systemctl stop tuber-base-refresh.service 2>/dev/null || true
   systemctl stop 'tuber-claude@*.service' 'tuber-build-check@*.service' 'tuber-publish@*.service' 2>/dev/null || true
-  rm -f "$UNIT_DIR/tuber-claude-hosts.service" "$UNIT_DIR/tuber-claude-hosts.timer"
+  rm -f "$UNIT_DIR/tuber-claude-hosts.service" "$UNIT_DIR/tuber-claude-hosts.timer" "$UNIT_DIR/tuber-base-refresh.service" "$UNIT_DIR/tuber-base-refresh.timer"
   rm -rf "$UNIT_DIR/tuber-claude@.service.d"
   for unit in "${UNITS[@]}"; do rm -f "$UNIT_DIR/$unit"; done
-  rm -f "$LIB/claude-hosts.sh" "$LIB/rollout-probe.mjs" "$LIB/rollout-denials.mjs" "$LIB/rollout-pilot.mjs" "$LIB/rollout.sh"
+  rm -f "$LIB/claude-hosts.sh" "$LIB/base-refresh.sh" "$LIB/rollout-probe.mjs" "$LIB/rollout-denials.mjs" "$LIB/rollout-pilot.mjs" "$LIB/rollout.sh"
   systemctl daemon-reload
   rm -rf "$CLAUDE_DIR" "$CLAUDE_ETC" "$CLAUDE_HOME" "$VM_DIR" "$RESULTS/proof.json"
   rm -rf "$PUBLISH_HOME"

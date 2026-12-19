@@ -47,20 +47,25 @@ test("the rulesets in deploy/github are the policy the publisher requires, and e
   }
 });
 
-test("only an administrator may bypass the update rules, only through a pull request, and nobody the review and check", () => {
+// Intent: TUBE-44's answer "owner-merges": the owner, the repository's only collaborator, merges their own
+// pull request once test passes; nothing but the review rule, and only through a pull request, is bypassed.
+test("nobody bypasses the test rule, only an administrator through a pull request bypasses the review, and the update rules likewise", () => {
   for (const set of shipped() as Record<string, any>[]) {
     assert.equal(set.enforcement, "active");
     const name = String(set.name);
     const actors = set.bypass_actors as { actor_id: number; actor_type: string; bypass_mode: string }[];
-    if (name === "tuber main: review and test for everyone") {
-      // A bypass here would let a merge skip the review and the test check.
+    if (name === "tuber main: test from GitHub Actions for everyone") {
+      // A bypass here would let a merge skip the test check, and the check must come from GitHub Actions' own app.
       assert.deepEqual(actors, []);
-      assert.deepEqual(set.rules.map((r: any) => r.type), ["pull_request", "required_status_checks"]);
+      assert.deepEqual(set.rules.map((r: any) => r.type), ["required_status_checks"]);
+      assert.deepEqual(set.rules[0].parameters, { strict_required_status_checks_policy: true, required_status_checks: [{ context: "test", integration_id: 15368 }] });
       continue;
     }
     assert.deepEqual(actors.map((a) => [a.actor_id, a.actor_type]), [[5, "RepositoryRole"]], name);
     if (name.startsWith("tuber main")) assert.equal(actors[0]!.bypass_mode, "pull_request");
-    assert.equal(set.rules.some((r: any) => ["pull_request", "required_status_checks"].includes(r.type)), false, name);
+    // Only the review rule is in a ruleset an administrator may bypass, and the check is never in one.
+    assert.equal(set.rules.some((r: any) => r.type === "required_status_checks"), false, name);
+    assert.equal(set.rules.some((r: any) => r.type === "pull_request"), name.includes("one review"), name);
   }
 });
 

@@ -47,10 +47,16 @@ export function ruleset() {
       enforcement: "active",
       current_user_can_bypass: "never",
       conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
-      rules: [
-        { type: "pull_request", parameters: { required_approving_review_count: 1, dismiss_stale_reviews_on_push: true, require_last_push_approval: true } },
-        { type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }], strict_required_status_checks_policy: true } },
-      ],
+      rules: [{ type: "pull_request", parameters: { required_approving_review_count: 1, dismiss_stale_reviews_on_push: true, require_last_push_approval: true } }],
+    },
+    tests: {
+      id: 5,
+      name: "tests",
+      target: "branch",
+      enforcement: "active",
+      current_user_can_bypass: "never",
+      conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
+      rules: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test", integration_id: 15368 }], strict_required_status_checks_policy: true } }],
     },
     branches: {
       id: 2,
