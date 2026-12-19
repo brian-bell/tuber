@@ -224,6 +224,10 @@ that is still running: its answer is neither sent nor remembered.
 - `deploy/setup.sh` ends by running `src/research/public-check.ts` against the installed units: a public page opens
   through the public service, this machine's own addresses do not, the first service keeps loopback denied, and a client that
   goes away leaves no service instance. Run it, and `deploy/setup.sh`, on a disposable machine before enabling search.
+- `sudo -u tuber tuber-run search-check` tries both outside services on the installed machine, with search on or off:
+  three fixed public queries with the installed key, spent from the 100, and one public page through the public-only
+  service. It prints a pass or fail for each and never the key, changes no setting, and exits 1 when anything failed.
+  A paid trial refuses it.
 
 ## Skills
 
@@ -761,6 +765,7 @@ sudo -u tuber tuber-run import https://example.com/essay
 sudo -u tuber tuber-run repair https://readinglite.ai/readings/rd_...
 sudo -u tuber tuber-run repair https://readinglite.ai/inbox/in_...
 sudo -u tuber tuber-run check [provider:model]
+sudo -u tuber tuber-run search-check
 sudo -u tuber tuber-run sweep newsletters [--list]
 sudo -u tuber tuber-run sweep videos
 sudo -u tuber tuber-run skip [add|remove <sender>]

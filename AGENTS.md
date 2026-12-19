@@ -40,7 +40,8 @@ the tests; `npm run build` only builds.
   code wrote. The result is sent as a reply to its own question and is dropped, unsent and
   unkept, after `/new` or a provider change. A request that only looks something up gets the tool route's reading tools alone. A page never authorizes an edit: an official
   replacement link is only a suggestion, and a saved source changes only on the owner's own
-  typed, confirmed request.
+  typed, confirmed request. `search-check`, run by hand, is the one search outside a question: fixed public
+  queries and one page, whether or not search is on, spent from the same 100, never in a trial.
 - The tool route's model never edits the briefings and never sends one. Its
   `propose_briefing_change` and `run_briefing` only put a question; a change or a
   one-off run happens only when the owner's own next typed message is yes, and a
@@ -166,7 +167,7 @@ support launching from macOS or another platform.
 ## On the installed machine
 
 Without a password you can run only `sudo -u tuber tuber-run` with `import`,
-`repair`, `status`, `check`, `sweep`, `skip` or `keep`. Everything else there needs the owner.
+`repair`, `status`, `check`, `search-check`, `sweep`, `skip` or `keep`. Everything else there needs the owner.
 
 `deploy/` runs as root or installs the code that reads the secrets. The update
 timer installs `src/` from the source branch; the scripts and units change only
