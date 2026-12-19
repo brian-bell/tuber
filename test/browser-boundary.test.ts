@@ -16,9 +16,9 @@ const skip = existsSync(CHROMIUM) ? false : "no Chromium on this computer";
 
 // Chromium's own sandbox needs a user namespace, which a hosted CI account may be denied: the browser then aborts at startup
 // whatever the code does. The network boundary under test does not depend on that sandbox, so there the tests run without it.
-// It counts as denied only when Chromium's own error names its sandbox or zygote and it then starts without it; any other
+// It counts as denied only when Chromium's own error states a sandbox or user-namespace denial (the zygote source file also reports unrelated failures, so it is not matched) and it then starts without it; any other
 // launch failure, a timeout included, fails the suite with its own error.
-const SANDBOX_DENIED = /No usable sandbox|zygote_?host|Operation not permitted.*(?:namespace|clone)/is;
+const SANDBOX_DENIED = /No usable sandbox|Failed to move to new namespace|(?:namespace|clone)[^\n]*Operation not permitted|Operation not permitted[^\n]*(?:namespace|clone)/i;
 const started = (sandbox: boolean) => chromium.launch({ executablePath: CHROMIUM, chromiumSandbox: sandbox }).then((browser) => browser.close());
 const sandboxed = skip
   ? false
