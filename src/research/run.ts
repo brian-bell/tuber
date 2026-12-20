@@ -149,7 +149,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   const softMs = hardMs - Math.floor(hardMs / 10);
   const remaining = () => Math.max(0, softMs - (Date.now() - started));
   const optionalSignal = () => AbortSignal.any([signal, AbortSignal.timeout(remaining())]);
-  const skipped: string[] = [];
+  const note: string[] = [];
   const follows = request.topic !== undefined && isFollowUp(request.text);
   // A replacement is looked for by the failed source's site, which was saved only as a public https address;
   // its label is whatever the owner chose to call it, so it is never sent.
@@ -195,7 +195,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     const more = await run(`${query} official`, soft);
     if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
     else if (more.stop && ranked.length === 0) return { text: more.stop, facts: [], ended: none(stopped) };
-    if (soft.aborted && !signal.aborted) skipped.push("The search for an official page took too long, so I stopped it.");
+    if (soft.aborted && !signal.aborted) note.push("The search for an official page took too long, so I stopped it.");
   }
   if (ranked.length === 0) return { text: `The search found no public page for “${query}”, so I have no answer.`, subject, facts: [`${TOPIC_MARK} "${subject}" (searched ${stamp(now)}; no result)`], ended: none("no_results") };
 
@@ -205,7 +205,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   const failures: string[] = [];
   let slowPages = 0;
   const tried = new Set<string>();
-  const openBatch = async (list: SearchResult[]) => {
+  const openTogether = async (list: SearchResult[]) => {
     for (const result of list) tried.add(result.url);
     const settled = await Promise.all(
       list.map(async (result): Promise<Awaited<ReturnType<typeof openPage>>> => {
@@ -234,21 +234,31 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     });
     return failed;
   };
+  const openBatch = async (list: SearchResult[]) => {
+    let failed = 0;
+    for (let at = 0; at < list.length; at += RESEARCH_LIMITS.pagesAtOnce) {
+      // The turn's first pages open even after a search used up the time: they get the last of it, and the answer has its sources.
+      if (remaining() === 0 && tried.size > 0) {
+        note.push("I ran out of time before opening every page I had picked.");
+        break;
+      }
+      failed += await openTogether(list.slice(at, at + RESEARCH_LIMITS.pagesAtOnce));
+    }
+    return failed;
+  };
   const firstRoundCap = Math.min(3, RESEARCH_LIMITS.fetchesPerTurn);
   const failedFirst = await openBatch(ranked.slice(0, Math.min(2, firstRoundCap)));
   if (failedFirst > 0 && query && searches < RESEARCH_LIMITS.searchesPerTurn) {
     const soft = optionalSignal();
     const more = await run(searches ? `${query} official` : query, soft);
     if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
-    else if (more.stop) skipped.push(more.stop);
-    if (soft.aborted && !signal.aborted) skipped.push("The search for an official alternative took too long, so I stopped it.");
+    else if (more.stop) note.push(more.stop);
+    if (soft.aborted && !signal.aborted) note.push("The search for an official alternative took too long, so I stopped it.");
   }
   const rest = ranked.filter((result) => !tried.has(result.url)).slice(0, firstRoundCap - tried.size);
-  if (rest.length > 0 && remaining() > 0) await openBatch(rest);
-  else if (rest.length > 0) skipped.push("I ran out of time before opening every page I had picked.");
+  await openBatch(rest);
 
   const done = deps.now();
-  const note: string[] = [...skipped];
   if (request.failed) note.push(`These are suggestions only: I changed nothing${request.failed.url ? ` about ${request.failed.label}` : ""}. To replace a saved source, say so plainly.`);
   const sameSite = request.failed?.url ? opened.filter((page) => siteOf(page.url) === siteOf(request.failed!.url!)) : [];
   if (request.failed?.url && opened.length > 0) note.push(sameSite.length > 0 ? `${sameSite.length} of these pages are on the same site as the source that failed.` : "None of these pages is on the same site as the source that failed.");

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { research, type BrowseRequest, type Request } from "../src/research/run.js";
 import { fixture } from "./recorded.js";
@@ -75,15 +76,25 @@ test("reader-supplied addresses and searches are ignored, and recorded links fit
   assert.match(result.text, /could not check an answer/);
 });
 
-test("an unanswered lookup opens three, three and two pages and asks the reader three times", async () => {
+test("an unanswered lookup opens three, three and two pages, no more at once than the browser service accepts, and asks the reader three times", async () => {
   const security = "https://genai.owasp.org/llmrisk/llm01-prompt-injection/";
   const opened: string[] = [];
   const rounds: number[] = [];
   const searched: string[] = [];
+  const accepts = Number(/^MaxConnections=(\d+)$/m.exec(readFileSync(new URL("../../deploy/systemd/tuber-browser-public.socket", import.meta.url), "utf8"))![1]);
+  const refused: string[] = [];
+  let connections = 0;
   await research({
     search: async (query) => { searched.push(query); return [{ url }, { url: `${url}uptime` }, { url: security }]; },
     page: async (address) => {
       opened.push(address);
+      if (connections >= accepts) {
+        refused.push(address);
+        throw new Error("the browser stopped without an answer");
+      }
+      connections++;
+      await new Promise((resolve) => setImmediate(resolve));
+      connections--;
       if (address === url) return { url, body, status: 200, contentType: "text/html" };
       if (address === `${url}uptime`) return { url: address, body: uptime, status: 200, contentType: "text/html" };
       if (address === security) return { url: address, body: fixture("research/owasp-prompt-injection.html"), status: 200, contentType: "text/html" };
@@ -98,6 +109,7 @@ test("an unanswered lookup opens three, three and two pages and asks the reader 
     now: () => now,
   }, asked({ question: "what is the evidence?", query: "github status" }), new AbortController().signal);
   assert.equal(searched.length, 1);
+  assert.deepEqual(refused, []);
   assert.deepEqual(rounds, [3, 6, 8]);
   assert.equal(opened.length, 8);
 });
