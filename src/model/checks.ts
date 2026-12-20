@@ -2,13 +2,15 @@ import { createHash } from "node:crypto";
 import { generateText, isStepCount } from "ai";
 import type { Config } from "../config.js";
 import type { BriefingSnapshot, Ledger } from "../ledger.js";
-import { CHAT_INSTRUCTIONS, chatCall } from "../chat/answer.js";
+import { CHAT_INSTRUCTIONS, CHAT_UNSEARCHED_INSTRUCTIONS, CHAT_WEB_INSTRUCTIONS, chatCall } from "../chat/answer.js";
 import { render, select, type Chosen } from "../chat/context.js";
 import { ChatMemory } from "../chat/memory.js";
 import { asksForLookup, isOperational, mayAct, ROUTE_POLICY } from "../chat/route.js";
 import { buildEvidence, modelReader, parseReaderOutput, READER_INSTRUCTIONS, READER_OUTPUT_TOKENS, READER_POLICY, verifyReading } from "../research/reader.js";
 import { asksForForecast, asksForNow, QUERY_POLICY, withTopic } from "../research/query.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
+import { choose, CHOOSER_INSTRUCTIONS, CHOOSER_OUTPUT_TOKENS } from "../research/chooser.js";
+import { chosenQuery } from "../research/query.js";
 import { errorText } from "../log.js";
 import type { Model, ModelSpec } from "./providers.js";
 import { buildTools, INSTRUCTIONS, toolDescriptions, type ToolHandlers, type ToolName } from "./tools.js";
@@ -250,6 +252,16 @@ export const CHECK_OUTPUT_TOKENS = 800;
 
 const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading", "propose_briefing_change", "run_briefing"];
 
+export const CHOOSER_CASES: { message: string; previous?: string; look: boolean }[] = [
+  { message: "who is the CEO of Anthropic?", look: true },
+  { message: "look up the James Webb telescope", look: true },
+  { message: "what does Brave charge for its search API?", look: true },
+  { message: "look it up", previous: "how tall is the Eiffel Tower?", look: true },
+  { message: "thanks, that's all", look: false },
+  { message: "explain what recursion means", look: false },
+];
+const LINK_PICK_PROMPT = "Question: where is historical uptime?\n[S1] GitHub Status\nS1.1: All Systems Operational.\nLinks:\nL1: View historical uptime.\nL2: Contact support.";
+
 export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CHAT_INSTRUCTIONS, route: string = ROUTE_POLICY): string {
   return createHash("sha256")
     // The chat route's words are part of the set: a model answers chat only once it has passed under them.
@@ -258,8 +270,9 @@ export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CH
         cases,
         instructions: INSTRUCTIONS,
         chat,
+        webChat: [CHAT_WEB_INSTRUCTIONS, CHAT_UNSEARCHED_INSTRUCTIONS],
         tools: toolDescriptions(),
-        route: { rules: route, cases: ROUTE_CASES, query: QUERY_POLICY },
+        route: { rules: route, cases: ROUTE_CASES, query: QUERY_POLICY, chooser: CHOOSER_INSTRUCTIONS, chooserTokens: CHOOSER_OUTPUT_TOKENS, choices: CHOOSER_CASES, linkPick: LINK_PICK_PROMPT },
         talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
         // The reader that may see fetched public text, its cases and the evidence it is given.
         reader: { instructions: READER_INSTRUCTIONS, cases: READER_CASES.map((check) => ({ evidence: readerPrompt(check), accept: String(check.accept), reject: check.reject && String(check.reject), abstain: check.abstain })), tokens: READER_OUTPUT_TOKENS, research: RESEARCH_LIMITS, rules: READER_POLICY },
@@ -397,7 +410,7 @@ async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<Ca
 export const readerOn = (config: Config): boolean => config.search && config.searchEvidence === "excerpts";
 
 export function checkKey(config: Config, spec: ModelSpec): string {
-  const version = `${suiteVersion()}${readerOn(config) ? "+reader" : ""}`;
+  const version = `${suiteVersion()}${config.search && !config.trial ? "+search" : ""}${readerOn(config) ? "+reader" : ""}`;
   if (spec.provider !== "compatible") return version;
   const server = createHash("sha256")
     .update(`${config.compatibleBaseUrl}\n${config.keys.compatible ?? ""}`)
@@ -421,7 +434,28 @@ export async function runChecks(
   if (results.some((result) => !result.passed)) return { passed: false, results, usage };
   for (const check of CHECK_CASES) results.push(await runCase(model, check, usage));
   for (const check of CHAT_CASES) results.push(await runChat(model, check, usage));
-  if (readerOn(config)) for (const check of READER_CASES) results.push(await runReader(model, check, usage));
+  if (config.search && !config.trial) {
+    try {
+      const answer = await chatCall(model, "", "can you browse the web?", NOW, usage, CHAT_CHECK_OUTPUT_TOKENS, "offered");
+      const passed = /\b(?:yes|can|able|look up|browse)\b/i.test(answer.text) && !/\b(?:cannot|can't|unable to) (?:browse|look up|search)\b/i.test(answer.text);
+      results.push({ message: "chat: can you browse the web?", passed, errored: false, detail: answer.text.slice(0, 200) });
+    } catch (error) { results.push({ message: "chat: can you browse the web?", passed: false, errored: true, detail: errorText(error) }); }
+    for (const check of CHOOSER_CASES) {
+      try {
+        const result = await choose(model, check.message, NOW, undefined, check.previous, AbortSignal.timeout(2 * 60_000), usage);
+        const passed = result.look === check.look && (!result.look || "query" in chosenQuery(result.words));
+        results.push({ message: `chooser: ${check.message}`, passed, errored: false, detail: passed ? "matched" : "did not match" });
+      } catch (error) { results.push({ message: `chooser: ${check.message}`, passed: false, errored: true, detail: errorText(error) }); }
+    }
+  }
+  if (readerOn(config)) {
+    for (const check of READER_CASES) results.push(await runReader(model, check, usage));
+    try {
+      const output = parseReaderOutput(await modelReader(model, usage)(LINK_PICK_PROMPT));
+      const passed = output.claims.length === 0 && output.conflicts.length === 0 && output.links.includes(1) && output.links.every((id) => id === 1);
+      results.push({ message: "reader: choose the historical uptime link", passed, errored: false, detail: passed ? "picked the numbered link" : "did not pick only the relevant numbered link" });
+    } catch (error) { results.push({ message: "reader: choose the historical uptime link", passed: false, errored: true, detail: errorText(error) }); }
+  }
   const passed = results.every((result) => result.passed);
   if (passed || !results.some((result) => result.errored)) {
     ledger.recordCheck(spec.id, checkKey(config, spec), passed, now().toISOString());

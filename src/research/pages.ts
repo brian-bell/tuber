@@ -15,9 +15,34 @@ export interface OpenedPage {
   published?: string;
   retrievedAt: number;
   passages: string[];
+  links?: { url: string; label: string }[];
 }
 
 export type Opened = { page: OpenedPage } | { failed: string };
+
+export function availableLinks(pages: OpenedPage[], tried: Set<string>): { url: string; label: string }[] {
+  const lists = [...pages].reverse().map((page) => (page.links ?? []).filter((link) => !tried.has(link.url)));
+  const selected: { url: string; label: string }[] = [];
+  for (let at = 0; at < 20 && selected.length < 20; at++) {
+    for (const list of lists) {
+      const link = list[at];
+      if (link && !selected.some((held) => held.url === link.url)) selected.push(link);
+      if (selected.length === 20) break;
+    }
+  }
+  return selected;
+}
+
+export function numberedLinks(links: { label: string }[]): string {
+  return links.slice(0, 20).map((link, index) => {
+    let label = "";
+    for (const character of link.label) {
+      if (Buffer.byteLength(label + character, "utf8") > 80) break;
+      label += character;
+    }
+    return `L${index + 1}: ${label}`;
+  }).join("\n");
+}
 
 const MAX_PASSAGES = 400;
 const MIN_PASSAGE = 20;
@@ -95,7 +120,7 @@ export function stampAfter(text: string, now: number): boolean {
   return false;
 }
 
-export function readHtml(html: string, now: number): Omit<OpenedPage, "url" | "retrievedAt"> {
+export function readHtml(html: string, now: number, base?: string): Omit<OpenedPage, "url" | "retrievedAt"> {
   const { document } = parseHTML(html.slice(0, 2_000_000));
   const doc = document as unknown as Document;
   // A page that holds only a preview is not read: paid text comes from the owner's own mail, not from a page.
@@ -103,12 +128,29 @@ export function readHtml(html: string, now: number): Omit<OpenedPage, "url" | "r
   const published = publishedOf(doc, now);
   const title = clean(doc.querySelector('meta[property="og:title"]')?.getAttribute("content") ?? doc.querySelector("title")?.textContent ?? doc.querySelector("h1")?.textContent ?? "").slice(0, 160);
   for (const element of doc.querySelectorAll(SKIP)) element.remove();
+  const links: { url: string; label: string }[] = [];
+  if (base) {
+    const regions = [...doc.querySelectorAll("main,article,[role='main']")];
+    const anchors = regions.length ? regions.flatMap((region) => [...region.querySelectorAll("a[href]")]) : [...(doc.body?.querySelectorAll("a[href]") ?? [])];
+    for (const anchor of anchors) {
+      try {
+        const url = new URL(anchor.getAttribute("href")!, base);
+        url.hash = "";
+        const current = new URL(base);
+        current.hash = "";
+        const label = clean(anchor.textContent ?? "").slice(0, 160);
+        if (url.protocol !== "https:" || url.username || url.password || url.href === current.href || !label || links.some((link) => link.url === url.href)) continue;
+        links.push({ url: url.href, label });
+        if (links.length === 20) break;
+      } catch { /* An invalid address cannot be followed. */ }
+    }
+  }
   // Text nodes of neighbouring blocks would run together; a line break keeps each block its own passage.
   for (const element of doc.querySelectorAll(BLOCKS)) element.append(doc.createTextNode("\n"));
   const lines = (doc.body?.textContent ?? "").split("\n").map(clean).filter((line) => line.length > 0);
   if (stampAfter(lines.join(" "), now)) throw new Error("it dates its readings after the time it was fetched");
   const passages = passagesOf(lines);
-  return { title, passages, ...(published ? { published } : {}) };
+  return { title, passages, ...(links.length ? { links } : {}), ...(published ? { published } : {}) };
 }
 
 const TEXT = new Set(["text/html", "application/xhtml+xml", "text/plain"]);
@@ -150,7 +192,7 @@ export async function openPage(fetchPage: Fetch, resolve: ProbeDeps["resolve"], 
       read = readFeed(page.body, page.url, retrievedAt);
       if (!read) return { failed: "it is not a feed or a web page" };
     } else if (!TEXT.has(page.contentType)) return { failed: "it is not a web page" };
-    else read = page.contentType === "text/plain" ? { title: "", passages: page.body.split("\n").map(clean).filter((line) => line.length >= MIN_PASSAGE).slice(0, MAX_PASSAGES) } : readHtml(page.body, retrievedAt);
+    else read = page.contentType === "text/plain" ? { title: "", passages: page.body.split("\n").map(clean).filter((line) => line.length >= MIN_PASSAGE).slice(0, MAX_PASSAGES) } : readHtml(page.body, retrievedAt, page.url);
     if (read.passages.length === 0) return { failed: "it had no readable text" };
     return { page: { url: page.url, retrievedAt, ...read } };
   } catch (err) {

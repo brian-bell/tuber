@@ -26,7 +26,7 @@ const ACTS_ON = /^(?:save|import|keep|delete|remove|erase|trash|discard|purge|ge
 // verb's whole object ("save this", "delete it for later"): "keep it under 30 minutes" is about a reply.
 const OBJECT = /\b(?:reading|article|essay|link|page|post|video)\b/i;
 const WHOLE_OBJECT = /^(?:this|that|it)(?:\s+(?:one|please|now|too|again|for later|for me))*\s*[.!?]*$/i;
-const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
+export const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
 // The verb governs the briefing when only plain words stand between them ("add the rust feed at example.org to the rust briefing"),
 // not when a preposition or a second verb does: "start by explaining the Rust briefing".
 const EXPLAINING = "explain|summari[sz]e|describe|show|tell|read|list|review|understand|check|see|look|learn|compare|analy[sz]e|discuss|outline";
@@ -172,6 +172,8 @@ export const asksForReplacement = (raw: string): boolean => REPLACEMENT.test(pla
 // ("is it fixed now?") to the exchange just before it, whose lookup left `topic`.
 export const asksForLookup = (raw: string, replying: boolean, topic: string | undefined): boolean => asksForCurrent(raw, replying) || (topic !== undefined && isFollowUp(raw));
 
+export const BROWSE_CAPABILITY = /^\s*(?:can|do) you (?:browse|search|look up)(?:\s+(?:the )?(?:web|internet|online))?\s*[?.!]*\s*$/i;
+
 export function isOperational(raw: string, names: string[] = [], replying = false): boolean {
   const text = plain(raw);
   if (asksToAct(text, names)) return true;
@@ -192,7 +194,7 @@ export function mayAct(raw: string, names: string[] = []): boolean {
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, NOT_OBJECT_WORD, EXPLAINING_VERB, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
+  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, NOT_OBJECT_WORD, EXPLAINING_VERB, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT, BROWSE_CAPABILITY].map(String),
   String(terms), [...STOP].sort().join(" "),
   ...[LAST_30, LAST_30_ASK, WHATS_NEW].map(String), [...FRAME].sort().join(" "), ...[last30Topic].map(String),
   ...[explains, governsBriefing, nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
