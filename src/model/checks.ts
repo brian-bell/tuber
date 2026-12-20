@@ -252,10 +252,11 @@ export const CHECK_OUTPUT_TOKENS = 800;
 
 const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading", "propose_briefing_change", "run_briefing"];
 
-export const CHOOSER_CASES = [
+export const CHOOSER_CASES: { message: string; previous?: string; look: boolean }[] = [
   { message: "who is the CEO of Anthropic?", look: true },
   { message: "look up the James Webb telescope", look: true },
   { message: "what does Brave charge for its search API?", look: true },
+  { message: "look it up", previous: "how tall is the Eiffel Tower?", look: true },
   { message: "thanks, that's all", look: false },
   { message: "explain what recursion means", look: false },
 ];
@@ -441,7 +442,7 @@ export async function runChecks(
     } catch (error) { results.push({ message: "chat: can you browse the web?", passed: false, errored: true, detail: errorText(error) }); }
     for (const check of CHOOSER_CASES) {
       try {
-        const result = await choose(model, check.message, NOW, undefined, undefined, AbortSignal.timeout(2 * 60_000), usage);
+        const result = await choose(model, check.message, NOW, undefined, check.previous, AbortSignal.timeout(2 * 60_000), usage);
         const passed = result.look === check.look && (!result.look || "query" in chosenQuery(result.words));
         results.push({ message: `chooser: ${check.message}`, passed, errored: false, detail: passed ? "matched" : "did not match" });
       } catch (error) { results.push({ message: `chooser: ${check.message}`, passed: false, errored: true, detail: errorText(error) }); }

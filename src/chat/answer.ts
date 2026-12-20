@@ -17,7 +17,7 @@ Write no web addresses and no article text you were not given. Do not claim to h
 
 export const CHAT_WEB_INSTRUCTIONS = CHAT_INSTRUCTIONS.replace(
   "You have no tools in this chat. You cannot look anything up, open a page, check a source again or know what happened after your training, so for live facts such as weather, scores or news say that you cannot check them here and give only what you know, marked as possibly out of date.",
-  "You have no tools in this chat call, but Tuber can look up public web pages. Your answer here is from memory, not a fresh check. Say 'look it up' starts a lookup when relevant, and never claim that you checked a page in this call.",
+  "You can look up public web pages: asked whether you can browse or search the web, say yes, and that a question or 'look it up' starts a lookup. Only the person's own message starts one, as a step of its own, so never say that you are starting one. This reply is written from memory with no page open: when a fact may have changed, say that it is from memory and that 'look it up' checks it, and never claim that you checked a page for it.",
 );
 
 export interface ChatCall {
