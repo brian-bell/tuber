@@ -24,6 +24,7 @@ import { browserFetch, type Page } from "../src/repair/browser.js";
 import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
 import { calls, says } from "./models.js";
 import { fixture } from "./recorded.js";
+import { journal, receipts } from "./journal.js";
 
 // Intent: the approved plan's part "Answer current questions from public sources", from the owner's ask that
 // the chat "work like any LLM chat with a running context ... ask about the weather, or a soccer game, or some
@@ -1421,4 +1422,51 @@ test("an observation stamped after the time the page was fetched fails the page;
   assert.ok(readHtml(stamped("18 Dec 2:54 pm EST"), at("2026-12-18T20:00:00Z")).passages.length > 0);
   assert.throws(() => readHtml(stamped("Dec 18, 2026 11:00 PM UTC"), at("2026-12-18T20:00:00Z")), /dates its readings after/);
   assert.ok(readHtml("<html><body><p>Tonight: Mostly cloudy, with a low around 39. A chance of rain on Saturday.</p></body></html>", at("2026-12-18T20:00:00Z")).passages.length > 0);
+});
+
+// Intent: TUBE-86's receipts: a slow answer is a reply to its own update, so its send, or its dropping, is receipted under that update's number.
+test("a slow lookup's answer is receipted as a late send under its own update, and one dropped by /new sends nothing late", async () => {
+  const w = world();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  w.pages.set(NWS, async () => {
+    await held;
+    return pageAt(NWS, NWS_HTML);
+  });
+  w.reader.answer = (evidence) => answers(claim("Boston Logan is Fair at 44°F.", idOf(evidence, "44°F"), idOf(evidence, "Last update")));
+
+  const asked = w.chat.says("what's the weather in Boston right now?");
+  const lines = await journal(async () => {
+    await w.bot.handle(asked);
+    release();
+    await w.bot.idle();
+  });
+  assert.deepEqual(
+    receipts(lines).map((line) => line.replace(/ update=\d+/, "")),
+    [
+      "tuber_chat event=received route=free",
+      "tuber_chat event=send result=accepted timing=immediate",
+      "tuber_chat event=send result=accepted timing=late",
+      "tuber_chat event=end result=replied replies=2 failed=0",
+    ],
+  );
+  assert.ok(receipts(lines).every((line) => line.includes(` update=${asked.update_id}`)));
+
+  const dropped = world();
+  let free!: () => void;
+  dropped.pages.set(NWS, async () => {
+    await new Promise<void>((resolve) => (free = resolve));
+    return pageAt(NWS, NWS_HTML);
+  });
+  dropped.reader.answer = (evidence) => answers(claim("Boston has a high near 40.", idOf(evidence, "high near 40")));
+  const question = dropped.chat.says("what's the weather in Boston right now?");
+  const quiet = await journal(async () => {
+    await dropped.bot.handle(question);
+    await dropped.bot.handle(dropped.chat.says("/new"));
+    free();
+    await dropped.bot.idle();
+  });
+  const mine = receipts(quiet).filter((line) => line.includes(` update=${question.update_id}`)).map((line) => line.replace(/ update=\d+/, ""));
+  assert.deepEqual(mine, ["tuber_chat event=received route=free", "tuber_chat event=send result=accepted timing=immediate", "tuber_chat event=end result=replied replies=1 failed=0"]);
+  assert.doesNotMatch(receipts(quiet).join("\n"), /Boston|weather|forecast\.weather\.gov/);
 });

@@ -779,3 +779,28 @@ journalctl -u tuber-sweep    # the newsletter sweeps
 journalctl -u tuber-videos   # the saved-video sweeps
 journalctl -u tuber-brief    # the briefings
 ```
+
+### Tracing a missing Telegram reply
+
+Tuber keeps no chat log. For each Telegram update the service journal gets a few
+`tuber_chat` lines, joined by the update's number, with the time from journald:
+
+```
+journalctl -u 'tuber.service' --since '30 minutes ago' --grep '^tuber_chat '
+```
+
+- `event=received route=… [reason=…]` is written before a build is admitted or the
+  cursor moves. `route` is `ignored`, `unhandled`, a command such as `help` or `free`, or
+  `build_start` and its kin. `reason` is `not_owner`, `not_private`, `no_message`,
+  `build_off`, `forwarded`, `too_long` or `malformed`.
+- `event=admission reason=…` is the build service's decision: `queued`, `replayed`,
+  `replayed_ended`, `queue_full`, `pilot_used`, `pilot_expired`, `cancelled`,
+  `cancel_unknown`, `cancel_ended` or `error`.
+- `event=cursor result=advanced` says the saved cursor passed the update.
+- `event=send result=accepted|failed timing=immediate|late` is one send to Telegram,
+  `late` once the update's own handling had ended (a lookup's answer).
+- `event=end result=replied|send_failed|no_reply replies=N failed=N` closes the update
+  when its handling and any slow answer it started are over.
+
+No sender or chat id, name, message text, link, prompt, secret or error text is written.
+An update with `received` and no `end` was still running or the service stopped first.

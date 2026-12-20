@@ -13,6 +13,7 @@ import type { Mailbox } from "./gmail.js";
 import { formatImport, type Importer } from "./importer.js";
 import type { BriefingSnapshot, Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
+import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission } from "./receipt.js";
 import { chatTurn } from "./chat/answer.js";
 import { factsReply, savedFacts } from "./chat/facts.js";
 import { pickOffered, render, select, terms } from "./chat/context.js";
@@ -135,7 +136,12 @@ export class Bot {
   private readonly offered = new Map<number, NonNullable<Bot["which"]>>();
   private which: { chatId: number; text: string; guard: Guard; options: { id: string; label: string; url: string | undefined; words: string[] }[] } | undefined;
 
-  constructor(private readonly deps: BotDeps) {
+  private readonly deps: BotDeps;
+
+  constructor(given: BotDeps) {
+    // Every send is receipted against the update whose handling made it.
+    const deps = { ...given, chat: traceChat(given.chat) };
+    this.deps = deps;
     const { config, ledger, chat, ownerId, web } = deps;
     this.disk = new ChatMemory(ledger.database);
     this.memory = config.chatMemory === "ram" ? ChatMemory.ram() : this.disk;
@@ -174,7 +180,48 @@ export class Bot {
   }
 
   // Resolves once the message is handled; the caller need not wait.
-  handle(update: TelegramUpdate, intake: string | undefined = this.admit(update)): Promise<void> {
+  handle(update: TelegramUpdate, intake?: string): Promise<void> {
+    const started = currentTrace();
+    const trace = started ?? this.receive(update);
+    return withTrace(trace, () => {
+      const done = this.handleUpdate(update, intake ?? this.admit(update));
+      // The update's own handling is over; a slow answer it started holds the trace open until it has ended.
+      const settled = done.finally(() => trace.settle());
+      // Listening ends only once the receipt that closes the update has been written.
+      this.running.add(settled);
+      return settled.finally(() => this.running.delete(settled));
+    });
+  }
+
+  // The first journal line of an update, written before anything is admitted or any cursor moves.
+  receive(update: TelegramUpdate): Trace {
+    const { route, reason } = this.route(update);
+    receipt("received", update.update_id, { route, ...(reason ? { reason } : {}) });
+    return new Trace(update.update_id);
+  }
+
+  // What the update will be, in fixed words, from its shape alone: nothing is read for its meaning and nothing is changed.
+  private route(update: TelegramUpdate): { route: string; reason?: string } {
+    const message = update.message;
+    if (!message) return { route: "unhandled", reason: "no_message" };
+    if (message.chat.type !== "private") return { route: "ignored", reason: "not_private" };
+    if (message.from?.id !== this.deps.ownerId) return { route: "ignored", reason: "not_owner" };
+    const command = this.typedCommand(message);
+    if (command.kind === "build") {
+      const route = `build_${command.action}`;
+      if (!this.deps.build) return { route, reason: "build_off" };
+      if (command.action === "forwarded") return { route, reason: "forwarded" };
+      if (command.action === "long") return { route, reason: "too_long" };
+      if (command.action === "usage") return { route, reason: "malformed" };
+      return { route };
+    }
+    if (command.kind === "skill") return command.action === "forwarded" ? { route: "skill", reason: "forwarded" } : { route: "skill" };
+    if (command.kind === "brief") return command.brief.action === "forwarded" ? { route: "brief", reason: "forwarded" } : { route: "brief" };
+    if ((command.kind === "free" || command.kind === "delete") && command.typed === false) return { route: command.kind, reason: "forwarded" };
+    return { route: command.kind };
+  }
+
+  private handleUpdate(update: TelegramUpdate, intake: string | undefined): Promise<void> {
     const message = update.message;
     if (!message) return Promise.resolve();
     // A stranger, or any group, gets no answer at all.
@@ -352,14 +399,15 @@ export class Bot {
     if (!message || !service || message.chat.type !== "private" || message.from?.id !== this.deps.ownerId) return undefined;
     const command = this.typedCommand(message);
     if (command.kind !== "build") return undefined;
-    if (command.action === "cancel") return service.cancel(command.id, this.deps.ownerId);
+    const seen = (reason: Admission) => receipt("admission", update.update_id, { reason });
+    if (command.action === "cancel") return service.cancel(command.id, this.deps.ownerId, seen);
     if (command.action !== "start") return undefined;
     return service.submit({
       source: `telegram:${this.deps.config.telegramToken?.split(":")[0] ?? ""}:${update.update_id}`,
       ownerId: this.deps.ownerId,
       chatId: message.chat.id,
       ask: command.ask,
-    });
+    }, seen);
   }
 
   // The owner reads the whole patch, and only once its last message was sent is it recorded as shown.
@@ -383,7 +431,8 @@ export class Bot {
     const sent = this.deps.chat.sendMessage(chatId, told, { plain: true });
     if (!begin) return void (await sent);
     await sent.catch((err) => log(`could not tell the owner publishing started: ${errorText(err)}`));
-    const done = begin();
+    const release = currentTrace()?.hold() ?? (() => {});
+    const done = begin().finally(release);
     this.running.add(done);
     void done.finally(() => this.running.delete(done));
   }
@@ -538,6 +587,8 @@ export class Bot {
     const deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The lookup passed its deadline", "TimeoutError")), this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs);
     const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
     const chatId = message.chat.id;
+    // Its answer comes after the update was handled: the update's receipts end when it has been sent or dropped.
+    const release = currentTrace()?.hold() ?? (() => {});
     const done = (async () => {
       let reply: string;
       let facts: string[] = [];
@@ -580,6 +631,7 @@ export class Bot {
       .finally(() => {
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
+        release();
       });
     this.running.add(done);
     void done.finally(() => this.running.delete(done));
@@ -748,11 +800,22 @@ export class Bot {
           // whose effect was not written; a failure here polls the update again.
           // Then the cursor, before handling: a crash must not replay a "yes"
           // after restart.
-          const intake = this.admit(update);
-          // The live offset moves only once the saved cursor has.
-          this.deps.ledger.setSetting(cursor, String(update.update_id + 1));
-          offset = update.update_id + 1;
-          void this.handle(update, intake);
+          // Its first receipt is written before either, so an update that never gets further still shows it arrived.
+          const trace = this.receive(update);
+          withTrace(trace, () => {
+            let intake: string | undefined;
+            try {
+              intake = this.admit(update);
+            } catch (err) {
+              receipt("admission", update.update_id, { reason: "error" });
+              throw err;
+            }
+            // The live offset moves only once the saved cursor has.
+            this.deps.ledger.setSetting(cursor, String(update.update_id + 1));
+            offset = update.update_id + 1;
+            receipt("cursor", update.update_id, { result: "advanced" });
+            void this.handle(update, intake);
+          });
         }
         pause = 1_000;
       } catch (err) {
