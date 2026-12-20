@@ -1,0 +1,52 @@
+[Unit]
+Description=Tuber's 30-day engine, for one topic
+CollectMode=inactive-or-failed
+# The one way out is the proxy's socket, so the unit is not started without it.
+Requires=tuber-last30-net.socket
+After=tuber-last30-net.socket
+
+[Service]
+# An account of its own: it owns no file and shares nothing with the agent, the browser or the skill runner.
+User=tuber-last30
+ExecStart=/opt/tuber/node/bin/node --disable-warning=ExperimentalWarning --max-old-space-size=96 /opt/tuber/live/current/dist/src/last30/engine-host.js
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+# The host stops the engine after 100 seconds; this is its backstop.
+RuntimeMaxSec=125
+MemoryMax=512M
+MemorySwapMax=0
+TasksMax=128
+LimitNOFILE=256
+LimitCORE=0
+
+# The engine is about 128,000 lines of outside Python. It sees an empty root holding only the system's own programs,
+# the pinned engine and the programs node needs, so no file or socket of the agent or any other service exists for it,
+# and it holds no key. Its network is a private one with only a loopback: the one thing outside it that it can reach is the
+# proxy's socket, bound in below, which opens port 443 of five fixed hosts and nothing else.
+TemporaryFileSystem=/:ro
+BindReadOnlyPaths=-/usr -/lib -/lib64 -/bin -/sbin -/etc/ld.so.cache -/etc/ssl -/etc/nsswitch.conf -/opt/tuber/node -/opt/tuber/live -/opt/tuber/releases -/opt/tuber/last30days
+BindPaths=/run/tuber-last30-net.sock
+PrivateNetwork=yes
+PrivateIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

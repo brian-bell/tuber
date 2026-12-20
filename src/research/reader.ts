@@ -140,7 +140,7 @@ const figures = (text: string): Figure[] =>
 const identifiers = (text: string) => (normal(text).match(IDENTIFIER) ?? []).map((id) => id.replace(/[.-]+$/, "").toLowerCase());
 
 // Every number, score, time, date and identifier in a claim must stand in the passages it cites, whole.
-function grounded(text: string, cited: string): boolean {
+export function grounded(text: string, cited: string): boolean {
   const figureHeld = figures(cited);
   const identifierHeld = new Set(identifiers(cited));
   // A figure with units needs a held figure with the same number and each of those units; a bare number needs only the number.

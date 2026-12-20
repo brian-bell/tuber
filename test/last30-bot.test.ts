@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { MockLanguageModelV4 } from "ai/test";
+import { Bot } from "../src/bot.js";
+import { DeleteGate } from "../src/gate.js";
+import { Importer } from "../src/importer.js";
+import { checkKey } from "../src/model/checks.js";
+import { parseSpec, type ModelSpec } from "../src/model/providers.js";
+import { parseEngineOutput } from "../src/last30/engine.js";
+import type { RunEngine } from "../src/last30/engine.js";
+import type { GoogleCalls } from "../src/videos.js";
+import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
+import { says } from "./models.js";
+import { fixture } from "./sources.js";
+
+// Intent: the approved plan's part "Answer what happened in the last 30 days from Telegram" (the owner's ask: "Integrate
+// the last 30 days skill into tuber"): only the owner's own typed message, never in a paid trial, starts a 30-day answer;
+// it is acknowledged at once, answered under its own question within 3 minutes, runs beside the queue so other messages
+// are answered meanwhile, and /new drops it.
+
+const NOW = Date.parse("2026-12-20T01:00:00.000Z");
+const spec = parseSpec("anthropic:claude-opus-5-5")!;
+const NOT_TYPED = {
+  forward_origin: { type: "user", date: 1797500000, sender_user: { id: 999, is_bot: false, first_name: "Ada" } },
+  via_bot: { id: 1234, is_bot: true, first_name: "Quotes", username: "quotes_bot" },
+};
+const youtube = JSON.parse(fixture("last30/youtube-home-assistant.json")) as { search: unknown; videos: unknown; comments: Record<string, unknown> };
+
+interface World {
+  bot: Bot;
+  chat: FakeChat;
+  model: MockLanguageModelV4;
+  engine: { asked: { topic: string; subreddits: string[] }[]; hold?: Promise<void> };
+  installed: { yes: boolean };
+  prompts: string[];
+}
+
+function world(env: NodeJS.ProcessEnv = {}): World {
+  const settings = config(env);
+  const store = ledger();
+  store.recordCheck(spec.id, checkKey(settings, spec), true, "2026-12-15T00:00:00Z");
+  const chat = new FakeChat();
+  const library = new Library();
+  const prompts: string[] = [];
+  const model = new MockLanguageModelV4({
+    doGenerate: async ({ prompt }) => {
+      const system = JSON.stringify(prompt[0]);
+      const sent = (prompt.at(-1)!.content as { text: string }[]).map((part) => part.text).join("");
+      prompts.push(sent);
+      if (system.includes("name Reddit communities")) return says('{"subreddits": ["homeassistant"]}');
+      if (system.includes("summarize what happened")) {
+        const number = /^\[(\d+)\] .*Critical security update in Home Assistant 2026\.12\.2/m.exec(sent)![1];
+        return says(JSON.stringify({ lead: { text: "Home Assistant 2026.12.2, a critical security update, came out in December.", cites: [Number(number)] }, claims: [] }));
+      }
+      return says("Chat reply.");
+    },
+  });
+  const engine: World["engine"] = { asked: [] };
+  const run: RunEngine = async (request) => {
+    engine.asked.push(request);
+    await engine.hold;
+    return parseEngineOutput(fixture("last30/engine-home-assistant.json"), NOW);
+  };
+  const installed = { yes: true };
+  const google: GoogleCalls = {
+    call: async <T>(url: string) => {
+      const path = new URL(url).pathname;
+      return (path.endsWith("/search") ? youtube.search : path.endsWith("/videos") ? youtube.videos : { items: [] }) as T;
+    },
+  };
+  const feed = (async (input: string | URL | Request) => new Response(String(input).startsWith("https://news.google.com/") ? fixture("last30/google-news-home-assistant.xml") : fixture("last30/bing-news-home-assistant.xml"))) as typeof fetch;
+  const bot = new Bot({
+    config: settings,
+    chat,
+    client: library,
+    importer: new Importer(library, store, { baseUrl: settings.readingLiteUrl, sleep: async () => {} }),
+    gate: new DeleteGate(library, store, settings.readingLiteUrl, () => NOW),
+    ledger: store,
+    ownerId: OWNER,
+    modelFor: (_spec: ModelSpec) => ({ model, reasoning: "low" }),
+    now: () => NOW,
+    last30: { engine: run, installed: () => installed.yes, fetch: feed, google },
+  });
+  return { bot, chat, model, engine, installed, prompts };
+}
+
+test("a typed /last30days is acknowledged at once and answered under its own question with fetched links", async () => {
+  const w = world();
+  const update = w.chat.says("/last30days home assistant");
+  await w.bot.handle(update);
+  assert.match(w.chat.texts[0]!, /^Researching the last 30 days of that\./);
+  await w.bot.idle();
+  assert.equal(w.chat.sent.length, 2);
+  const answer = w.chat.sent[1]!;
+  assert.equal(answer.replyTo, update.message!.message_id);
+  assert.match(answer.text, /^Last 30 days: home assistant\n\nHome Assistant 2026\.12\.2/);
+  assert.match(answer.text, /https:\/\/www\.home-assistant\.io\/blog\/2026\/12\/11\/critical-security-update-in-home-assistant-2026-12-2\//);
+  assert.deepEqual(w.engine.asked, [{ topic: "home assistant", subreddits: ["homeassistant"] }]);
+});
+
+test("the same question in plain words is answered the same way, and one that names no period is not", async () => {
+  const w = world();
+  await w.bot.handle(w.chat.says("What happened with Home Assistant in the last 30 days?"));
+  await w.bot.idle();
+  assert.equal(w.chat.sent.length, 2);
+  assert.deepEqual(w.engine.asked, [{ topic: "home assistant", subreddits: ["homeassistant"] }]);
+  await w.bot.handle(w.chat.says("what happened with Home Assistant?"));
+  await w.bot.idle();
+  assert.equal(w.engine.asked.length, 1);
+});
+
+test("a forwarded or inline-bot message starts nothing", async () => {
+  for (const [mark, value] of Object.entries(NOT_TYPED)) {
+    const w = world();
+    const update = w.chat.says("/last30days home assistant");
+    Object.assign(update.message!, { [mark]: value });
+    await w.bot.handle(update);
+    await w.bot.idle();
+    assert.equal(w.chat.sent.length, 1, mark);
+    assert.match(w.chat.texts[0]!, /starts only from a message you type yourself/, mark);
+    assert.deepEqual(w.engine.asked, [], mark);
+    assert.equal(w.prompts.length, 0, mark);
+  }
+});
+
+test("off, a paid trial, a missing engine, no topic and a topic with an email address each answer once and start nothing", async () => {
+  const cases: [NodeJS.ProcessEnv, string, RegExp, boolean?][] = [
+    [{ TUBER_LAST30DAYS: "off" }, "/last30days rust", /off on this install/],
+    [{ TUBER_TRIAL: "on" }, "/last30days rust", /not run in a paid trial/],
+    [{}, "/last30days rust", /engine is not installed/, false],
+    [{}, "/last30days", /Which topic\?/],
+    [{}, "/last30days rust for dana@example.com", /email address/],
+  ];
+  for (const [env, text, expected, installed] of cases) {
+    const w = world(env);
+    w.installed.yes = installed ?? true;
+    await w.bot.handle(w.chat.says(text));
+    await w.bot.idle();
+    assert.equal(w.chat.sent.length, 1, text);
+    assert.match(w.chat.texts[0]!, expected, text);
+    assert.deepEqual(w.engine.asked, [], text);
+    assert.ok(w.prompts.every((sent) => !sent.includes("dana@example.com")), text);
+  }
+});
+
+test("while a 30-day question runs, another message is answered at once and a second question waits its turn", async () => {
+  const w = world();
+  let release!: () => void;
+  w.engine.hold = new Promise<void>((resolve) => (release = resolve));
+  await w.bot.handle(w.chat.says("/last30days home assistant"));
+  await w.bot.handle(w.chat.says("status"));
+  assert.match(w.chat.texts[1]!, /^tuber /);
+  await w.bot.handle(w.chat.says("/last30days rust"));
+  assert.match(w.chat.texts[2]!, /still looking something up/);
+  release();
+  await w.bot.idle();
+  assert.equal(w.chat.sent.length, 4);
+  assert.match(w.chat.texts[3]!, /^Last 30 days: home assistant/);
+});
+
+test("/new while a 30-day question runs drops its answer", async () => {
+  const w = world();
+  let release!: () => void;
+  w.engine.hold = new Promise<void>((resolve) => (release = resolve));
+  await w.bot.handle(w.chat.says("/last30days home assistant"));
+  await w.bot.handle(w.chat.says("/new"));
+  const before = w.chat.sent.length;
+  release();
+  await w.bot.idle();
+  assert.equal(w.chat.sent.length, before);
+});

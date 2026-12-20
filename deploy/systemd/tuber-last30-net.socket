@@ -1,0 +1,11 @@
+[Unit]
+Description=The 30-day engine's one way out, a proxy to five fixed hosts
+
+[Socket]
+ListenStream=/run/tuber-last30-net.sock
+SocketUser=root
+SocketGroup=tuber-last30
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

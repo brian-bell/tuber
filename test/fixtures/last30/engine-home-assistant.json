@@ -1,0 +1,731 @@
+{
+  "clusters": [
+    {
+      "engagement_total": 303,
+      "sources": [
+        "hackernews",
+        "reddit"
+      ],
+      "summary": "Related discussion on the underlying orjson bug: https://news.ycombinator.com/item?id=50837317 Have to say, Home Assistant is perhaps the easiest software I know of to upgrade.  I click a button in settings, it takes a backup, and then it upgrades.  Never had a problem so far.\nThe update page even links to a release announcement that details what's changed.  It's like living in the 1990s agai... * https://www.nabucasa.com/news/2026-12-10-remote-access-secur...\n* https://www.home-assistant.io/blog/2026/12/11/critical-secur...",
+      "title": "Critical security update in Home Assistant 2026.12.2"
+    },
+    {
+      "engagement_total": 739,
+      "sources": [
+        "hackernews"
+      ],
+      "summary": "Here's an example of how crazy expensive health insurance is these days: If you and spouse are both 64 years old, then this [1] Bronze plan costs $49,933 annually. But wait, the insurance doesn't pay for anything other than doctor office visits until you hit your deductible, which is an additional $... An effective ceiling on individual earnings and redistribution of the rest (possibly per capita to localities and then by referendum). Genuinely: we can't go on like this. And at a high-enough level, such an effective cap doesn't stunt innovation and ambition, it just stops perverse incentives to ch... Perhaps a naive question, but even if the CEOs were paid $0 and all it was given back to each...",
+      "title": "As medical bills crush Americans, healthcare CEOs take home $4.3B"
+    },
+    {
+      "engagement_total": 35,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "So, this is probably one of the most useless automations I've made in Home Assistant, but it's also one of my favourites.\n\nIf you've watched \\*The Middle\\*, you'll probably remember Brick Heck randomly going \"WHOOP!\" for absolutely no reason.\n\nSomehow i got the idea to make my Google speaker randomly go whoop. So i went on youtube, found a clip containing the whoop, and cut out the audio. A little",
+      "title": "I made Home Assistant randomly shout Brick Heck's \"WHOOP!\" from The Middle around my house"
+    },
+    {
+      "engagement_total": 181,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "I have been putting off buying a robot mower because none of them have acceptable local control to me. This is great! \n\nI had to make support for my roomba myself, lol Great work!! I\u2019ll be testing this after winter. If you are doing any sort of reverse engineering and hardware hacking these days and are refusing to use any AI on some sort of moral principle, that's like a carpenter refusing to use any power tools.\n\nYou'll get it done taking ten times as long, and your only benefit will be an inflated ego and a sense of moral superiority. And for all that some projects will just not be possible.",
+      "title": "Inverters, vacuum, washer, and now the mower: my Dreame A1 Pro is fully local in Home Assistant"
+    },
+    {
+      "engagement_total": 72,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Why is HUE so ridiculously expensive ? Any chance of Philips Hue joining the Open Home Foundation's \"Works with Home Assistant\" (WWHA) partnership program? https://works-with.home-assistant.io Did you only come on here to advertise your new product? Be honest.",
+      "title": "I'm George Yianni, the CTO and Co-founder of Philips Hue. We\u2019ve been building smart home solutions for the last 15 years and recently launched a new way to create powerful local automations with Custom AI automations. Ask me anything about Smart Lights and using AI to automate your smart home"
+    },
+    {
+      "engagement_total": 311,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Thats really neat. Cool idea for repurposing old TVs. Also congrats on having a home with a basement theater. thanks, yea tvs were sitting around, just some old crappy rca's but they matched so they worked great We have basically the same but using fullykiosk and Posterr on our Kitchen tablet.    \nWhen nothing's playing then it shows a mix of what's new in the library and older stuff that's available to screen\n\nIntegrated with HA so the screens only show when there's movement nearby",
+      "title": "Built a basement movie theater automation in Home Assistant, with old TVs as \"Now Showing\" posters"
+    },
+    {
+      "engagement_total": 554,
+      "sources": [
+        "hackernews"
+      ],
+      "summary": "> I\u2019m not trying to single out any specific application here Bad behaviors ought to be called out. It's Figma. Edited to add a link to a video demonstrating this \"feature\", with the blue mic: https://youtu.be/ZjnmbxmmfPM?t=581 (and to get the pop up on the canvas itself click on the \"generic AI spar... I think this is a symptom of the professionalisation of product management. Previously people would really care about the products they developed and the starting point for any decision was how to help the user complete their task as easily as possibly. Now the starting point is engagment, growth, r... > Every product feature is a story about the organization that shipped it. It\u2019s a story about the...",
+      "title": "No home"
+    },
+    {
+      "engagement_total": 127,
+      "sources": [
+        "hackernews",
+        "reddit"
+      ],
+      "summary": "There\u2019s an add-on called Roommind that I\u2019ve been using that does some of this, but seems to expect per-room heating with radiators or mini splits. Interesting! There's a lot of integrations that do all that. Probably the most valuable thing I've gotten out of HA is precise historical data of weather, electric usage and oil usage. It showed that recovery costs were consistently higher than maintaining temperatures up to about 18 hours of setback time. So I save money by simply not doing any of that. I have something similar but my goals are very different. I live in San Jose and am primarily using heat pumps to heat my house. So i have a whole house temperature model on...",
+      "title": "I've been building a self-learning \"HVAC brain\" in Home Assistant. Is anyone else doing something like this?"
+    },
+    {
+      "engagement_total": 23,
+      "sources": [
+        "hackernews",
+        "reddit"
+      ],
+      "summary": "Hi all, I'm the developer of DrivePulse, an OBD2 app I build on my own. A couple of weeks ago I posted here about my car sending a report to Home Assistant when a trip ends, and your replies gave me a lot to work on.\n\n  \nQuick update. Works with OBDLink MX+ on iPhone (Apple MFi approved). Before the last update MX+ owners on iPhone were left out, because the app only paired with Bluetooth LE adapt",
+      "title": "My car reports to Home Assistant now work with OBDLink MX+ on iPhone too"
+    },
+    {
+      "engagement_total": 111,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Turning every widget into a physical screen is next level dashboarding. I was always a fan of the old Mac widgets so having a tangible facsimile is really cool.   \n\n\nhttps://i.redd.it/3sleowyhx28i1.jpeg I have one question. What wire do you use to wrap the wire wrapping wire?",
+      "title": "I turned my Skadis board into a live Home Assistant dashboard"
+    },
+    {
+      "engagement_total": 314,
+      "sources": [
+        "hackernews",
+        "reddit"
+      ],
+      "summary": "I Upgraded My Home Network to 10 Gb/s for 8 Gb/s Internet",
+      "title": "I Upgraded My Home Network to 10 Gb/s for 8 Gb/s Internet"
+    },
+    {
+      "engagement_total": 336,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "**To-do lists** have been the most requested feature for my calendar card for a long time, and I've added them in v7. I took my time with them because I wanted the lists to work on a small card just as well as on a wall tablet.\n\nTo-dos now have a **view of their own**. You can use it as a small card with only your lists, next to a separate calendar card if you like. Or keep everything on one card,",
+      "title": "Calendar Card Pro v7 is out: your Home Assistant to-do lists next to your calendar events"
+    },
+    {
+      "engagement_total": 883,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Did the same with frigate for the recognition of either my cat or intruder to then turn on a sprinkler. All was going well until the intruder stopped caring about getting wet so came in anyway.\n\nI've updated it to now play a recording of me shouting Shoo then a dog barking noise I found on Spotify - works perfectly (but my wife thinks I've gone mental) Your mental health is perfectly fine and rock stable\ud83d\udc4c\ud83d\ude0e ![gif](giphy|9yWpTngwnLgbJ9XGub)",
+      "title": "I built an automated cat flap defense system using Home Assistant and Machine Learning"
+    },
+    {
+      "engagement_total": 7,
+      "sources": [
+        "hackernews"
+      ],
+      "summary": "Show HN: Tactwell \u2013 Open-source Home Assistant that runs on your Windows PC \"open-source JARVIS\" I wanted a JARVIS for my first home I bought as a 31-year-old army veteran. I was starting my own personal training company, applying to part time jobs in the meanitime, wanted security, music, my garmin data, all in one place so that one assistant can handle the small stuff so I could focus on what really matters. It's in beta right now but my idea was to start locally, you decide what stays on your own personal computer and choose the name and look of your personal assistant. My personal one is BASIL and",
+      "title": "Show HN: Tactwell \u2013 Open-source Home Assistant that runs on your Windows PC"
+    },
+    {
+      "engagement_total": 479,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "I've played with a few voice assistant devices for Home Assistant, and I always assumed e-ink would be a terrible screen for one. Slow, flashing, clunky.\n\nThen I tried it on the Zectrix Note 4, a small e-ink note from AliExpress ($75, ESP32-S3, mic, speaker, battery). The panel supports partial refresh, so only the part that changes gets redrawn. No full-screen black and white flash every time.\n\nT",
+      "title": "I was sure e-ink would be too slow for a voice assistant. I was wrong."
+    },
+    {
+      "engagement_total": 211,
+      "sources": [
+        "hackernews"
+      ],
+      "summary": "Extracting Smart Home Device Firmware with Electromagnetic Fault Injection",
+      "title": "Extracting Smart Home Device Firmware with Electromagnetic Fault Injection"
+    },
+    {
+      "engagement_total": 7,
+      "sources": [
+        "hackernews"
+      ],
+      "summary": "An ESP32, a $4 motor, and I've got a smart window shade in Home Assistant",
+      "title": "An ESP32, a $4 motor, and I've got a smart window shade in Home Assistant"
+    },
+    {
+      "engagement_total": 19,
+      "sources": [
+        "github"
+      ],
+      "summary": "PR merged 2026-12-11. Diff: https://github.com/home-assistant/core/compare/2026.12.1...2026.12.2\r\n\r\nChangelog: https://github.com/home-assistant/core/releases/tag/2026.12.2\r\n\r\n<!--\r\n^ Please summarise the changes you have done and explain why they are necessary here ^\r\n\r\nFor package updates please link to a changelog or",
+      "title": "home-assistant: 2026.12.1 -> 2026.12.2"
+    },
+    {
+      "engagement_total": 3,
+      "sources": [
+        "hackernews"
+      ],
+      "summary": "Migrating My Home Assistant Instance from HAOS to NixOS (On Proxmox)",
+      "title": "Migrating My Home Assistant Instance from HAOS to NixOS (On Proxmox)"
+    },
+    {
+      "engagement_total": 16,
+      "sources": [
+        "github"
+      ],
+      "summary": "Issue. ### The problem\n\nSince updating to Home Assistant 2026.12.0, actions are no longer working. Nothing happens when clicking the button.\n\n### What version of Paper Buttons Row has the issue?\n\n2.3.1\n\n### What version of Home Assistant are you running?\n\n2026.12.0\n\n### What version of the Frontend are you",
+      "title": "Actions have not been working since Home Assistant 2026.12.0"
+    },
+    {
+      "engagement_total": 15,
+      "sources": [
+        "github"
+      ],
+      "summary": "Issue. ### The problem\n\n## Description\n\nAfter upgrading Home Assistant to version 2026.12, I started receiving repeated JavaScript errors related to `lovelace-paper-buttons-row`.\n\nThe issue was not present before the Home Assistant upgrade, and no changes were made to my existing paper-buttons-row dashboar",
+      "title": "Home Assistant 2026.12 \u2013 TypeError: this.ripple.endPress is not a function"
+    },
+    {
+      "engagement_total": 12,
+      "sources": [
+        "github"
+      ],
+      "summary": "Issue. ### Is your feature request related to a problem? Please describe\n\nHome Assistant 2026.12 introduced standard button triggers/conditions (Button pressed with number of presses, Button held with a repeat interval for dimming, Button hold ended, Button is being held). They only work for HA `event` ent",
+      "title": "[Feature request]: Expose button actions as Home Assistant standard button event types (HA 2026.12 button triggers)"
+    },
+    {
+      "engagement_total": 4,
+      "sources": [
+        "github"
+      ],
+      "summary": "Issue. ## Summary\nPlease turn on ESPHome's new wake word audio option in the Satellite1 firmware. Then Home Assistant's Voice Support app can check wake words from the Satellite1, the same way it already does for the Voice PE.\n\n### Basic example\nESPHome added this to `voice_assistant` in esphome/esphome#21",
+      "title": "Support ESPHome's wake word audio so Home Assistant's Voice Support app can check Satellite1 wake words"
+    },
+    {
+      "engagement_total": 10,
+      "sources": [
+        "hackernews"
+      ],
+      "summary": "One hard-coded secret in the Govee Home app signed everyone's session",
+      "title": "One hard-coded secret in the Govee Home app signed everyone's session"
+    },
+    {
+      "engagement_total": 4,
+      "sources": [
+        "github"
+      ],
+      "summary": "PR with no recorded merge. ### Description\nStarting with **Home Assistant 2026.12.0**, the device registry enforces strict type checking and requires `sw_version` to be a `str` rather than an `int`. Because the Vaillant API returns firmware versions as integers, Home Assistant refuses to register the devices and entities.\n\nTh",
+      "title": "Fix sw_version type for Home Assistant 2026.12 compatibility"
+    },
+    {
+      "engagement_total": 6,
+      "sources": [
+        "github"
+      ],
+      "summary": "Issue. ### Describe the bug\n\nSince Home Assistant 2026.12.0, the official M\u00e9t\u00e9o-France integration (`meteo_france`) changed the weather alert sensor (`sensor.<dept>_weather_alert`) to `device_class: enum` with lowercase English states (`green`, `yellow`, `orange`, `red`) instead of French strings (`Vert`,",
+      "title": "[M\u00e9t\u00e9o-France] Home Assistant 2026.12 enum states (\"green\"/\"yellow\"/\"orange\"/\"red\") break meteofrance integration"
+    },
+    {
+      "engagement_total": 7,
+      "sources": [
+        "github"
+      ],
+      "summary": "Issue. Home Assistant 2026.12 (in beta) can check every wake word a second time on the server. It sits behind the \"Next-generation voice\" preview in Labs and uses the Voice Support app. Today only ESPHome satellites use it: `esphome/assist_satellite.py` calls `voice_support.async_verifies_wake_word`, and n",
+      "title": "Feature request: support Home Assistant 2026.12's wake word verification (Next-generation voice)"
+    },
+    {
+      "engagement_total": 6,
+      "sources": [
+        "github"
+      ],
+      "summary": "Issue. **Environment**\n- Home Assistant Core 2026.12.0 (HA OS 18.4, aarch64)\n- vaillant_vsmart: latest version available in HACS (Marketplace)\n\n**Describe the bug**\nSince upgrading to Home Assistant 2026.12.0, the integration loads but none of its entities are created (climate, water_heater, sensors, switc",
+      "title": "Entities not added on Home Assistant 2026.12: \"Device registry field sw_version must be a string, got int\""
+    },
+    {
+      "engagement_total": 4,
+      "sources": [
+        "github"
+      ],
+      "summary": "PR merged 2026-12-05. Home Assistant Core 2026.12.0 rejects the integer passed as `hw_version`, which prevents the Velux integration from loading. This change converts the KLF 200 hardware version to a string before registering the device.\n\nTested with `my_velux` 2.9.23 on Home Assistant Core 2026.12.0: the integration l",
+      "title": "Fix Velux setup on Home Assistant 2026.12"
+    }
+  ],
+  "freshness_verdicts": [],
+  "generated_at": "2026-12-20T00:20:39.244652Z",
+  "query": "Home Assistant",
+  "results": [
+    {
+      "candidate_id": "https://home-assistant.io/blog/2026/12/11/critical-security-update-in-home-assistant-2026-12-2",
+      "cluster": 0,
+      "engagement": {
+        "comments": 182,
+        "points": 286
+      },
+      "published_at": "2026-12-12",
+      "relevance_score": 0.4348,
+      "source": "hackernews",
+      "summary": "Related discussion on the underlying orjson bug: https://news.ycombinator.com/item?id=50837317 Have to say, Home Assistant is perhaps the easiest software I know of to upgrade.  I click a button in settings, it takes a backup, and then it upgrades.  Never had a problem so far.\nThe update page even links to a release announcement that details what's changed.  It's like living in the 1990s agai... * https://www.nabucasa.com/news/2026-12-10-remote-access-secur...\n* https://www.home-assistant.io/blog/2026/12/11/critical-secur...",
+      "title": "Critical security update in Home Assistant 2026.12.2",
+      "url": "https://www.home-assistant.io/blog/2026/12/11/critical-security-update-in-home-assistant-2026-12-2/"
+    },
+    {
+      "candidate_id": "https://arstechnica.com/health/2026/12/report-healthcare-ceos-made-17m-on-average-last-year-a-19-increase",
+      "cluster": 1,
+      "engagement": {
+        "comments": 739,
+        "points": 513
+      },
+      "published_at": "2026-12-13",
+      "relevance_score": 0.4209,
+      "source": "hackernews",
+      "summary": "Here's an example of how crazy expensive health insurance is these days: If you and spouse are both 64 years old, then this [1] Bronze plan costs $49,933 annually. But wait, the insurance doesn't pay for anything other than doctor office visits until you hit your deductible, which is an additional $... An effective ceiling on individual earnings and redistribution of the rest (possibly per capita to localities and then by referendum). Genuinely: we can't go on like this. And at a high-enough level, such an effective cap doesn't stunt innovation and ambition, it just stops perverse incentives to ch... Perhaps a naive question, but even if the CEOs were paid $0 and all it was given back to each...",
+      "title": "As medical bills crush Americans, healthcare CEOs take home $4.3B",
+      "url": "https://arstechnica.com/health/2026/12/report-healthcare-ceos-made-17m-on-average-last-year-a-19-increase/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1y48nsd",
+      "cluster": 2,
+      "engagement": {
+        "num_comments": 7,
+        "score": 35
+      },
+      "published_at": "2026-11-24",
+      "relevance_score": 0.4164,
+      "source": "reddit",
+      "summary": "So, this is probably one of the most useless automations I've made in Home Assistant, but it's also one of my favourites.\n\nIf you've watched \\*The Middle\\*, you'll probably remember Brick Heck randomly going \"WHOOP!\" for absolutely no reason.\n\nSomehow i got the idea to make my Google speaker randomly go whoop. So i went on youtube, found a clip containing the whoop, and cut out the audio. A little",
+      "title": "I made Home Assistant randomly shout Brick Heck's \"WHOOP!\" from The Middle around my house",
+      "url": "https://www.reddit.com/r/homeautomation/comments/1y48nsd/i_made_home_assistant_randomly_shout_brick_hecks/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1yk1q2j",
+      "cluster": 3,
+      "engagement": {
+        "num_comments": 20,
+        "score": 181
+      },
+      "published_at": "2026-12-13",
+      "relevance_score": 0.4055,
+      "source": "reddit",
+      "summary": "I have been putting off buying a robot mower because none of them have acceptable local control to me. This is great! \n\nI had to make support for my roomba myself, lol Great work!! I\u2019ll be testing this after winter. If you are doing any sort of reverse engineering and hardware hacking these days and are refusing to use any AI on some sort of moral principle, that's like a carpenter refusing to use any power tools.\n\nYou'll get it done taking ten times as long, and your only benefit will be an inflated ego and a sense of moral superiority. And for all that some projects will just not be possible.",
+      "title": "Inverters, vacuum, washer, and now the mower: my Dreame A1 Pro is fully local in Home Assistant",
+      "url": "https://www.reddit.com/r/homeassistant/comments/1yk1q2j/inverters_vacuum_washer_and_now_the_mower_my/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1yabm7e",
+      "cluster": 4,
+      "engagement": {
+        "num_comments": 137,
+        "score": 72
+      },
+      "published_at": "2026-12-01",
+      "relevance_score": 0.3834,
+      "source": "reddit",
+      "summary": "Why is HUE so ridiculously expensive ? Any chance of Philips Hue joining the Open Home Foundation's \"Works with Home Assistant\" (WWHA) partnership program? https://works-with.home-assistant.io Did you only come on here to advertise your new product? Be honest.",
+      "title": "I'm George Yianni, the CTO and Co-founder of Philips Hue. We\u2019ve been building smart home solutions for the last 15 years and recently launched a new way to create powerful local automations with Custom AI automations. Ask me anything about Smart Lights and using AI to automate your smart home",
+      "url": "https://www.reddit.com/r/homeautomation/comments/1yabm7e/im_george_yianni_the_cto_and_cofounder_of_philips/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1ym4ygr",
+      "cluster": 8,
+      "engagement": {
+        "num_comments": 10,
+        "score": 19
+      },
+      "published_at": "2026-12-16",
+      "relevance_score": 0.3834,
+      "source": "reddit",
+      "summary": "Hi all, I'm the developer of DrivePulse, an OBD2 app I build on my own. A couple of weeks ago I posted here about my car sending a report to Home Assistant when a trip ends, and your replies gave me a lot to work on.\n\n  \nQuick update. Works with OBDLink MX+ on iPhone (Apple MFi approved). Before the last update MX+ owners on iPhone were left out, because the app only paired with Bluetooth LE adapt",
+      "title": "My car reports to Home Assistant now work with OBDLink MX+ on iPhone too",
+      "url": "https://www.reddit.com/r/homeautomation/comments/1ym4ygr/my_car_reports_to_home_assistant_now_work_with/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1ymaeaa",
+      "cluster": 5,
+      "engagement": {
+        "num_comments": 36,
+        "score": 311
+      },
+      "published_at": "2026-12-16",
+      "relevance_score": 0.3804,
+      "source": "reddit",
+      "summary": "Thats really neat. Cool idea for repurposing old TVs. Also congrats on having a home with a basement theater. thanks, yea tvs were sitting around, just some old crappy rca's but they matched so they worked great We have basically the same but using fullykiosk and Posterr on our Kitchen tablet.    \nWhen nothing's playing then it shows a mix of what's new in the library and older stuff that's available to screen\n\nIntegrated with HA so the screens only show when there's movement nearby",
+      "title": "Built a basement movie theater automation in Home Assistant, with old TVs as \"Now Showing\" posters",
+      "url": "https://www.reddit.com/r/homeassistant/comments/1ymaeaa/built_a_basement_movie_theater_automation_in_home/"
+    },
+    {
+      "candidate_id": "https://ethanmarcotte.com/wrote/no-home",
+      "cluster": 6,
+      "engagement": {
+        "comments": 221,
+        "points": 554
+      },
+      "published_at": "2026-12-14",
+      "relevance_score": 0.3751,
+      "source": "hackernews",
+      "summary": "> I\u2019m not trying to single out any specific application here Bad behaviors ought to be called out. It's Figma. Edited to add a link to a video demonstrating this \"feature\", with the blue mic: https://youtu.be/ZjnmbxmmfPM?t=581 (and to get the pop up on the canvas itself click on the \"generic AI spar... I think this is a symptom of the professionalisation of product management. Previously people would really care about the products they developed and the starting point for any decision was how to help the user complete their task as easily as possibly. Now the starting point is engagment, growth, r... > Every product feature is a story about the organization that shipped it. It\u2019s a story about the...",
+      "title": "No home",
+      "url": "https://ethanmarcotte.com/wrote/no-home/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1y6j1jo",
+      "cluster": 7,
+      "engagement": {
+        "num_comments": 58,
+        "score": 122
+      },
+      "published_at": "2026-11-27",
+      "relevance_score": 0.3685,
+      "source": "reddit",
+      "summary": "There\u2019s an add-on called Roommind that I\u2019ve been using that does some of this, but seems to expect per-room heating with radiators or mini splits. Interesting! There's a lot of integrations that do all that. Probably the most valuable thing I've gotten out of HA is precise historical data of weather, electric usage and oil usage. It showed that recovery costs were consistently higher than maintaining temperatures up to about 18 hours of setback time. So I save money by simply not doing any of that. I have something similar but my goals are very different. I live in San Jose and am primarily using heat pumps to heat my house. So i have a whole house temperature model on...",
+      "title": "I've been building a self-learning \"HVAC brain\" in Home Assistant. Is anyone else doing something like this?",
+      "url": "https://www.reddit.com/r/homeassistant/comments/1y6j1jo/ive_been_building_a_selflearning_hvac_brain_in/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1ymx8if",
+      "cluster": 9,
+      "engagement": {
+        "num_comments": 21,
+        "score": 111
+      },
+      "published_at": "2026-12-17",
+      "relevance_score": 0.3663,
+      "source": "reddit",
+      "summary": "Turning every widget into a physical screen is next level dashboarding. I was always a fan of the old Mac widgets so having a tangible facsimile is really cool.   \n\n\nhttps://i.redd.it/3sleowyhx28i1.jpeg I have one question. What wire do you use to wrap the wire wrapping wire?",
+      "title": "I turned my Skadis board into a live Home Assistant dashboard",
+      "url": "https://www.reddit.com/r/homeassistant/comments/1ymx8if/i_turned_my_skadis_board_into_a_live_home/"
+    },
+    {
+      "candidate_id": "https://louwrentius.com/i-upgraded-my-home-network-to-10-gbs-for-8-gbs-internet.html",
+      "cluster": 10,
+      "engagement": {
+        "comments": 244,
+        "points": 254
+      },
+      "published_at": "2026-12-09",
+      "relevance_score": 0.36,
+      "source": "hackernews",
+      "summary": "I Upgraded My Home Network to 10 Gb/s for 8 Gb/s Internet",
+      "title": "I Upgraded My Home Network to 10 Gb/s for 8 Gb/s Internet",
+      "url": "https://louwrentius.com/i-upgraded-my-home-network-to-10-gbs-for-8-gbs-internet.html"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1yjeo2k",
+      "cluster": 11,
+      "engagement": {
+        "num_comments": 13,
+        "score": 336
+      },
+      "published_at": "2026-12-12",
+      "relevance_score": 0.355,
+      "source": "reddit",
+      "summary": "**To-do lists** have been the most requested feature for my calendar card for a long time, and I've added them in v7. I took my time with them because I wanted the lists to work on a small card just as well as on a wall tablet.\n\nTo-dos now have a **view of their own**. You can use it as a small card with only your lists, next to a separate calendar card if you like. Or keep everything on one card,",
+      "title": "Calendar Card Pro v7 is out: your Home Assistant to-do lists next to your calendar events",
+      "url": "https://www.reddit.com/r/homeassistant/comments/1yjeo2k/calendar_card_pro_v7_is_out_your_home_assistant/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1y6xzvz",
+      "cluster": 12,
+      "engagement": {
+        "num_comments": 88,
+        "score": 883
+      },
+      "published_at": "2026-11-27",
+      "relevance_score": 0.3475,
+      "source": "reddit",
+      "summary": "Did the same with frigate for the recognition of either my cat or intruder to then turn on a sprinkler. All was going well until the intruder stopped caring about getting wet so came in anyway.\n\nI've updated it to now play a recording of me shouting Shoo then a dog barking noise I found on Spotify - works perfectly (but my wife thinks I've gone mental) Your mental health is perfectly fine and rock stable\ud83d\udc4c\ud83d\ude0e ![gif](giphy|9yWpTngwnLgbJ9XGub)",
+      "title": "I built an automated cat flap defense system using Home Assistant and Machine Learning",
+      "url": "https://www.reddit.com/r/homeassistant/comments/1y6xzvz/i_built_an_automated_cat_flap_defense_system/"
+    },
+    {
+      "candidate_id": "https://github.com/benkilcoyne10-dev/tactwell",
+      "cluster": 13,
+      "engagement": {
+        "comments": 0,
+        "points": 7
+      },
+      "published_at": "2026-12-18",
+      "relevance_score": 0.3457,
+      "source": "hackernews",
+      "summary": "Show HN: Tactwell \u2013 Open-source Home Assistant that runs on your Windows PC \"open-source JARVIS\" I wanted a JARVIS for my first home I bought as a 31-year-old army veteran. I was starting my own personal training company, applying to part time jobs in the meanitime, wanted security, music, my garmin data, all in one place so that one assistant can handle the small stuff so I could focus on what really matters. It's in beta right now but my idea was to start locally, you decide what stays on your own personal computer and choose the name and look of your personal assistant. My personal one is BASIL and",
+      "title": "Show HN: Tactwell \u2013 Open-source Home Assistant that runs on your Windows PC",
+      "url": "https://github.com/benkilcoyne10-dev/tactwell"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1ydmn3l",
+      "cluster": 14,
+      "engagement": {
+        "num_comments": 17,
+        "score": 479
+      },
+      "published_at": "2026-12-05",
+      "relevance_score": 0.3427,
+      "source": "reddit",
+      "summary": "I've played with a few voice assistant devices for Home Assistant, and I always assumed e-ink would be a terrible screen for one. Slow, flashing, clunky.\n\nThen I tried it on the Zectrix Note 4, a small e-ink note from AliExpress ($75, ESP32-S3, mic, speaker, battery). The panel supports partial refresh, so only the part that changes gets redrawn. No full-screen black and white flash every time.\n\nT",
+      "title": "I was sure e-ink would be too slow for a voice assistant. I was wrong.",
+      "url": "https://www.reddit.com/r/homeassistant/comments/1ydmn3l/i_was_sure_eink_would_be_too_slow_for_a_voice/"
+    },
+    {
+      "candidate_id": "https://home-assistant.io/blog/2026/12/02/release-202612",
+      "cluster": 8,
+      "engagement": {
+        "comments": 2,
+        "points": 4
+      },
+      "published_at": "2026-12-11",
+      "relevance_score": 0.3418,
+      "source": "hackernews",
+      "summary": "Home Assistant \u2013 Critical security update: 2026.12.2",
+      "title": "Home Assistant \u2013 Critical security update: 2026.12.2",
+      "url": "https://www.home-assistant.io/blog/2026/12/02/release-202612/"
+    },
+    {
+      "candidate_id": "https://github.com/vegantransistor/BoschSmartHome/blob/main/P2/README.md",
+      "cluster": 15,
+      "engagement": {
+        "comments": 27,
+        "points": 211
+      },
+      "published_at": "2026-12-13",
+      "relevance_score": 0.3404,
+      "source": "hackernews",
+      "summary": "Extracting Smart Home Device Firmware with Electromagnetic Fault Injection",
+      "title": "Extracting Smart Home Device Firmware with Electromagnetic Fault Injection",
+      "url": "https://github.com/vegantransistor/BoschSmartHome/blob/main/P2/README.md"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1yk0r92",
+      "cluster": 0,
+      "engagement": {
+        "num_comments": 1,
+        "score": 17
+      },
+      "published_at": "2026-12-13",
+      "relevance_score": 0.3319,
+      "source": "reddit",
+      "summary": "Update: IoT-Gateway for Home Assistant",
+      "title": "Update: IoT-Gateway for Home Assistant",
+      "url": "https://www.reddit.com/r/homeautomation/comments/1yk0r92/update_iotgateway_for_home_assistant/"
+    },
+    {
+      "candidate_id": "https://makeuseof.com/esp32-motor-smart-window-shade-home-assistant",
+      "cluster": 16,
+      "engagement": {
+        "comments": 0,
+        "points": 7
+      },
+      "published_at": "2026-12-10",
+      "relevance_score": 0.3275,
+      "source": "hackernews",
+      "summary": "An ESP32, a $4 motor, and I've got a smart window shade in Home Assistant",
+      "title": "An ESP32, a $4 motor, and I've got a smart window shade in Home Assistant",
+      "url": "https://www.makeuseof.com/esp32-motor-smart-window-shade-home-assistant/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1ydgnqo",
+      "cluster": 10,
+      "engagement": {
+        "num_comments": 36,
+        "score": 26
+      },
+      "published_at": "2026-12-05",
+      "relevance_score": 0.3246,
+      "source": "reddit",
+      "summary": "Unifi system notifies me via the app if my home network goes offline. Maybe if you put network on UPS, you'll be able to tell the difference between internet down or power down That would still trigger on both conditions: power going out would cause a network disruption too.",
+      "title": "How do you tell a power cut from an internet outage when Home Assistant goes offline?",
+      "url": "https://www.reddit.com/r/homeautomation/comments/1ydgnqo/how_do_you_tell_a_power_cut_from_an_internet/"
+    },
+    {
+      "candidate_id": "https://contributors.home-assistant.io/blog/2026/12/01/new-integrations-go-to-the-marketplace",
+      "cluster": 7,
+      "engagement": {
+        "comments": 2,
+        "points": 5
+      },
+      "published_at": "2026-12-01",
+      "relevance_score": 0.3206,
+      "source": "hackernews",
+      "summary": "Home Assistant no longer accepting new integrations",
+      "title": "Home Assistant no longer accepting new integrations",
+      "url": "https://contributors.home-assistant.io/blog/2026/12/01/new-integrations-go-to-the-marketplace/"
+    },
+    {
+      "candidate_id": "https://github.com/NixOS/nixpkgs/pull/600547",
+      "cluster": 17,
+      "engagement": {
+        "comments": 19,
+        "reactions": 6
+      },
+      "published_at": "2026-12-10",
+      "relevance_score": 0.3138,
+      "source": "github",
+      "summary": "PR merged 2026-12-11. Diff: https://github.com/home-assistant/core/compare/2026.12.1...2026.12.2\r\n\r\nChangelog: https://github.com/home-assistant/core/releases/tag/2026.12.2\r\n\r\n<!--\r\n^ Please summarise the changes you have done and explain why they are necessary here ^\r\n\r\nFor package updates please link to a changelog or",
+      "title": "home-assistant: 2026.12.1 -> 2026.12.2",
+      "url": "https://github.com/NixOS/nixpkgs/pull/600547"
+    },
+    {
+      "candidate_id": "https://assil.me/2026/12/05/migrate-home-assistant-haos-to-nixos.html",
+      "cluster": 18,
+      "engagement": {
+        "comments": 0,
+        "points": 3
+      },
+      "published_at": "2026-12-06",
+      "relevance_score": 0.3125,
+      "source": "hackernews",
+      "summary": "Migrating My Home Assistant Instance from HAOS to NixOS (On Proxmox)",
+      "title": "Migrating My Home Assistant Instance from HAOS to NixOS (On Proxmox)",
+      "url": "https://assil.me/2026/12/05/migrate-home-assistant-haos-to-nixos.html"
+    },
+    {
+      "candidate_id": "https://github.com/jcwillox/lovelace-paper-buttons-row/issues/247",
+      "cluster": 19,
+      "engagement": {
+        "comments": 16,
+        "reactions": 15
+      },
+      "published_at": "2026-12-06",
+      "relevance_score": 0.3097,
+      "source": "github",
+      "summary": "Issue. ### The problem\n\nSince updating to Home Assistant 2026.12.0, actions are no longer working. Nothing happens when clicking the button.\n\n### What version of Paper Buttons Row has the issue?\n\n2.3.1\n\n### What version of Home Assistant are you running?\n\n2026.12.0\n\n### What version of the Frontend are you",
+      "title": "Actions have not been working since Home Assistant 2026.12.0",
+      "url": "https://github.com/jcwillox/lovelace-paper-buttons-row/issues/247"
+    },
+    {
+      "candidate_id": "https://news.ycombinator.com/item?id=50889076",
+      "cluster": 10,
+      "engagement": {
+        "comments": 34,
+        "points": 17
+      },
+      "published_at": "2026-12-14",
+      "relevance_score": 0.3084,
+      "source": "hackernews",
+      "summary": "Ask HN: What are you doing for home NAS? I looked at the options available recently and was vaguely horrified at the prices. I'm looking for some guidance on how people are doing local, at-home, and over the network backups and file server solutions. I'm considering buying an old-ish machine from Ebay and installing Linux on it instead of dealing with a dedicated machine that is purpose-built for this.",
+      "title": "Ask HN: What are you doing for home NAS?",
+      "url": "https://news.ycombinator.com/item?id=50889076"
+    },
+    {
+      "candidate_id": "https://github.com/jcwillox/lovelace-paper-buttons-row/issues/245",
+      "cluster": 20,
+      "engagement": {
+        "comments": 8,
+        "reactions": 15
+      },
+      "published_at": "2026-12-03",
+      "relevance_score": 0.2984,
+      "source": "github",
+      "summary": "Issue. ### The problem\n\n## Description\n\nAfter upgrading Home Assistant to version 2026.12, I started receiving repeated JavaScript errors related to `lovelace-paper-buttons-row`.\n\nThe issue was not present before the Home Assistant upgrade, and no changes were made to my existing paper-buttons-row dashboar",
+      "title": "Home Assistant 2026.12 \u2013 TypeError: this.ripple.endPress is not a function",
+      "url": "https://github.com/jcwillox/lovelace-paper-buttons-row/issues/245"
+    },
+    {
+      "candidate_id": "https://github.com/Koenkk/zigbee2mqtt/issues/33903",
+      "cluster": 21,
+      "engagement": {
+        "comments": 2,
+        "reactions": 12
+      },
+      "published_at": "2026-12-02",
+      "relevance_score": 0.2873,
+      "source": "github",
+      "summary": "Issue. ### Is your feature request related to a problem? Please describe\n\nHome Assistant 2026.12 introduced standard button triggers/conditions (Button pressed with number of presses, Button held with a repeat interval for dimming, Button hold ended, Button is being held). They only work for HA `event` ent",
+      "title": "[Feature request]: Expose button actions as Home Assistant standard button event types (HA 2026.12 button triggers)",
+      "url": "https://github.com/Koenkk/zigbee2mqtt/issues/33903"
+    },
+    {
+      "candidate_id": "https://github.com/FutureProofHomes/Satellite1-ESPHome/issues/632",
+      "cluster": 22,
+      "engagement": {
+        "comments": 0,
+        "reactions": 4
+      },
+      "published_at": "2026-12-08",
+      "relevance_score": 0.2855,
+      "source": "github",
+      "summary": "Issue. ## Summary\nPlease turn on ESPHome's new wake word audio option in the Satellite1 firmware. Then Home Assistant's Voice Support app can check wake words from the Satellite1, the same way it already does for the Voice PE.\n\n### Basic example\nESPHome added this to `voice_assistant` in esphome/esphome#21",
+      "title": "Support ESPHome's wake word audio so Home Assistant's Voice Support app can check Satellite1 wake words",
+      "url": "https://github.com/FutureProofHomes/Satellite1-ESPHome/issues/632"
+    },
+    {
+      "candidate_id": "https://github.com/xn0tsa/make-yourself-at-home",
+      "cluster": 23,
+      "engagement": {
+        "comments": 1,
+        "points": 10
+      },
+      "published_at": "2026-12-19",
+      "relevance_score": 0.283,
+      "source": "hackernews",
+      "summary": "One hard-coded secret in the Govee Home app signed everyone's session",
+      "title": "One hard-coded secret in the Govee Home app signed everyone's session",
+      "url": "https://github.com/xn0tsa/make-yourself-at-home"
+    },
+    {
+      "candidate_id": "https://github.com/MislavMandaric/home-assistant-vaillant-vsmart/pull/440",
+      "cluster": 24,
+      "engagement": {
+        "comments": 4,
+        "reactions": 4
+      },
+      "published_at": "2026-12-03",
+      "relevance_score": 0.2817,
+      "source": "github",
+      "summary": "PR with no recorded merge. ### Description\nStarting with **Home Assistant 2026.12.0**, the device registry enforces strict type checking and requires `sw_version` to be a `str` rather than an `int`. Because the Vaillant API returns firmware versions as integers, Home Assistant refuses to register the devices and entities.\n\nTh",
+      "title": "Fix sw_version type for Home Assistant 2026.12 compatibility",
+      "url": "https://github.com/MislavMandaric/home-assistant-vaillant-vsmart/pull/440"
+    },
+    {
+      "candidate_id": "https://github.com/MrBartusek/MeteoalarmCard/issues/347",
+      "cluster": 25,
+      "engagement": {
+        "comments": 1,
+        "reactions": 6
+      },
+      "published_at": "2026-12-03",
+      "relevance_score": 0.2801,
+      "source": "github",
+      "summary": "Issue. ### Describe the bug\n\nSince Home Assistant 2026.12.0, the official M\u00e9t\u00e9o-France integration (`meteo_france`) changed the weather alert sensor (`sensor.<dept>_weather_alert`) to `device_class: enum` with lowercase English states (`green`, `yellow`, `orange`, `red`) instead of French strings (`Vert`,",
+      "title": "[M\u00e9t\u00e9o-France] Home Assistant 2026.12 enum states (\"green\"/\"yellow\"/\"orange\"/\"red\") break meteofrance integration",
+      "url": "https://github.com/MrBartusek/MeteoalarmCard/issues/347"
+    },
+    {
+      "candidate_id": "https://github.com/msp1974/ViewAssist_Companion_App/issues/391",
+      "cluster": 26,
+      "engagement": {
+        "comments": 3,
+        "reactions": 7
+      },
+      "published_at": "2026-11-30",
+      "relevance_score": 0.2777,
+      "source": "github",
+      "summary": "Issue. Home Assistant 2026.12 (in beta) can check every wake word a second time on the server. It sits behind the \"Next-generation voice\" preview in Labs and uses the Voice Support app. Today only ESPHome satellites use it: `esphome/assist_satellite.py` calls `voice_support.async_verifies_wake_word`, and n",
+      "title": "Feature request: support Home Assistant 2026.12's wake word verification (Next-generation voice)",
+      "url": "https://github.com/msp1974/ViewAssist_Companion_App/issues/391"
+    },
+    {
+      "candidate_id": "https://github.com/MislavMandaric/home-assistant-vaillant-vsmart/issues/442",
+      "cluster": 27,
+      "engagement": {
+        "comments": 0,
+        "reactions": 6
+      },
+      "published_at": "2026-12-03",
+      "relevance_score": 0.2755,
+      "source": "github",
+      "summary": "Issue. **Environment**\n- Home Assistant Core 2026.12.0 (HA OS 18.4, aarch64)\n- vaillant_vsmart: latest version available in HACS (Marketplace)\n\n**Describe the bug**\nSince upgrading to Home Assistant 2026.12.0, the integration loads but none of its entities are created (climate, water_heater, sensors, switc",
+      "title": "Entities not added on Home Assistant 2026.12: \"Device registry field sw_version must be a string, got int\"",
+      "url": "https://github.com/MislavMandaric/home-assistant-vaillant-vsmart/issues/442"
+    },
+    {
+      "candidate_id": "https://github.com/pawlizio/my_velux/pull/83",
+      "cluster": 28,
+      "engagement": {
+        "comments": 0,
+        "reactions": 4
+      },
+      "published_at": "2026-12-03",
+      "relevance_score": 0.2708,
+      "source": "github",
+      "summary": "PR merged 2026-12-05. Home Assistant Core 2026.12.0 rejects the integer passed as `hw_version`, which prevents the Velux integration from loading. This change converts the KLF 200 hardware version to a string before registering the device.\n\nTested with `my_velux` 2.9.23 on Home Assistant Core 2026.12.0: the integration l",
+      "title": "Fix Velux setup on Home Assistant 2026.12",
+      "url": "https://github.com/pawlizio/my_velux/pull/83"
+    }
+  ],
+  "schema_version": "1.4",
+  "source_status": {
+    "github": "ok",
+    "grounding": "unreachable",
+    "hackernews": "ok",
+    "polymarket": "no-results",
+    "reddit": "ok"
+  },
+  "usage": null,
+  "window_days": 30
+}

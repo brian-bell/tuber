@@ -24,6 +24,8 @@ export type Command =
   | { kind: "build"; action: "usage" | "forwarded" | "long" }
   // Only the explicit /brief form is fixed; plain words about briefings go to the model.
   | { kind: "brief"; brief: BriefCommand }
+  // Only the owner's own typing starts one: typed is false for a forwarded or inline-bot message. text is what followed the command.
+  | { kind: "last30"; text: string; typed?: false }
   | { kind: "help" }
   // Forgets the conversation so far and any question still waiting for a yes.
   | { kind: "new" }
@@ -112,6 +114,9 @@ export function parseCommand(text: string): Command {
     if (run) return { kind: "skill", action: "run", slug: run[1]!.toLowerCase(), text: run[2] ?? "" };
     return { kind: "skill", action: "usage" };
   }
+
+  const last30 = /^\/last30days(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  if (last30) return { kind: "last30", text: (last30[1] ?? "").replace(/\s+/g, " ").trim() };
 
   if (/^\/brief(?:\s|$)/i.test(trimmed)) return { kind: "brief", brief: parseBrief(trimmed) };
 
