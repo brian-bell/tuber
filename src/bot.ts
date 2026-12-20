@@ -47,10 +47,9 @@ import { trialFetch } from "./trial.js";
 import { braveSearch, type Search } from "./research/brave.js";
 import { RESEARCH_LIMITS } from "./research/limits.js";
 import { modelReader } from "./research/reader.js";
-import { research, siteOf, type Ended } from "./research/run.js";
+import { research, siteOf, type BrowseRequest, type Ended } from "./research/run.js";
 import { choose } from "./research/chooser.js";
-import { chosenQuery, isFollowUp, privateMessageReason, publicQuery } from "./research/query.js";
-import type { BrowseRequest } from "./research/browse.js";
+import { chosenQuery, isFollowUp, privateLinkReason, privateMessageReason, publicQuery } from "./research/query.js";
 
 const HELP = `Send a link to import it.
 delete <reading link>: delete a reading, after you confirm
@@ -550,7 +549,7 @@ export class Bot {
     }
     if (BROWSE_CAPABILITY.test(text)) return routed("chat", await this.converse(message, text, spec, scope, typed, waiting, guard));
     const briefingReply = message.reply_to_message && ledger.snapshots(message.chat.id, scope, new Date(this.now - 7 * 86_400_000).toISOString()).some((held) => held.messageId === message.reply_to_message!.message_id || held.ids?.includes(message.reply_to_message!.message_id));
-    const webAnswer = waiting || briefingReply ? undefined : await this.planBrowse(message, text, spec, typed, guard, pageQuestion ? url : undefined);
+    const webAnswer = !pageQuestion && (waiting || briefingReply) ? undefined : await this.planBrowse(message, text, spec, typed, guard, pageQuestion ? url : undefined);
     if (webAnswer && "chatReason" in webAnswer) {
       const answer = await this.converse(message, text, spec, scope, typed, waiting, guard);
       return routed("chat", { ...answer, text: webAnswer.chatReason ? `${webAnswer.chatReason}\n\n${answer.text}` : answer.text });
@@ -586,7 +585,7 @@ export class Bot {
   }
 
   private async planBrowse(message: TelegramMessage, text: string, spec: ModelSpec, typed: boolean, guard: Guard, url?: string): Promise<Answer | { chatReason: string } | undefined> {
-    if (!typed || !this.searching || this.lookup || mayAct(text, this.briefings.defs().map((def) => def.name)) || /\b(?:briefings?|digest|roundup)\b/i.test(text)) return undefined;
+    if (!typed || !this.searching || this.lookup || mayAct(text, this.briefings.defs().map((def) => def.name)) || (!url && /\b(?:briefings?|digest|roundup)\b/i.test(text))) return undefined;
     if (!url && message.reply_to_message && asksForReplacement(text)) return undefined;
     if (url) {
       try { await assertPublic(url, { resolve: this.deps.web?.resolve ?? resolveAll }); }
@@ -611,7 +610,7 @@ export class Bot {
     if (!url && selection && !selection.look) return { chatReason: "" };
     if (!url && !selection) return undefined;
     const question = bareLook && basis?.user ? basis.user : withoutLink;
-    const reason = privateMessageReason(question);
+    const reason = privateMessageReason(question) ?? (url ? privateLinkReason(url) : undefined);
     const proposed = !reason && selection?.look && selection.words ? chosenQuery(selection.words) : undefined;
     if (!url && (reason || (proposed && "refused" in proposed))) return { chatReason: reason ? `Your message has ${reason} in it, so I did not send it to a search.` : proposed && "refused" in proposed ? proposed.refused : "" };
     const query = !reason && proposed && "query" in proposed ? proposed.query : undefined;
@@ -786,7 +785,7 @@ export class Bot {
             ...(this.deps.pageMs === undefined ? {} : { pageMs: this.deps.pageMs }),
             deadlineMs: this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs,
           },
-          { text, topic, failed, ...(browse ? { question: browse.question, ...(browse.url ? { url: browse.url } : {}), ...(browse.query ? { query: browse.query } : {}), ...(browse.subject ? { subject: browse.subject } : {}) } : {}) },
+          { text, topic, failed, ...browse },
           signal,
         );
         reply = out.text;

@@ -200,11 +200,13 @@ test("a private-bearing or forwarded question does not reach search", async () =
   assert.deepEqual(w.searched, []);
   assert.match(w.chat.texts.at(-1)!, /email address/);
 
-  const forwarded = w.chat.says("is GitHub down?");
-  forwarded.message!.forward_origin = { type: "user" } as never;
-  await w.bot.handle(forwarded);
-  await w.bot.idle();
-  assert.deepEqual(w.searched, []);
+  for (const text of ["is GitHub down?", "what does the GitHub status site say?"]) {
+    const forwarded = w.chat.says(text);
+    forwarded.message!.forward_origin = { type: "user" } as never;
+    await w.bot.handle(forwarded);
+    await w.bot.idle();
+    assert.deepEqual(w.searched, [], text);
+  }
 });
 
 test("a reply to a delivered briefing stays with briefing context", async () => {
@@ -235,6 +237,61 @@ test("a briefing choice answers its pending question without the chooser", async
   assert.equal(w.chooser.seen.length, 0);
   assert.equal(w.chat.texts.at(-1), "Chat reply.");
   assert.match(JSON.stringify(toolFree(w).at(-1)?.prompt), /Announcing rustup 1\.29\.4/);
+});
+
+test("a question with a link opens it even as a reply to a briefing, after a briefing question, or when it names one", async () => {
+  for (const before of ["reply", "choice", "word"] as const) {
+    const w = world();
+    const provider = chatScope(w.settings, w.store, OWNER, "anthropic");
+    for (const [messageId, name, title] of [[80, "rust", "Rust blog"], [81, "language", "Language news"]] as const) {
+      w.store.addSnapshot({ chatId: OWNER, messageId, provider, name, title, kind: "briefing", sentAt: new Date(NOW).toISOString(), claims: [{ text: "Announcing rustup 1.29.4", from: [] }], sources: [] });
+    }
+    w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+    w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+    w.reader.answer = (evidence) => answers(claim("All Systems Operational", idOf(evidence, "All Systems Operational")));
+    if (before === "choice") {
+      await say(w, "what was in that digest?");
+      assert.match(w.chat.texts.at(-1)!, /Which briefing do you mean/);
+    }
+    await say(w, `what does ${GITHUB_STATUS} say${before === "word" ? " that the briefing left out" : ""}?`, before === "reply" ? 80 : undefined);
+    await w.bot.idle();
+    assert.deepEqual(w.opened, [GITHUB_STATUS], before);
+    assert.match(w.chat.texts.at(-1)!, /All Systems Operational \[1\]/, before);
+  }
+});
+
+test("private data in the owner's link keeps its message from the search, and the page still opens", async () => {
+  for (const [link, searched] of [
+    [`${GITHUB_STATUS}?email=ada%40example.com`, []],
+    [`${GITHUB_STATUS}?from=rd_4F8K2M7Q1Z`, []],
+    [`${GITHUB_STATUS}?session=AbCdEfGhIjKlMnOpQrStUvWx`, []],
+    [GITHUB_STATUS, ["GitHub status"]],
+  ] as const) {
+    const w = world();
+    w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+    w.results.next = () => [];
+    w.pages.set(link, pageAt(link, STATUS_HTML));
+    await say(w, `who is on call according to ${link} today?`);
+    await w.bot.idle();
+    assert.deepEqual(w.opened, [link]);
+    assert.deepEqual(w.searched, searched, link);
+    assert.match(w.chat.texts.at(-1)!, /\[1\] GitHub Status/, link);
+  }
+});
+
+test("a follow-up to a lookup with a long subject is searched and answered", async () => {
+  const w = world();
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  w.reader.answer = (evidence) => answers(claim("All Systems Operational", idOf(evidence, "All Systems Operational")));
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub Actions hosted runners macOS queue delays incident status page December 2026" });
+  await say(w, "why do jobs on the macOS runners sit in the queue so long?");
+  await w.bot.idle();
+  await say(w, "is it fixed now?");
+  await w.bot.idle();
+  assert.equal(w.searched.length, 2);
+  assert.equal(w.searched[1], "github actions hosted runners macos queue delays incident status page december fixed");
+  assert.match(w.chat.texts.at(-1)!, /All Systems Operational \[1\]/);
 });
 
 test("a private-word question gets a chat answer without a search", async () => {
@@ -345,8 +402,9 @@ test("another message is answered while the chosen lookup waits, and new drops i
   await say(w, "tell me a short story about a fox");
   assert.equal(w.chat.texts.at(-1), "Chat reply.");
   await say(w, "/new");
+  const sent = w.chat.sent.length;
   await w.bot.idle();
-  assert.doesNotMatch(w.chat.texts.join("\n"), /Sources:/);
+  assert.equal(w.chat.sent.length, sent, w.chat.texts.at(-1));
 });
 
 test("a question about the weather is searched with its own public words, the page is read, and the answer links its source with when it was fetched", async () => {
@@ -613,8 +671,9 @@ test("a stalled optional step still returns the pages already checked, with a no
 
 test("a turn makes two searches and opens eight pages at most, whatever the search finds", async () => {
   const w = world();
-  const urls = Array.from({ length: 8 }, (_, i) => `https://news${i}.example.com/story`);
-  for (const url of urls) w.pages.set(url, pageAt(url, html("Story", "Boston weather today is a long enough sentence to be kept as a passage.")));
+  // More pages than a turn may open, and a first one that fails, which asks for another search if the turn has one left.
+  const urls = Array.from({ length: 12 }, (_, i) => `https://news${i}.example.com/story`);
+  for (const url of urls.slice(1)) w.pages.set(url, pageAt(url, html("Story", "Boston weather today is a long enough sentence to be kept as a passage.")));
   w.results.next = () => urls.map((url) => result(url));
 
   await say(w, "search web boston weather");

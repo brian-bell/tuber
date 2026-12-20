@@ -6,7 +6,7 @@ import type { Search, SearchResult } from "./brave.js";
 import { RESEARCH_LIMITS, TOPIC_MARK } from "./limits.js";
 import { availableLinks, numberedLinks, openPage, type OpenedPage } from "./pages.js";
 import { buildEvidence, parseReaderOutput, verifyReading, type Read, type Read1 } from "./reader.js";
-import { asksForForecast, asksForNow, isFollowUp, MAX_QUERY_CHARS, publicQuery } from "./query.js";
+import { asksForForecast, asksForNow, isFollowUp, MAX_QUERY_CHARS, MAX_QUERY_WORDS, publicQuery } from "./query.js";
 
 export type Reserve = () => { ok: true } | { ok: false; freeAt: number | undefined };
 
@@ -36,6 +36,9 @@ export interface Request {
   // A source of a briefing that failed, when the question is about replacing it.
   failed?: { label: string; url?: string | undefined } | undefined;
 }
+
+// What the chooser and code settled about a message before its lookup starts.
+export type BrowseRequest = { question: string } & Pick<Request, "query" | "url" | "subject">;
 
 // How a lookup ended, in the fixed words of its journal receipt: counts of pages, never what was asked or read.
 export interface Ended {
@@ -164,7 +167,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   const answerLimit = (freeAt: number | undefined) => `I have used all ${RESEARCH_LIMITS.searchesPerWindow} searches for this month, so I did not look that up${freeAt ? `; the next one is free after ${stamp(freeAt)}` : ""}.`;
 
   const run = async (q: string, via: AbortSignal = signal): Promise<SearchResult[] | { stop: string }> => {
-    if (searches >= RESEARCH_LIMITS.searchesPerTurn || q.length > MAX_QUERY_CHARS || q.trim().split(/\s+/).length > 12) return { stop: "" };
+    if (searches >= RESEARCH_LIMITS.searchesPerTurn || q.length > MAX_QUERY_CHARS || q.trim().split(/\s+/).length > MAX_QUERY_WORDS) return { stop: "" };
     const taken = deps.reserve();
     if (!taken.ok) {
       stopped = "limit";
@@ -183,7 +186,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   };
 
   const found = request.url ? [{ url: request.url }] : await run(query);
-  if ("stop" in found) return { text: found.stop, facts: [], ended: none(stopped) };
+  if ("stop" in found) return found.stop ? { text: found.stop, facts: [], ended: none(stopped) } : { text: "I could not make a short public search for that, so I did not look it up.", facts: [], ended: none("refused") };
   const rank = (list: SearchResult[]) => [...list].sort((a, b) => primaryScore(b.url, query, request.failed?.url) - primaryScore(a.url, query, request.failed?.url));
   let ranked = rank(found);
   // The second search goes for the source itself, only when the first found none or nothing at all.

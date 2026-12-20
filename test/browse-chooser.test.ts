@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseChoice } from "../src/research/chooser.js";
-import { chosenQuery, privateQueryReason } from "../src/research/query.js";
+import { chosenQuery, privateLinkReason, privateQueryReason, publicQuery } from "../src/research/query.js";
 import { availableLinks, readHtml } from "../src/research/pages.js";
 import { fixture } from "./recorded.js";
 
@@ -16,6 +16,33 @@ test("model-picked search words must be short and public", () => {
   assert.ok("refused" in chosenQuery("email jane@example.com"));
   assert.ok("refused" in chosenQuery("one two three four five six seven eight nine ten eleven twelve thirteen"));
   assert.equal(privateQueryReason("what does this say about jane@example.com?"), "an email address");
+});
+
+test("an email, id or key in a link is seen, and an ordinary article address is not taken for one", () => {
+  for (const [link, what] of [
+    ["https://www.example.com/unsubscribe/jane%40example.com", "an email address"],
+    ["https://www.example.com/account?user=jane@example.com&tab=%", "an email address"],
+    ["https://www.example.com/share/rd_4F8K2M7Q1Z", "a reading or inbox id"],
+    ["https://www.example.com/report?sig=AbCdEfGhIjKlMnOpQrStUvWx", "something that looks like a key"],
+    ["https://www.example.com/report?tab=2&api_key=k3y42", "something that looks like a key"],
+    ["https://www.example.com/callback#access_token=ab12cd34", "something that looks like a key"],
+  ] as const) assert.equal(privateLinkReason(link), what, link);
+  for (const link of [
+    "https://en.wikipedia.org/wiki/James_Webb_Space_Telescope",
+    "https://en.wikipedia.org/wiki/In_Rainbows",
+    "https://en.wikipedia.org/wiki/London#Early_history_and_the_Roman_period",
+    "https://apnews.com/article/webb-telescope-galaxies-d41d8cd98f00b204e9800998ecf8427e",
+    "https://medium.com/@netflixtechblog/how-netflix.works-at-scale",
+    "https://www.npmjs.com/package/react@18.2.0",
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42",
+  ]) assert.equal(privateLinkReason(link), undefined, link);
+});
+
+test("a follow-up keeps the owner's own words and shortens a long stored subject to fit twelve", () => {
+  const subject = "GitHub Actions hosted runners macOS queue delays incident status page December 2026";
+  assert.deepEqual(publicQuery("is it fixed now?", [subject]), { query: "github actions hosted runners macos queue delays incident status page december fixed" });
+  const wide = `${"a".repeat(66)} ${"b".repeat(66)} ${"c".repeat(66)}`;
+  assert.deepEqual(publicQuery("is it fixed now?", [wide]), { query: `${"a".repeat(66)} ${"b".repeat(66)} fixed` });
 });
 
 test("the recorded GitHub status page exposes its historical uptime link", () => {

@@ -3,6 +3,10 @@
 import { terms } from "../chat/context.js";
 
 export const MAX_QUERY_CHARS = 200;
+// The most words any one search may hold, whoever wrote them.
+export const MAX_QUERY_WORDS = 12;
+
+const KEY = /\b[A-Za-z0-9_-]{24,}\b/;
 
 const PRIVATE: [RegExp, string][] = [
   [/https?:\/\/|\bwww\.|\b[a-z0-9-]+\.[a-z]{2,}\/\S/i, "a web address"],
@@ -10,7 +14,7 @@ const PRIVATE: [RegExp, string][] = [
   [/(?:^|\s)(?:~|\.{1,2})?\/[\w.-]+\/[\w./-]+|\b[A-Za-z]:\\/, "a file path"],
   [/[^\s@]+@[^\s@]+\.[^\s@]+/, "an email address"],
   [/\b(?:rd|in|ch|msg|tok|sk|pk)_[A-Za-z0-9]{3,}/i, "a reading or inbox id"],
-  [/\b[A-Za-z0-9_-]{24,}\b/, "something that looks like a key"],
+  [KEY, "something that looks like a key"],
   [/\d[\d\s().-]{8,}\d/, "a long number"],
   [/\b(?:my|mine|our|ours|myself|i'm|i've|i'll)\b|\bI\b/, "something about you"],
   [/\b(?:password|passcode|passphrase|api key|token|credential|private key|secret|my (?:home )?address|my (?:account|ssn)|social security)\b/i, "something private"],
@@ -27,11 +31,27 @@ export function privateMessageReason(text: string): string | undefined {
   return PRIVATE.filter(([, what]) => what !== "something about you").find(([pattern]) => pattern.test(text))?.[1];
 }
 
+// Stops at the separators of a web address, so "medium.com/@name" and "react@18.2.0" are not taken for mailboxes.
+const LINK_EMAIL = /[^\s@/?#&=:]+@[^\s@/?#&=:]+\.[a-z]{2,}/i;
+// An id this agent handles has a digit in it, which keeps a title such as "In_Rainbows" apart from one.
+const LINK_ID = /\b(?:rd|in|ch|msg|tok|sk|pk)_(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{3,}/;
+const LINK_SECRET = /[?&#][^=&#]*(?:key|token|secret|password|passcode|passphrase|credential|signature)=[^&#]/i;
+
+// What the owner's link holds that keeps its message from being searched; the page itself is opened either way. A long article
+// title in the path reads like a key, so keys are looked for only in the name=value part after ? or #.
+export function privateLinkReason(link: string): string | undefined {
+  const said = link.replace(/%([0-7][0-9a-f])/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+  if (LINK_EMAIL.test(said)) return "an email address";
+  if (LINK_ID.test(said)) return "a reading or inbox id";
+  const values = /[?#][^?#=]*=.*/s.exec(said)?.[0] ?? "";
+  return KEY.test(values) || LINK_SECRET.test(values) ? "something that looks like a key" : undefined;
+}
+
 export function chosenQuery(text: string): Query {
   const said = text.replace(/\s+/g, " ").trim();
   const reason = privateQueryReason(said);
   if (reason) return { refused: `The proposed search contains ${reason}, so I did not send it.` };
-  if (!said || said.length > MAX_QUERY_CHARS || said.split(/\s+/).length > 12) return { refused: "The proposed search was not a short public query, so I did not send it." };
+  if (!said || said.length > MAX_QUERY_CHARS || said.split(/\s+/).length > MAX_QUERY_WORDS) return { refused: "The proposed search was not a short public query, so I did not send it." };
   return { query: said };
 }
 
@@ -80,7 +100,11 @@ export function publicQuery(text: string, extra: string[] = []): Query {
   const own = terms(said);
   if (own.length === 0) return { refused: "There is nothing there I can look up." };
   if (own.length > MAX_QUERY_TERMS || CONTEXT.test(said) || FOR_WHOM.test(said) || subjectTooLoose(said)) return { refused: `That has more in it than a search needs, and I cannot tell the subject from the rest, so I did not send it. ${ASK_AGAIN}` };
-  return { query: [...new Set([...extra.flatMap(terms), ...own])].join(" ").slice(0, MAX_QUERY_CHARS).trim() };
+  // The owner's own words are always sent whole: a stored subject too long to go with them loses its last words instead.
+  const subject = extra.flatMap(terms);
+  const joined = () => [...new Set([...subject, ...own])];
+  while (subject.length > 0 && (joined().length > MAX_QUERY_WORDS || joined().join(" ").length > MAX_QUERY_CHARS)) subject.pop();
+  return { query: joined().join(" ").slice(0, MAX_QUERY_CHARS).trim() };
 }
 
 // What a 30-day question sends out: the PRIVATE patterns above, then the topic's own content words, at most MAX_QUERY_TERMS of them.
@@ -111,4 +135,4 @@ export function withTopic(text: string, topic: string | undefined): string {
 }
 
 // Part of the check set's version: the words that decide what may be sent and what a follow-up is, with the code that applies them.
-export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(asksForNow), String(asksForForecast), String(MAX_QUERY_TERMS), String(CONTEXT), String(FOR_WHOM), String([...QUESTION_WORDS]), String(SUBJECT_TERMS), String(PLACE_TERMS), String(subjectTooLoose), String(publicQuery), String(privateQueryReason), String(privateMessageReason), String(chosenQuery), String(isFollowUp), String(withTopic), String(publicTopic)].join("\n");
+export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(MAX_QUERY_WORDS), String(asksForNow), String(asksForForecast), String(MAX_QUERY_TERMS), String(CONTEXT), String(FOR_WHOM), String([...QUESTION_WORDS]), String(SUBJECT_TERMS), String(PLACE_TERMS), String(subjectTooLoose), String(publicQuery), String(privateQueryReason), String(privateMessageReason), String(LINK_EMAIL), String(LINK_ID), String(LINK_SECRET), String(privateLinkReason), String(chosenQuery), String(isFollowUp), String(withTopic), String(publicTopic)].join("\n");
