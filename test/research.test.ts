@@ -239,25 +239,37 @@ test("a briefing choice answers its pending question without the chooser", async
   assert.match(JSON.stringify(toolFree(w).at(-1)?.prompt), /Announcing rustup 1\.29\.4/);
 });
 
-test("a question with a link opens it even as a reply to a briefing, after a briefing question, or when it names one", async () => {
-  for (const before of ["reply", "choice", "word"] as const) {
+test("a question with a link opens it even as a reply to a briefing, after a briefing question, or when the link's address names one", async () => {
+  for (const before of ["reply", "choice", "address"] as const) {
+    const link = before === "address" ? `${GITHUB_STATUS}briefing` : GITHUB_STATUS;
     const w = world();
     const provider = chatScope(w.settings, w.store, OWNER, "anthropic");
     for (const [messageId, name, title] of [[80, "rust", "Rust blog"], [81, "language", "Language news"]] as const) {
       w.store.addSnapshot({ chatId: OWNER, messageId, provider, name, title, kind: "briefing", sentAt: new Date(NOW).toISOString(), claims: [{ text: "Announcing rustup 1.29.4", from: [] }], sources: [] });
     }
     w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
-    w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+    w.pages.set(link, pageAt(link, STATUS_HTML));
     w.reader.answer = (evidence) => answers(claim("All Systems Operational", idOf(evidence, "All Systems Operational")));
     if (before === "choice") {
       await say(w, "what was in that digest?");
       assert.match(w.chat.texts.at(-1)!, /Which briefing do you mean/);
     }
-    await say(w, `what does ${GITHUB_STATUS} say${before === "word" ? " that the briefing left out" : ""}?`, before === "reply" ? 80 : undefined);
+    await say(w, `what does ${link} say?`, before === "reply" ? 80 : undefined);
     await w.bot.idle();
-    assert.deepEqual(w.opened, [GITHUB_STATUS], before);
+    assert.deepEqual(w.opened, [link], before);
     assert.match(w.chat.texts.at(-1)!, /All Systems Operational \[1\]/, before);
   }
+});
+
+// Intent: the approved plan keeps "every existing stay-in-chat check case" in chat, and one of them gives a link.
+test("a question about what a briefing said stays in chat although it gives a link", async () => {
+  const asked = ROUTE_CASES.find((check) => check.message.includes("digest") && check.message.includes("https://"))!.message;
+  const w = world();
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "Rust advisory" });
+  await say(w, asked);
+  await w.bot.idle();
+  assert.deepEqual([w.opened, w.searched, w.chooser.seen], [[], [], []]);
+  assert.equal(w.chat.texts.at(-1), "Chat reply.");
 });
 
 test("private data in the owner's link keeps its message from the search, and the page still opens", async () => {

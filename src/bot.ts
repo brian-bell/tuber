@@ -20,7 +20,7 @@ import { factsReply, savedFacts } from "./chat/facts.js";
 import { pickOffered, render, select, terms } from "./chat/context.js";
 import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
-import { asksForLookup, asksForReplacement, BROWSE_CAPABILITY, isOperational, last30Topic, mayAct } from "./chat/route.js";
+import { asksForLookup, asksForReplacement, BRIEFING_WORD, BROWSE_CAPABILITY, isOperational, last30Topic, mayAct } from "./chat/route.js";
 import { existsSync } from "node:fs";
 import { googleAuth } from "./google.js";
 import { engineClient, type RunEngine } from "./last30/engine.js";
@@ -538,7 +538,9 @@ export class Bot {
     if (topic30 !== undefined) return routed("last30", this.planLast30(message, topic30, typed));
     const url = extractUrls(text)[0];
     let pageQuestion = false;
-    if (typed && this.searching && url && text.replace(url, "").replace(/[\s.,;:!?]+/g, "")) {
+    // A question that names a briefing is about the briefing, whatever link it gives; a link's own address names nothing.
+    const besideLink = url ? text.replace(url, "") : "";
+    if (typed && this.searching && url && besideLink.replace(/[\s.,;:!?]+/g, "") && !BRIEFING_WORD.test(besideLink)) {
       try { pageQuestion = new URL(url).host !== new URL(config.readingLiteUrl).host && !mayAct(text, this.briefings.defs().map((def) => def.name)); } catch { pageQuestion = false; }
     }
     if (pageQuestion && this.lookup) return routed("lookup", { text: "I am still looking something up for you. Ask again once it answers." });
@@ -585,7 +587,7 @@ export class Bot {
   }
 
   private async planBrowse(message: TelegramMessage, text: string, spec: ModelSpec, typed: boolean, guard: Guard, url?: string): Promise<Answer | { chatReason: string } | undefined> {
-    if (!typed || !this.searching || this.lookup || mayAct(text, this.briefings.defs().map((def) => def.name)) || (!url && /\b(?:briefings?|digest|roundup)\b/i.test(text))) return undefined;
+    if (!typed || !this.searching || this.lookup || mayAct(text, this.briefings.defs().map((def) => def.name)) || (!url && BRIEFING_WORD.test(text))) return undefined;
     if (!url && message.reply_to_message && asksForReplacement(text)) return undefined;
     if (url) {
       try { await assertPublic(url, { resolve: this.deps.web?.resolve ?? resolveAll }); }

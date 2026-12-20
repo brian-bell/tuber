@@ -26,7 +26,7 @@ const ACTS_ON = /^(?:save|import|keep|delete|remove|erase|trash|discard|purge|ge
 // verb's whole object ("save this", "delete it for later"): "keep it under 30 minutes" is about a reply.
 const OBJECT = /\b(?:reading|article|essay|link|page|post|video)\b/i;
 const WHOLE_OBJECT = /^(?:this|that|it)(?:\s+(?:one|please|now|too|again|for later|for me))*\s*[.!?]*$/i;
-const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
+export const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
 // The verb governs the briefing when only plain words stand between them ("add the rust feed at example.org to the rust briefing"),
 // not when a preposition or a second verb does: "start by explaining the Rust briefing".
 const EXPLAINING = "explain|summari[sz]e|describe|show|tell|read|list|review|understand|check|see|look|learn|compare|analy[sz]e|discuss|outline";
