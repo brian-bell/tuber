@@ -67,6 +67,17 @@ export function publicQuery(text: string, extra: string[] = []): Query {
   return { query: [...new Set([...extra.flatMap(terms), ...own])].join(" ").slice(0, MAX_QUERY_CHARS).trim() };
 }
 
+// What a 30-day question sends out: the PRIVATE patterns above, then the topic's own content words, at most MAX_QUERY_TERMS of them.
+// Unlike a current question it is a topic and not a sentence, so the context and subject rules do not apply; a topic with more
+// words than that is cut, never sent as written.
+export function publicTopic(text: string): Query {
+  const said = text.replace(/\s+/g, " ").trim();
+  for (const [pattern, what] of PRIVATE) if (pattern.test(said)) return { refused: `Your topic has ${what} in it, so I did not send it anywhere. Ask again with only public words, such as a product, a team or a place.` };
+  const own = terms(said).slice(0, MAX_QUERY_TERMS);
+  if (own.length === 0) return { refused: "There is no topic there I can look up." };
+  return { query: own.join(" ").slice(0, MAX_QUERY_CHARS).trim() };
+}
+
 // A question about this moment, whose answer a forecast or an old page cannot be. Tonight, today and tomorrow ask for a forecast or a schedule, and are not this. Carried to the reader beside the terms that were sent.
 // "the current forecast" is still a request for a forecast.
 export const asksForForecast = (text: string): boolean => /\b(?:forecast|tomorrow|kick-?off|schedule|fixtures?|will|going to)\b/i.test(text);
@@ -84,4 +95,4 @@ export function withTopic(text: string, topic: string | undefined): string {
 }
 
 // Part of the check set's version: the words that decide what may be sent and what a follow-up is, with the code that applies them.
-export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(asksForNow), String(asksForForecast), String(MAX_QUERY_TERMS), String(CONTEXT), String(FOR_WHOM), String([...QUESTION_WORDS]), String(SUBJECT_TERMS), String(PLACE_TERMS), String(subjectTooLoose), String(publicQuery), String(isFollowUp), String(withTopic)].join("\n");
+export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(asksForNow), String(asksForForecast), String(MAX_QUERY_TERMS), String(CONTEXT), String(FOR_WHOM), String([...QUESTION_WORDS]), String(SUBJECT_TERMS), String(PLACE_TERMS), String(subjectTooLoose), String(publicQuery), String(isFollowUp), String(withTopic), String(publicTopic)].join("\n");

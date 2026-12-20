@@ -183,6 +183,28 @@ renderer and instructions chat uses, with its own output cap for each kind so th
 run stays under the trial limit; a change to any of them means each model passes its
 check again.
 
+## The last 30 days
+
+`/last30days <topic>`, or the same asked in words ("what happened with Home Assistant in the last 30 days?"),
+answers within 3 minutes with a short summary and a link for each point. The items come from Reddit (through Arctic Shift),
+Hacker News, GitHub, Polymarket, Google News and Bing News feeds and, once you have signed in with `google sign-in`,
+YouTube video titles, views and top comments. Only your own typed message starts one; a forwarded or inline-bot message
+does not, and it never runs in a paid trial. `TUBER_LAST30DAYS=off` turns it off.
+
+- The engine is the [last30days skill](https://github.com/mvanhorn/last30days-skill) at one pinned commit, fetched by
+  `deploy/setup.sh` (`deploy/last30.sh`) into `/opt/tuber/last30days` and run by `tuber-last30@.service`. That unit has no
+  key and none of Tuber's files, and no network except a loopback bridge to `tuber-last30-net.service`, a proxy that opens
+  port 443 of five fixed hosts and only to public addresses. It needs Python 3.12 or later; without the engine setup says
+  so, and `/last30days` replies that it is not installed while everything else keeps working. Run `deploy/setup.sh` again
+  after updating.
+- The topic is made by code from your message (at most six content words); one with a link, an email address, a key or
+  a reason is not sent anywhere. One tool-free model call sees only the topic and names up to four Reddit communities;
+  one tool-free call writes from at most 60 numbered items. Code keeps a claim only when every figure and date in it
+  stands in a cited item and writes every link. When the model fails or nothing it wrote holds up, the newest dated items
+  are sent instead, marked as not summarized. The reply says which sources answered and which did not.
+- One 30-day question or lookup runs at a time; `/new` or a change of provider drops one that is running.
+- X and TikTok are not read.
+
 ## Current questions
 
 A typed question about something that changes ("what's the weather in Boston right now?",

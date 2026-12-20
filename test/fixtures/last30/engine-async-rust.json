@@ -1,0 +1,547 @@
+{
+  "clusters": [
+    {
+      "engagement_total": 1,
+      "sources": [
+        "github"
+      ],
+      "summary": "Issue. Umbrella ticket to track the work required to provide a first-class async Rust application experience on Zephyr.\n\n# Strategy\n\nProvide an integration layer that enables idiomatic Rust `async`/`.await` application code while keeping Zephyr as the underlying RTOS, scheduler, driver framework, and subsy",
+      "title": "Umbrella Ticket: Zephyr First Class Async Rust Roadmap"
+    },
+    {
+      "engagement_total": 1,
+      "sources": [
+        "github"
+      ],
+      "summary": "PR merged 2026-12-16. Closes #901\n\n## Summary\n\nStrengthens the tests #901 lists, which could pass without exercising what they name or depended on timing. One commit per theme:\n\n- **Real readings and the content index:** the host resource test requires byte counts for both memory fields, accepts an unreadable CPU, and ta",
+      "title": "test(workspace): strengthen Rust assertions and make async tests deterministic"
+    },
+    {
+      "engagement_total": 1,
+      "sources": [
+        "github"
+      ],
+      "summary": "PR with no recorded merge. ## Summary\n\nThe Rust IR printer can emit a `break` or `continue` inside an async block when the target loop surrounds the block. Rust rejects that jump with E0267. The printer now records the requested jump and emits it after awaiting the block. Nested async blocks relay the jump to the enclosing lo",
+      "title": "fix(build): preserve outer loop jumps across async try blocks in the Rust IR printer"
+    },
+    {
+      "engagement_total": 30,
+      "sources": [
+        "hackernews"
+      ],
+      "summary": "There are no words to describe how much I love vi and neovim (even though I only leverage 5% of its potential) It really shows great software can be refined and modernized to stay relevant 50+ years later without loosing its soul. This is such an important lesson the neovim devs are teaching us. Th... k, so now with \"multicursor\" which seems to be all the rage. I have used vi, then vim, then neovim as my daily driver since 1985 and I consider myself a fairly advanced user (wrote the original patches for 'statusline' formatting and --remote ao.), but I must say this: <rant> I read the documentatio... I didn't know about the nvim-wasm project until now, that seems...",
+      "title": "Neovim 0.13: Multicursor, Remote-SSH, vim.async"
+    },
+    {
+      "engagement_total": 3,
+      "sources": [
+        "github"
+      ],
+      "summary": "Issue. Accuracy sweep of `ripr check --worktree` on harder Rust code, main **cf1f3f0b**. One fixture workspace (lib + proc-macro member), 38 one-line seeded edits, each compared with a real `cargo test` run (lib, integration and doctests; `CI=1 INSTA_UPDATE=no`). Each harness style has a function tested at",
+      "title": "Advanced Rust accuracy sweep (async, traits, macros, cfg, should_panic, proptest, rstest, insta, doctests): results on main cf1f3f0b"
+    },
+    {
+      "engagement_total": 2,
+      "sources": [
+        "github"
+      ],
+      "summary": "Issue. ## Rust async: calls and assertions inside `block_on(async { .. })` get no credit, so async-crate doctests never count\n\nThe standard smol/futures doctest shape is `# futures_lite::future::block_on(async { ... assert_eq!(cell.set(1).await, Ok(&1)); # });`.\n\n1. `BLOCK_ON_PATHS` (`crates/ripr/src/analy",
+      "title": "rust async: calls and assertions inside block_on(async {..}) get no credit (futures_lite missing, reach not traced)"
+    },
+    {
+      "engagement_total": 5,
+      "sources": [
+        "github"
+      ],
+      "summary": "PR merged 2026-12-04. ## Rust async IPC\n\nGTK starts a worker per admitted async request. Requests for the same command share the closure registered in Rust. Require `Sync` alongside `Send` at `App::command_async`, before type erasure. The synchronous registration still accepts a `Send`-only capture. Async callers using i",
+      "title": "Require shareable handlers for Rust async IPC"
+    },
+    {
+      "engagement_total": 3,
+      "sources": [
+        "github"
+      ],
+      "summary": "PR merged 2026-12-04. ## What and why\n\nThe Python API on the Rust core: `bsonic.Client(uri, ...)`, an async context manager whose settings are checked when it is created and whose connection pool starts on first use, with `ping()`, databases, commands and collections. Collections have `insert_one`, `insert_many`, `find_o",
+      "title": "feat: async client, collections and cursors, with BSON conversion in Rust"
+    },
+    {
+      "engagement_total": 3,
+      "sources": [
+        "github"
+      ],
+      "summary": "PR merged 2026-11-24. This PR contains the following updates:\n\n| Package | Type | Update | Change |\n|---|---|---|---|\n| [async-trait](https://redirect.github.com/dtolnay/async-trait) | dependencies | patch | `0.1.89` \u2192 `0.1.92` |\n\n---\n\n### Release Notes\n\n<details>\n<summary>dtolnay/async-trait (async-trait)</summary>\n\n###",
+      "title": "Update Rust crate async-trait to v0.1.92"
+    },
+    {
+      "engagement_total": 2,
+      "sources": [
+        "github"
+      ],
+      "summary": "Issue closed 2026-11-24. **Versions:** opengrep 2.0.0 (macOS arm64), compared with semgrep 1.185.0\n\n### Summary\n\nThe Rust parser rejects async closures, which have been stable since Rust 1.85 (Feb 2025) and are common in tokio/axum code. The parse error is reported as `PartialParsing`. The fallback still finds plain pattern",
+      "title": "Rust: async closures (`async |..|`) fail to parse; taint inside them is lost"
+    },
+    {
+      "engagement_total": 5,
+      "sources": [
+        "hackernews"
+      ],
+      "summary": "Show HN: async-anywhere, a Python library for crossing between async/sync code Python's asyncio ecosystem, especially its tools for crossing between asynchronous and blocking code, is broken in some frustrating ways. I made a library, \"async-anywhere\", to help with a few common issues in this area. It contains: 1. AwaitableFuture, a future which can be blocked on or awaited, from anywhere, any number of times. 2. EventLoopExecutor, a worker backed by a single thread that runs async code on a captive event loop, and produces AwaitableFutures for interacting with jobs. 3. StateTracker, a simple state machine which allows observers to wait on and react to state transitions from anywhere. Those primitives",
+      "title": "Show HN: async-anywhere, a Python library for crossing between async/sync code"
+    },
+    {
+      "engagement_total": 4,
+      "sources": [
+        "hackernews"
+      ],
+      "summary": "I'm over the MCP spec to be honest. Let's just wrap a CLI/API call with a skill and call it a day. It made sense when the models were ok-ish but it's not really required anymore.",
+      "title": "MCP v2: Moving from Tool Calling to Async Tasks, Elicitation, and File Handoffs"
+    },
+    {
+      "engagement_total": 60,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "So although Vizia uses css for styling, it's not based on Web technologies and has a fully native skia renderer and doesn't use a Web view or browser. From an architectural point of view they work quite differently, with Vizia being ECS based with fine grained reactivity using signals and Dioxus being more react-like with a virtual DOM if I am not mistaken. I can try and put something together for you later today. I was inspired by the elm architecture when designing how state updates, and you're probably right that this should be mentioned somewhere. I don't actually know elm itself but I am familiar with Iced which uses the same pattern. However, unlike iced state can be stored...",
+      "title": "Vizia 0.5 released: A pure-Rust declarative, reactive desktop GUI framework"
+    },
+    {
+      "engagement_total": 1662,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Congratulations! This is a great accomplishment and one reason why open source is awesome. What you're doing is bringing good software to anyone who wants to use it. NVIDIA: one more free dependency, billions in revenue. You: one warm feeling. Open source economics in a single post. I mean, you're not wrong that Nvidia is getting free code, but this is a really bad way to look at open-source in my opinion.",
+      "title": "I just found out NVIDIA is using my Rust crate for one of their CLIs"
+    },
+    {
+      "engagement_total": 83,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "[bat](https://github.com/sharkdp/bat) (also written in Rust) supports your \\`lines\\` usecase exactly. Great job on the tools.\n\n    bat myfile -r {START}[:{END}][:{AROUND}]\n    \n    # Line 7\n    bat myfile -r 7\n    \n    # Lines 7-10\n    bat myfile -r 7:10\n    bat myfile -r 7:+3\n    \n    # Lines 7-10 and 14-19\n    bat myfile -r 7:10 -r 14:19 TIL, been using bat for years Stupid question but is it called awk because it's awkward?",
+      "title": "Learning Rust, so I wrote two \"moreutils\" I wish I'd had ten years ago."
+    },
+    {
+      "engagement_total": 168,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Maybe the I phrased it badly\ud83d\ude05, by \"peripheral\" I meant they don't affect the core design principles. they are by no means trivial, but in fact essential for a web framework. While I'm very interested in a web framework like this, it does seem concerning that you regard things like HTTP/2, WebSockets, SSE, and **testing** as peripheral features... We need more thread-per-core frameworks. Thanks for sharing! :)\n\nLike others, I'm curious about performance. Could you share some benchmark data?",
+      "title": "Monet:  a Rust web framework with structured concurrency that frees you from the Send + Sync + 'static pain"
+    },
+    {
+      "engagement_total": 421,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Hilariously, Anthropic generally has humans write their external communications How come this post does not sound like AI? Because anthropic doesn\u2019t have top notch engineering culture and their products like Claude are horribly vibe coded. It\u2019s only gotten so much better now because Claude has gotten so much better. The only thing good at anthropic is the researchers",
+      "title": "Anthropic: Migrating our Messages API to Rust"
+    },
+    {
+      "engagement_total": 487,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Are we ever going to get details on this \"urgent, but no immediate threat\" issue? All we've gotten to this point is a sales pitch from cloudflare Maybe if Anthropic wasn't calling in a bomb threat every 2 weeks we could actually believe them when they claim to have something legitimate worth worrying about. Assume it's concern over encrypted sessions being recorded now, and decrypted a year or three down the road. \n\nIt's urgent to get off the existing key exchange algorithms if they're anticipating cracks a few years down the road, unless you're 100% certain nobody is recording your data exchanges.\n\nThus \"urgent but no immediate threat\".",
+      "title": "Official Announcement: Rust, Post-Quantum Cryptography, and You"
+    },
+    {
+      "engagement_total": 564,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Not AI!\n\n  \nThank you! Loved it! It is [actually AI](https://github.com/theZackD/build-your-own-paint/commit/386ea24d3a0d5f1643b7ad37d672c5e624f173fa)\n\nOP is just being dishonest and overwrote history to hide it, which is a pretty scummy thing to do.. If you are lying in your commits, why should I believe anything you are saying? You literally went out of your way to hide the AI use. \n\nWhy not just be transparent about the AI use? Why did you just accept the gratitude by the parent comment instead of coming clean?",
+      "title": "I wrote a step-by-step tutorial to learn Rust by building a small Paint app from scratch"
+    },
+    {
+      "engagement_total": 250,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Totally gonna trust the AI psychosis guy with my data... Well, I would argue that AI psychosis is the least significant of worries when it comes to Kent Oversteet, but valid It might be a hot take on this sub, but I don't really mind when an experienced developer is slopping a Rust port. The issue lies with people who don't know what they're doing and want to promote themselves by claiming how much better their tool is just because it's in Rust and therefore superior.\n\nHis idea regarding formal verification is truly interesting.",
+      "title": "bcachefs is 100% Rust now"
+    },
+    {
+      "engagement_total": 377,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Rust 1.100.1",
+      "title": "Rust 1.100.1"
+    },
+    {
+      "engagement_total": 169,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "GStreamer migrates their image decoding to Rust",
+      "title": "GStreamer migrates their image decoding to Rust"
+    },
+    {
+      "engagement_total": 86,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "Hello! I recently got a small microcontroller, and I thought it was a good opportunity to learn more about how ARM-based microcontrollers work under the hood and how Rust works on embedded devices. In this blog post, I go over how to implement a very basic example application in Rust from scratch, covering everything from runtime initialization to how to build memory-safe abstractions for peripher",
+      "title": "Embedded Rust from Scratch"
+    },
+    {
+      "engagement_total": 46,
+      "sources": [
+        "reddit"
+      ],
+      "summary": "This Week in Rust #679",
+      "title": "This Week in Rust #679"
+    }
+  ],
+  "freshness_verdicts": [],
+  "generated_at": "2026-12-20T00:45:57.587279Z",
+  "query": "async Rust",
+  "results": [
+    {
+      "candidate_id": "https://github.com/zephyrproject-rtos/zephyr-lang-rust/issues/196",
+      "cluster": 0,
+      "engagement": {
+        "comments": 1,
+        "reactions": 1
+      },
+      "published_at": "2026-12-18",
+      "relevance_score": 0.3088,
+      "source": "github",
+      "summary": "Issue. Umbrella ticket to track the work required to provide a first-class async Rust application experience on Zephyr.\n\n# Strategy\n\nProvide an integration layer that enables idiomatic Rust `async`/`.await` application code while keeping Zephyr as the underlying RTOS, scheduler, driver framework, and subsy",
+      "title": "Umbrella Ticket: Zephyr First Class Async Rust Roadmap",
+      "url": "https://github.com/zephyrproject-rtos/zephyr-lang-rust/issues/196"
+    },
+    {
+      "candidate_id": "https://github.com/terndotdev/tern/pull/960",
+      "cluster": 1,
+      "engagement": {
+        "comments": 1,
+        "reactions": 1
+      },
+      "published_at": "2026-12-16",
+      "relevance_score": 0.3027,
+      "source": "github",
+      "summary": "PR merged 2026-12-16. Closes #901\n\n## Summary\n\nStrengthens the tests #901 lists, which could pass without exercising what they name or depended on timing. One commit per theme:\n\n- **Real readings and the content index:** the host resource test requires byte counts for both memory fields, accepts an unreadable CPU, and ta",
+      "title": "test(workspace): strengthen Rust assertions and make async tests deterministic",
+      "url": "https://github.com/terndotdev/tern/pull/960"
+    },
+    {
+      "candidate_id": "https://github.com/ccxt/ccxt/pull/31596",
+      "cluster": 2,
+      "engagement": {
+        "comments": 0,
+        "reactions": 1
+      },
+      "published_at": "2026-12-14",
+      "relevance_score": 0.294,
+      "source": "github",
+      "summary": "PR with no recorded merge. ## Summary\n\nThe Rust IR printer can emit a `break` or `continue` inside an async block when the target loop surrounds the block. Rust rejects that jump with E0267. The printer now records the requested jump and emits it after awaiting the block. Nested async blocks relay the jump to the enclosing lo",
+      "title": "fix(build): preserve outer loop jumps across async try blocks in the Rust IR printer",
+      "url": "https://github.com/ccxt/ccxt/pull/31596"
+    },
+    {
+      "candidate_id": "https://neovim.io/news/release-0.13",
+      "cluster": 3,
+      "engagement": {
+        "comments": 7,
+        "points": 30
+      },
+      "published_at": "2026-12-09",
+      "relevance_score": 0.2881,
+      "source": "hackernews",
+      "summary": "There are no words to describe how much I love vi and neovim (even though I only leverage 5% of its potential) It really shows great software can be refined and modernized to stay relevant 50+ years later without loosing its soul. This is such an important lesson the neovim devs are teaching us. Th... k, so now with \"multicursor\" which seems to be all the rage. I have used vi, then vim, then neovim as my daily driver since 1985 and I consider myself a fairly advanced user (wrote the original patches for 'statusline' formatting and --remote ao.), but I must say this: <rant> I read the documentatio... I didn't know about the nvim-wasm project until now, that seems...",
+      "title": "Neovim 0.13: Multicursor, Remote-SSH, vim.async",
+      "url": "https://neovim.io/news/release-0.13/"
+    },
+    {
+      "candidate_id": "https://github.com/EffortlessMetrics/ripr-swarm/issues/17466",
+      "cluster": 4,
+      "engagement": {
+        "comments": 3,
+        "reactions": 1
+      },
+      "published_at": "2026-12-08",
+      "relevance_score": 0.2869,
+      "source": "github",
+      "summary": "Issue. Accuracy sweep of `ripr check --worktree` on harder Rust code, main **cf1f3f0b**. One fixture workspace (lib + proc-macro member), 38 one-line seeded edits, each compared with a real `cargo test` run (lib, integration and doctests; `CI=1 INSTA_UPDATE=no`). Each harness style has a function tested at",
+      "title": "Advanced Rust accuracy sweep (async, traits, macros, cfg, should_panic, proptest, rstest, insta, doctests): results on main cf1f3f0b",
+      "url": "https://github.com/EffortlessMetrics/ripr-swarm/issues/17466"
+    },
+    {
+      "candidate_id": "https://github.com/EffortlessMetrics/ripr-swarm/issues/17398",
+      "cluster": 5,
+      "engagement": {
+        "comments": 2,
+        "reactions": 1
+      },
+      "published_at": "2026-12-08",
+      "relevance_score": 0.2838,
+      "source": "github",
+      "summary": "Issue. ## Rust async: calls and assertions inside `block_on(async { .. })` get no credit, so async-crate doctests never count\n\nThe standard smol/futures doctest shape is `# futures_lite::future::block_on(async { ... assert_eq!(cell.set(1).await, Ok(&1)); # });`.\n\n1. `BLOCK_ON_PATHS` (`crates/ripr/src/analy",
+      "title": "rust async: calls and assertions inside block_on(async {..}) get no credit (futures_lite missing, reach not traced)",
+      "url": "https://github.com/EffortlessMetrics/ripr-swarm/issues/17398"
+    },
+    {
+      "candidate_id": "https://github.com/metadatastician/gossamer/pull/216",
+      "cluster": 6,
+      "engagement": {
+        "comments": 5,
+        "reactions": 1
+      },
+      "published_at": "2026-12-04",
+      "relevance_score": 0.2762,
+      "source": "github",
+      "summary": "PR merged 2026-12-04. ## Rust async IPC\n\nGTK starts a worker per admitted async request. Requests for the same command share the closure registered in Rust. Require `Sync` alongside `Send` at `App::command_async`, before type erasure. The synchronous registration still accepts a `Send`-only capture. Async callers using i",
+      "title": "Require shareable handlers for Rust async IPC",
+      "url": "https://github.com/metadatastician/gossamer/pull/216"
+    },
+    {
+      "candidate_id": "https://github.com/kalaspuff/bsonic/pull/5",
+      "cluster": 7,
+      "engagement": {
+        "comments": 3,
+        "reactions": 1
+      },
+      "published_at": "2026-12-04",
+      "relevance_score": 0.2746,
+      "source": "github",
+      "summary": "PR merged 2026-12-04. ## What and why\n\nThe Python API on the Rust core: `bsonic.Client(uri, ...)`, an async context manager whose settings are checked when it is created and whose connection pool starts on first use, with `ping()`, databases, commands and collections. Collections have `insert_one`, `insert_many`, `find_o",
+      "title": "feat: async client, collections and cursors, with BSON conversion in Rust",
+      "url": "https://github.com/kalaspuff/bsonic/pull/5"
+    },
+    {
+      "candidate_id": "https://github.com/DiverOfDark/phos/pull/150",
+      "cluster": 8,
+      "engagement": {
+        "comments": 3,
+        "reactions": 1
+      },
+      "published_at": "2026-11-24",
+      "relevance_score": 0.2485,
+      "source": "github",
+      "summary": "PR merged 2026-11-24. This PR contains the following updates:\n\n| Package | Type | Update | Change |\n|---|---|---|---|\n| [async-trait](https://redirect.github.com/dtolnay/async-trait) | dependencies | patch | `0.1.89` \u2192 `0.1.92` |\n\n---\n\n### Release Notes\n\n<details>\n<summary>dtolnay/async-trait (async-trait)</summary>\n\n###",
+      "title": "Update Rust crate async-trait to v0.1.92",
+      "url": "https://github.com/DiverOfDark/phos/pull/150"
+    },
+    {
+      "candidate_id": "https://github.com/opengrep/opengrep/issues/939",
+      "cluster": 9,
+      "engagement": {
+        "comments": 0,
+        "reactions": 2
+      },
+      "published_at": "2026-11-22",
+      "relevance_score": 0.2363,
+      "source": "github",
+      "summary": "Issue closed 2026-11-24. **Versions:** opengrep 2.0.0 (macOS arm64), compared with semgrep 1.185.0\n\n### Summary\n\nThe Rust parser rejects async closures, which have been stable since Rust 1.85 (Feb 2025) and are common in tokio/axum code. The parse error is reported as `PartialParsing`. The fallback still finds plain pattern",
+      "title": "Rust: async closures (`async |..|`) fail to parse; taint inside them is lost",
+      "url": "https://github.com/opengrep/opengrep/issues/939"
+    },
+    {
+      "candidate_id": "https://news.ycombinator.com/item?id=50722290",
+      "cluster": 10,
+      "engagement": {
+        "comments": 0,
+        "points": 5
+      },
+      "published_at": "2026-12-01",
+      "relevance_score": 0.2208,
+      "source": "hackernews",
+      "summary": "Show HN: async-anywhere, a Python library for crossing between async/sync code Python's asyncio ecosystem, especially its tools for crossing between asynchronous and blocking code, is broken in some frustrating ways. I made a library, \"async-anywhere\", to help with a few common issues in this area. It contains: 1. AwaitableFuture, a future which can be blocked on or awaited, from anywhere, any number of times. 2. EventLoopExecutor, a worker backed by a single thread that runs async code on a captive event loop, and produces AwaitableFutures for interacting with jobs. 3. StateTracker, a simple state machine which allows observers to wait on and react to state transitions from anywhere. Those primitives",
+      "title": "Show HN: async-anywhere, a Python library for crossing between async/sync code",
+      "url": "https://news.ycombinator.com/item?id=50722290"
+    },
+    {
+      "candidate_id": "https://vigneshx.com/blog/what-is-mcp",
+      "cluster": 11,
+      "engagement": {
+        "comments": 1,
+        "points": 4
+      },
+      "published_at": "2026-11-26",
+      "relevance_score": 0.2132,
+      "source": "hackernews",
+      "summary": "I'm over the MCP spec to be honest. Let's just wrap a CLI/API call with a skill and call it a day. It made sense when the models were ok-ish but it's not really required anymore.",
+      "title": "MCP v2: Moving from Tool Calling to Async Tasks, Elicitation, and File Handoffs",
+      "url": "https://vigneshx.com/blog/what-is-mcp/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1yjq1ch",
+      "cluster": 12,
+      "engagement": {
+        "num_comments": 21,
+        "score": 60
+      },
+      "published_at": "2026-12-13",
+      "relevance_score": 0.0465,
+      "source": "reddit",
+      "summary": "So although Vizia uses css for styling, it's not based on Web technologies and has a fully native skia renderer and doesn't use a Web view or browser. From an architectural point of view they work quite differently, with Vizia being ECS based with fine grained reactivity using signals and Dioxus being more react-like with a virtual DOM if I am not mistaken. I can try and put something together for you later today. I was inspired by the elm architecture when designing how state updates, and you're probably right that this should be mentioned somewhere. I don't actually know elm itself but I am familiar with Iced which uses the same pattern. However, unlike iced state can be stored...",
+      "title": "Vizia 0.5 released: A pure-Rust declarative, reactive desktop GUI framework",
+      "url": "https://www.reddit.com/r/rust/comments/1yjq1ch/vizia_05_released_a_purerust_declarative_reactive/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1ycrw3i",
+      "cluster": 13,
+      "engagement": {
+        "num_comments": 133,
+        "score": 1662
+      },
+      "published_at": "2026-12-04",
+      "relevance_score": 0.041,
+      "source": "reddit",
+      "summary": "Congratulations! This is a great accomplishment and one reason why open source is awesome. What you're doing is bringing good software to anyone who wants to use it. NVIDIA: one more free dependency, billions in revenue. You: one warm feeling. Open source economics in a single post. I mean, you're not wrong that Nvidia is getting free code, but this is a really bad way to look at open-source in my opinion.",
+      "title": "I just found out NVIDIA is using my Rust crate for one of their CLIs",
+      "url": "https://www.reddit.com/r/rust/comments/1ycrw3i/i_just_found_out_nvidia_is_using_my_rust_crate/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1ydoq2x",
+      "cluster": 14,
+      "engagement": {
+        "num_comments": 26,
+        "score": 83
+      },
+      "published_at": "2026-12-05",
+      "relevance_score": 0.0337,
+      "source": "reddit",
+      "summary": "[bat](https://github.com/sharkdp/bat) (also written in Rust) supports your \\`lines\\` usecase exactly. Great job on the tools.\n\n    bat myfile -r {START}[:{END}][:{AROUND}]\n    \n    # Line 7\n    bat myfile -r 7\n    \n    # Lines 7-10\n    bat myfile -r 7:10\n    bat myfile -r 7:+3\n    \n    # Lines 7-10 and 14-19\n    bat myfile -r 7:10 -r 14:19 TIL, been using bat for years Stupid question but is it called awk because it's awkward?",
+      "title": "Learning Rust, so I wrote two \"moreutils\" I wish I'd had ten years ago.",
+      "url": "https://www.reddit.com/r/rust/comments/1ydoq2x/learning_rust_so_i_wrote_two_moreutils_i_wish_id/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1ymcy1e",
+      "cluster": 15,
+      "engagement": {
+        "num_comments": 37,
+        "score": 168
+      },
+      "published_at": "2026-12-16",
+      "relevance_score": 0.0232,
+      "source": "reddit",
+      "summary": "Maybe the I phrased it badly\ud83d\ude05, by \"peripheral\" I meant they don't affect the core design principles. they are by no means trivial, but in fact essential for a web framework. While I'm very interested in a web framework like this, it does seem concerning that you regard things like HTTP/2, WebSockets, SSE, and **testing** as peripheral features... We need more thread-per-core frameworks. Thanks for sharing! :)\n\nLike others, I'm curious about performance. Could you share some benchmark data?",
+      "title": "Monet:  a Rust web framework with structured concurrency that frees you from the Send + Sync + 'static pain",
+      "url": "https://www.reddit.com/r/rust/comments/1ymcy1e/monet_a_rust_web_framework_with_structured/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1y6yu9q",
+      "cluster": 16,
+      "engagement": {
+        "num_comments": 152,
+        "score": 421
+      },
+      "published_at": "2026-11-27",
+      "relevance_score": 0.0,
+      "source": "reddit",
+      "summary": "Hilariously, Anthropic generally has humans write their external communications How come this post does not sound like AI? Because anthropic doesn\u2019t have top notch engineering culture and their products like Claude are horribly vibe coded. It\u2019s only gotten so much better now because Claude has gotten so much better. The only thing good at anthropic is the researchers",
+      "title": "Anthropic: Migrating our Messages API to Rust",
+      "url": "https://www.reddit.com/r/rust/comments/1y6yu9q/anthropic_migrating_our_messages_api_to_rust/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1yd5ckz",
+      "cluster": 17,
+      "engagement": {
+        "num_comments": 87,
+        "score": 487
+      },
+      "published_at": "2026-12-05",
+      "relevance_score": 0.0,
+      "source": "reddit",
+      "summary": "Are we ever going to get details on this \"urgent, but no immediate threat\" issue? All we've gotten to this point is a sales pitch from cloudflare Maybe if Anthropic wasn't calling in a bomb threat every 2 weeks we could actually believe them when they claim to have something legitimate worth worrying about. Assume it's concern over encrypted sessions being recorded now, and decrypted a year or three down the road. \n\nIt's urgent to get off the existing key exchange algorithms if they're anticipating cracks a few years down the road, unless you're 100% certain nobody is recording your data exchanges.\n\nThus \"urgent but no immediate threat\".",
+      "title": "Official Announcement: Rust, Post-Quantum Cryptography, and You",
+      "url": "https://www.reddit.com/r/rust/comments/1yd5ckz/official_announcement_rust_postquantum/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1y624mb",
+      "cluster": 18,
+      "engagement": {
+        "num_comments": 54,
+        "score": 564
+      },
+      "published_at": "2026-11-26",
+      "relevance_score": 0.0,
+      "source": "reddit",
+      "summary": "Not AI!\n\n  \nThank you! Loved it! It is [actually AI](https://github.com/theZackD/build-your-own-paint/commit/386ea24d3a0d5f1643b7ad37d672c5e624f173fa)\n\nOP is just being dishonest and overwrote history to hide it, which is a pretty scummy thing to do.. If you are lying in your commits, why should I believe anything you are saying? You literally went out of your way to hide the AI use. \n\nWhy not just be transparent about the AI use? Why did you just accept the gratitude by the parent comment instead of coming clean?",
+      "title": "I wrote a step-by-step tutorial to learn Rust by building a small Paint app from scratch",
+      "url": "https://www.reddit.com/r/rust/comments/1y624mb/i_wrote_a_stepbystep_tutorial_to_learn_rust_by/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1yj6udt",
+      "cluster": 19,
+      "engagement": {
+        "num_comments": 73,
+        "score": 250
+      },
+      "published_at": "2026-12-12",
+      "relevance_score": 0.0,
+      "source": "reddit",
+      "summary": "Totally gonna trust the AI psychosis guy with my data... Well, I would argue that AI psychosis is the least significant of worries when it comes to Kent Oversteet, but valid It might be a hot take on this sub, but I don't really mind when an experienced developer is slopping a Rust port. The issue lies with people who don't know what they're doing and want to promote themselves by claiming how much better their tool is just because it's in Rust and therefore superior.\n\nHis idea regarding formal verification is truly interesting.",
+      "title": "bcachefs is 100% Rust now",
+      "url": "https://www.reddit.com/r/rust/comments/1yj6udt/bcachefs_is_100_rust_now/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1y77h8b",
+      "cluster": 20,
+      "engagement": {
+        "num_comments": 19,
+        "score": 377
+      },
+      "published_at": "2026-11-27",
+      "relevance_score": 0.0,
+      "source": "reddit",
+      "summary": "Rust 1.100.1",
+      "title": "Rust 1.100.1",
+      "url": "https://www.reddit.com/r/rust/comments/1y77h8b/rust_11001/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1ymzhjk",
+      "cluster": 21,
+      "engagement": {
+        "num_comments": 3,
+        "score": 169
+      },
+      "published_at": "2026-12-17",
+      "relevance_score": 0.0,
+      "source": "reddit",
+      "summary": "GStreamer migrates their image decoding to Rust",
+      "title": "GStreamer migrates their image decoding to Rust",
+      "url": "https://www.reddit.com/r/rust/comments/1ymzhjk/gstreamer_migrates_their_image_decoding_to_rust/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1ydtkik",
+      "cluster": 22,
+      "engagement": {
+        "num_comments": 5,
+        "score": 86
+      },
+      "published_at": "2026-12-05",
+      "relevance_score": 0.0,
+      "source": "reddit",
+      "summary": "Hello! I recently got a small microcontroller, and I thought it was a good opportunity to learn more about how ARM-based microcontrollers work under the hood and how Rust works on embedded devices. In this blog post, I go over how to implement a very basic example application in Rust from scratch, covering everything from runtime initialization to how to build memory-safe abstractions for peripher",
+      "title": "Embedded Rust from Scratch",
+      "url": "https://www.reddit.com/r/rust/comments/1ydtkik/embedded_rust_from_scratch/"
+    },
+    {
+      "candidate_id": "https://reddit.com/comments/1y69l2r",
+      "cluster": 23,
+      "engagement": {
+        "num_comments": 5,
+        "score": 46
+      },
+      "published_at": "2026-11-26",
+      "relevance_score": 0.0,
+      "source": "reddit",
+      "summary": "This Week in Rust #679",
+      "title": "This Week in Rust #679",
+      "url": "https://www.reddit.com/r/rust/comments/1y69l2r/this_week_in_rust_679/"
+    }
+  ],
+  "schema_version": "1.4",
+  "source_status": {
+    "github": "ok",
+    "grounding": "unreachable",
+    "hackernews": "ok",
+    "polymarket": "no-results",
+    "reddit": "ok"
+  },
+  "usage": null,
+  "window_days": 30
+}

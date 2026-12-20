@@ -1,0 +1,14 @@
+[Unit]
+Description=Where Tuber asks the 30-day engine for one topic
+
+[Socket]
+ListenStream=/run/tuber-last30.sock
+SocketUser=root
+SocketGroup=tuber
+SocketMode=0660
+Accept=yes
+# One engine run at a time: it is the heaviest thing Tuber starts.
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

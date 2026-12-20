@@ -217,7 +217,7 @@ status_preflight
 say "Packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq </dev/null
-apt-get install -y -qq git curl ca-certificates xz-utils unzip ffmpeg openssh-client sudo procps </dev/null >/dev/null
+apt-get install -y -qq git curl ca-certificates xz-utils unzip ffmpeg openssh-client sudo procps python3 </dev/null >/dev/null
 # repair opens blocked pages in the system's own browser, which the system keeps
 # updated. Ubuntu ships Chromium only as a snap, which the service cannot run.
 # Read whole first: grep -q would close the pipe early, which pipefail counts as a
@@ -233,6 +233,9 @@ id tuber >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --
 id tuber-build >/dev/null 2>&1 || useradd --system --user-group --home-dir "$BUILD_HOME" --shell /usr/sbin/nologin tuber-build
 id tuber-skill >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin tuber-skill
 id tuber-browser >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin tuber-browser
+# The 30-day engine and its proxy, each an account that owns nothing and shares nothing with the others.
+id tuber-last30 >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin tuber-last30
+id tuber-last30-net >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin tuber-last30-net
 # The reader runs a command of its own, which sshd starts through the account's
 # shell, so the shell must exist; the forced command is all that key can run.
 if id tuber-status >/dev/null 2>&1; then
@@ -276,6 +279,7 @@ fi
 
 say "Scripts and services"
 install -o root -g root -m 0755 "$HERE/deploy/release.sh" "$HERE/deploy/update.sh" "$HERE/deploy/activate.sh" "$HERE/deploy/tools.sh" "$LIB/"
+install -o root -g root -m 0755 "$HERE/deploy/last30.sh" "$LIB/"
 install -o root -g root -m 0755 "$HERE/deploy/tuber-run" /usr/local/bin/tuber-run
 install -o root -g root -m 0755 "$HERE/deploy/tuber-sweeps" /usr/local/bin/tuber-sweeps
 install -o root -g root -m 0644 "$HERE"/deploy/systemd/* /etc/systemd/system/
@@ -562,6 +566,18 @@ systemctl enable --quiet --now tuber-update.timer
 systemctl enable --quiet --now tuber-browser.socket tuber-browser-public.socket
 # Skills with a transform run only here, kept from the network and the agent's files.
 systemctl enable --quiet --now tuber-skill.socket
+# The 30-day engine is fetched at the one commit this release pins, and its own socket and proxy are started only once it is
+# there; without it /last30days says the engine is not installed yet.
+say "30-day engine"
+engine_commit="$("$OPT/node/bin/node" --input-type=module -e 'const { ENGINE_COMMIT } = await import(process.argv[1]); console.log(ENGINE_COMMIT);' "$OPT/releases/$HEAD_SHA/dist/src/last30/limits.js")"
+if "$LIB/last30.sh" "$engine_commit"; then
+  systemctl enable --quiet --now tuber-last30-net.socket tuber-last30.socket
+  # One real question, as the agent would put it.
+  sudo -u tuber "$OPT/node/bin/node" "$OPT/releases/$HEAD_SHA/dist/src/last30/engine-check.js" /run/tuber-last30.sock || true
+else
+  systemctl disable --quiet --now tuber-last30.socket tuber-last30-net.socket 2>/dev/null || true
+  echo "30-day answers stay off until the engine is installed; run this script again to try once more."
+fi
 # Said by setup itself, so no command after it has to name the unit. A public
 # page, because the service is kept from local addresses.
 sudo -u tuber "$OPT/node/bin/node" "$OPT/releases/$HEAD_SHA/dist/src/repair/browser-check.js" \

@@ -12,7 +12,7 @@ the tests; `npm run build` only builds.
 - Article and transcript text never passes through a model, and nothing invents
   it. The exceptions are the current-question reader below and captions burned into a video, which a model reads from
   frames, with no tools, and the staged item says so.
-- Briefing sources are, with current-question pages below, the only fetched text a model reads: the briefings' writer
+- Briefing sources are, with current-question pages and 30-day results below, the only fetched text a model reads: the briefings' writer
   gets the excerpts code fetched from the listed sources, with no tools, and
   returns JSON that cites item numbers. Code checks every link, version, date and
   advisory ID against the fetched items before anything is sent, and links come
@@ -42,6 +42,13 @@ the tests; `npm run build` only builds.
   replacement link is only a suggestion, and a saved source changes only on the owner's own
   typed, confirmed request. `search-check`, run by hand, is the one search outside a question: fixed public
   queries and two pages, whether or not search is on, spent from the same 100, never in a trial.
+- A 30-day question, only the owner's own typed one and never in a paid trial, runs the last30days engine at one pinned
+  commit in its own unit, which holds no key, reaches none of Tuber's files and has no network but a proxy that opens
+  five fixed hosts. Tuber's own code adds headlines and short excerpts from two news feeds and, with the Google
+  sign-in, video titles, views and top comments from the YouTube Data API; the engine's service never holds that
+  sign-in. Code makes the query from the topic. One tool-free call that sees only the topic names the Reddit
+  communities, and one tool-free call writes from the numbered items. Code keeps a claim only when every figure and date
+  in it stands in a cited item, and writes every link. There is no provider fallback.
 - The tool route's model never edits the briefings and never sends one. Its
   `propose_briefing_change` and `run_briefing` only put a question; a change or a
   one-off run happens only when the owner's own next typed message is yes, and a
@@ -149,6 +156,11 @@ The VM needs about 3 GB of memory because the offline check's own guest takes 2 
 less free memory should use the hosted rehearsal instead: push a branch named `tmp/rollout-<words>` (or run the
 "Rollout rehearsal" workflow by hand) and a GitHub-hosted runner, which has KVM, becomes the disposable machine through
 `test/rollout-runner.sh` and runs both checks with no secret. It is not a required check.
+
+Change `deploy/systemd/tuber-last30*`, `deploy/last30.sh` or `src/last30/engine-run.ts` and also check the installed
+engine units: after `deploy/setup.sh`, `src/last30/engine-check.ts` (which setup runs) asks the real socket for one
+topic. It is not part of `npm test`; the unit's memory cap and sandbox are set from measurements of the engine run
+outside the unit and have not been proven by a disposable-VM check.
 
 Change `deploy/systemd/tuber-claude@.service` and also run `npm run check:unit-probe`. It
 is not part of `npm test`: it applies the unit's own sandbox directives that a user

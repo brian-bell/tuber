@@ -1,0 +1,221 @@
+{
+ "_note": "Rows are YouTube's public search results for 'Home Assistant' read on 2026-12-19 (date, views, id, channel, title), put in the shape the Data API documents for search.list and videos.list. The comments are written by hand in the shape commentThreads.list documents: no signed-in call was made.",
+ "search": {
+  "items": [
+   {
+    "id": {
+     "kind": "youtube#video",
+     "videoId": "yPz827Jowmo"
+    }
+   },
+   {
+    "id": {
+     "kind": "youtube#video",
+     "videoId": "WvMO6TaSHxA"
+    }
+   },
+   {
+    "id": {
+     "kind": "youtube#video",
+     "videoId": "nmKItGK1Et8"
+    }
+   },
+   {
+    "id": {
+     "kind": "youtube#video",
+     "videoId": "xXc0Fvdgyfg"
+    }
+   },
+   {
+    "id": {
+     "kind": "youtube#video",
+     "videoId": "m8X9bLwBraY"
+    }
+   },
+   {
+    "id": {
+     "kind": "youtube#video",
+     "videoId": "h7uWdRZ4ouc"
+    }
+   },
+   {
+    "id": {
+     "kind": "youtube#video",
+     "videoId": "i8f2iBOoIPs"
+    }
+   },
+   {
+    "id": {
+     "kind": "youtube#video",
+     "videoId": "8MOnU0IoGCY"
+    }
+   },
+   {
+    "id": {
+     "kind": "youtube#video",
+     "videoId": "LQX_jlc-IbA"
+    }
+   },
+   {
+    "id": {
+     "kind": "youtube#video",
+     "videoId": "jsO_e11mXGA"
+    }
+   }
+  ]
+ },
+ "videos": {
+  "items": [
+   {
+    "id": "yPz827Jowmo",
+    "snippet": {
+     "title": "Using Music Assistant to Level Up My Smart Home!",
+     "channelTitle": "Smart Home Solver",
+     "publishedAt": "2026-12-19T12:00:00Z"
+    },
+    "statistics": {
+     "viewCount": "15852"
+    }
+   },
+   {
+    "id": "WvMO6TaSHxA",
+    "snippet": {
+     "title": "4 Home Assistant Marketplace Picks for December 2026",
+     "channelTitle": "BeardedTinker",
+     "publishedAt": "2026-12-19T12:00:00Z"
+    },
+    "statistics": {
+     "viewCount": "2161"
+    }
+   },
+   {
+    "id": "nmKItGK1Et8",
+    "snippet": {
+     "title": "Your Smart Home ideas are UNHINGED!",
+     "channelTitle": "Paul Hibbert (Hibbert Home Tech)",
+     "publishedAt": "2026-12-19T12:00:00Z"
+    },
+    "statistics": {
+     "viewCount": "28424"
+    }
+   },
+   {
+    "id": "xXc0Fvdgyfg",
+    "snippet": {
+     "title": "Home Assistant Made Me Do It! (Official Music Video)",
+     "channelTitle": "Smart Life",
+     "publishedAt": "2026-12-06T12:00:00Z"
+    },
+    "statistics": {
+     "viewCount": "23657"
+    }
+   },
+   {
+    "id": "m8X9bLwBraY",
+    "snippet": {
+     "title": "The Smart Home Gadget I Didn't Know I Needed (Home Assistant AUX-2)",
+     "channelTitle": "Speak to the Geek",
+     "publishedAt": "2026-12-19T12:00:00Z"
+    },
+    "statistics": {
+     "viewCount": "9787"
+    }
+   },
+   {
+    "id": "h7uWdRZ4ouc",
+    "snippet": {
+     "title": "Home Assistant 2026.12: The Voice Features I've Been Waiting For",
+     "channelTitle": "Automation Addict",
+     "publishedAt": "2026-12-08T12:00:00Z"
+    },
+    "statistics": {
+     "viewCount": "82912"
+    }
+   },
+   {
+    "id": "i8f2iBOoIPs",
+    "snippet": {
+     "title": "Home Assistant 2026.12 Makes Voice Assistants Smarter!",
+     "channelTitle": "BeardedTinker",
+     "publishedAt": "2026-12-06T12:00:00Z"
+    },
+    "statistics": {
+     "viewCount": "33261"
+    }
+   },
+   {
+    "id": "8MOnU0IoGCY",
+    "snippet": {
+     "title": "Homescape GitHub Explained: Local 3D Home Assistant Dashboard",
+     "channelTitle": "Alex Hitt",
+     "publishedAt": "2026-11-29T12:00:00Z"
+    },
+    "statistics": {
+     "viewCount": "425"
+    }
+   },
+   {
+    "id": "LQX_jlc-IbA",
+    "snippet": {
+     "title": "The New Era of Home Assistant ",
+     "channelTitle": "Teach Me Smart Life",
+     "publishedAt": "2026-12-17T12:00:00Z"
+    },
+    "statistics": {
+     "viewCount": "274611"
+    }
+   },
+   {
+    "id": "jsO_e11mXGA",
+    "snippet": {
+     "title": "Home Assistant Can Open My Garage Without the Cloud",
+     "channelTitle": "Lawrence Systems",
+     "publishedAt": "2026-12-17T12:00:00Z"
+    },
+    "statistics": {
+     "viewCount": "56362"
+    }
+   }
+  ]
+ },
+ "comments": {
+  "LQX_jlc-IbA": {
+   "items": [
+    {
+     "snippet": {
+      "topLevelComment": {
+       "snippet": {
+        "textDisplay": "Finally someone explains how to use an AI agent with Home Assistant without breaking the config.",
+        "likeCount": 412
+       }
+      }
+     }
+    },
+    {
+     "snippet": {
+      "topLevelComment": {
+       "snippet": {
+        "textDisplay": "The voice section alone is worth watching.",
+        "likeCount": 57
+       }
+      }
+     }
+    }
+   ]
+  },
+  "jsO_e11mXGA": {
+   "items": [
+    {
+     "snippet": {
+      "topLevelComment": {
+       "snippet": {
+        "textDisplay": "Local control is the whole point of Home Assistant.",
+        "likeCount": 133
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+}

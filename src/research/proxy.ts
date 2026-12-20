@@ -15,7 +15,17 @@ export interface PublicProxy {
 
 export type Dial = (address: string, port: number) => Socket;
 
-export async function startPublicProxy(resolve: ProbeDeps["resolve"], dial: Dial = (address, port) => connect({ host: address, port })): Promise<PublicProxy> {
+export interface ProxyOptions {
+  // When given, only these names are tunnelled to, still only to public addresses on port 443: the 30-day engine's
+  // five hosts. The name is judged as written, never as the address it resolves to.
+  allow?: ReadonlySet<string>;
+  // Where to listen instead of an ephemeral loopback port: a socket path, or a descriptor systemd passed in.
+  listen?: { path: string } | { fd: number };
+  // Called at each CONNECT, so a host started by a socket can leave when nothing has used it for a while.
+  onConnect?: () => void;
+}
+
+export async function startPublicProxy(resolve: ProbeDeps["resolve"], dial: Dial = (address, port) => connect({ host: address, port }), options: ProxyOptions = {}): Promise<PublicProxy> {
   const refused: string[] = [];
   const open = new Set<Socket>();
   let closing: Promise<void> | undefined;
@@ -37,9 +47,11 @@ export async function startPublicProxy(resolve: ProbeDeps["resolve"], dial: Dial
       refused.push(`connect ${req.url ?? ""}`);
       client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
     };
+    options.onConnect?.();
     const target = /^(\[[^\]]+\]|[^:[\]]+):(\d+)$/.exec(req.url ?? "");
     if (!target || target[2] !== "443") return refuse();
     const host = target[1]!.replace(/^\[|\]$/g, "").toLowerCase();
+    if (options.allow && !options.allow.has(host)) return refuse();
     let addresses: string[];
     try {
       addresses = isIP(host) ? [host] : await resolve(host);
@@ -64,9 +76,13 @@ export async function startPublicProxy(resolve: ProbeDeps["resolve"], dial: Dial
       client.pipe(upstream);
     });
   });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  await new Promise<void>((done, fail) => {
+    server.once("error", fail);
+    if (!options.listen) server.listen(0, "127.0.0.1", done);
+    else server.listen(options.listen, done);
+  });
   return {
-    port: (server.address() as AddressInfo).port,
+    port: options.listen ? 0 : (server.address() as AddressInfo).port,
     refused,
     close: () => (closing ??= new Promise<void>((done) => {
       for (const socket of open) socket.destroy();

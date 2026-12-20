@@ -19,7 +19,15 @@ import { factsReply, savedFacts } from "./chat/facts.js";
 import { pickOffered, render, select, terms } from "./chat/context.js";
 import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
-import { asksForLookup, asksForReplacement, isOperational, mayAct } from "./chat/route.js";
+import { asksForLookup, asksForReplacement, isOperational, last30Topic, mayAct } from "./chat/route.js";
+import { existsSync } from "node:fs";
+import { googleAuth } from "./google.js";
+import { engineClient, type RunEngine } from "./last30/engine.js";
+import { LAST30_LIMITS } from "./last30/limits.js";
+import { modelAsk } from "./last30/model.js";
+import { lastThirtyDays } from "./last30/run.js";
+import { publicTopic } from "./research/query.js";
+import type { GoogleCalls } from "./videos.js";
 import { runTurn, type AgentDeps } from "./model/agent.js";
 import { checkResult, runChecks } from "./model/checks.js";
 import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
@@ -49,6 +57,7 @@ sweep: take the newsletters out of your Gmail inbox now
 skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
 keep: whose mail is always imported; keep add <sender>, keep remove <sender>
 model: which model reads your messages; model <provider:name> changes it
+/last30days <topic>: what happened with a topic in the last 30 days, from Reddit, Hacker News, GitHub, Polymarket, news and YouTube, with a link for each point; or ask in words, like "what happened with Home Assistant in the last 30 days?"
 /skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
 /build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>, /build diff <id>; where publishing is on, /build publish <id> <start of its digest> opens one draft pull request
 /brief: the briefings, when they go out, and how to change them; or just say it, like "move Rust to 8am"
@@ -85,6 +94,8 @@ export interface BotDeps {
   // How the briefings reach the web: this machine's fetch and the browser service,
   // unless given. The probe's name lookup is given only by tests.
   web?: { fetch?: typeof fetch; page?: Fetch; resolve?: ProbeDeps["resolve"]; search?: Search; researchPage?: Fetch };
+  // The 30-day answers' own stand-ins: the engine's client, whether it is installed, the news feeds' fetch and the Google calls.
+  last30?: { engine?: RunEngine; installed?: () => boolean; fetch?: typeof fetch; google?: GoogleCalls; totalMs?: number };
   // How long a lookup may run before it is stopped; 30 seconds unless a test sets it.
   deadlineMs?: number;
   // How long one page of a lookup may take; 8 seconds unless a test sets it.
@@ -110,7 +121,7 @@ interface Waiting {
 const sameWords = (a: string[], b: string[]): boolean => a.length > 0 && a.length === b.length && a.every((word) => b.includes(word));
 
 // Where the model-answered message went, as a fixed receipt; the words of the message and its answer are never in it.
-function routed(route: "chat" | "tools" | "lookup", answer: Answer): Answer {
+function routed(route: "chat" | "tools" | "lookup" | "last30", answer: Answer): Answer {
   const trace = currentTrace();
   if (trace) receipt("answer", trace.update, { route });
   return answer;
@@ -224,6 +235,7 @@ export class Bot {
     }
     if (command.kind === "skill") return command.action === "forwarded" ? { route: "skill", reason: "forwarded" } : { route: "skill" };
     if (command.kind === "brief") return command.brief.action === "forwarded" ? { route: "brief", reason: "forwarded" } : { route: "brief" };
+    if (command.kind === "last30") return command.typed === false ? { route: "last30", reason: "forwarded" } : { route: "last30" };
     if ((command.kind === "free" || command.kind === "delete") && command.typed === false) return { route: command.kind, reason: "forwarded" };
     return { route: command.kind };
   }
@@ -328,6 +340,12 @@ export class Bot {
           else await this.deps.chat.sendMessage(chatId, this.build(command, intake), { plain: true });
         }
         return;
+      case "last30": {
+        const answer = this.planLast30(message, command.text, command.typed !== false);
+        const sent = await send(answer.text);
+        answer.after?.(sent);
+        return;
+      }
       case "brief": {
         // The question a /brief remove puts is answered by the next message.
         const sent = await send(await this.briefings.command(command.brief));
@@ -392,6 +410,7 @@ export class Bot {
     if (!typed && command.kind === "brief" && !["list", "show", "log", "usage"].includes(command.brief.action)) command = { kind: "brief", brief: { action: "forwarded" } };
     if (!typed && command.kind === "delete") command = { kind: "delete", id: command.id, typed: false };
     if (!typed && command.kind === "new") command = { kind: "free", text: textOf(message), typed: false };
+    if (!typed && command.kind === "last30") command = { kind: "last30", text: command.text, typed: false };
     if (!typed && command.kind === "free") command = { kind: "free", text: command.text, typed: false };
     return command;
   }
@@ -511,6 +530,9 @@ export class Bot {
     // calls no tool the message was not one, and the same message goes on to the chat.
     const resumed = this.resumeWhich(message, text, spec, typed);
     if (resumed) return routed("lookup", resumed);
+    // Asked in words, a question about the last 30 days is tried before the tool route and the lookup of current questions.
+    const topic30 = typed && config.last30 && !config.trial ? last30Topic(text) : undefined;
+    if (topic30 !== undefined) return routed("last30", this.planLast30(message, topic30, typed));
     if (isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
       const facts: string[] = [];
       const done = await runTurn(this.model(spec), this.agentDeps(typed), text, facts, !mayAct(text, this.briefings.defs().map((def) => def.name)));
@@ -575,6 +597,85 @@ export class Bot {
       text: "Looking that up in public sources. I will answer this message when I have it, within 30 seconds.",
       after: () => this.beginLookup(message, text, spec, guard, topic, failed),
     };
+  }
+
+  // A 30-day question: only the owner's own typed one, never in a paid trial, and its topic is made public by code before
+  // anything starts, so a refused topic costs nothing and sends nothing.
+  private planLast30(message: TelegramMessage, said: string, typed: boolean): Answer {
+    const { config, ledger } = this.deps;
+    if (!typed) return { text: "A 30-day question starts only from a message you type yourself, not from a forwarded or inline-bot message." };
+    if (!config.last30) return { text: "30-day answers are off on this install." };
+    if (config.trial) return { text: "30-day answers are not run in a paid trial." };
+    const spec = parseSpec(activeModel(config, ledger));
+    if (!spec || !usableModel(config, ledger)) return { text: `Model unavailable: ${modelLine(config, ledger)}. A 30-day answer needs it to write.` };
+    if (this.qualifying.has(spec.id)) return { text: `Model unavailable: ${spec.id} is still being checked.` };
+    if (!said.trim()) return { text: "Which topic? Send /last30days and the topic, such as /last30days home assistant." };
+    const asked = publicTopic(said);
+    if ("refused" in asked) return { text: asked.refused };
+    if (this.lookup) return { text: "I am still looking something up for you. Ask again once it answers." };
+    if (!(this.deps.last30?.installed ?? (() => existsSync(config.last30Socket)))()) return { text: "The 30-day engine is not installed yet, so I cannot answer that. Run deploy/setup.sh on this computer to install it; everything else keeps working." };
+    const scope = chatScope(config, ledger, message.chat.id, spec.provider);
+    this.memory.scope(scope);
+    const guard: Guard = { epoch: this.memory.epoch, scope };
+    return {
+      text: "Researching the last 30 days of that. I will answer this message when I have it, within 3 minutes.",
+      after: () => this.beginLast30(message, asked.query, spec, guard),
+    };
+  }
+
+  // Runs beside the queue like a lookup does, and takes the same one place, so only one of them runs at a time.
+  private beginLast30(message: TelegramMessage, topic: string, spec: ModelSpec, guard: Guard): void {
+    const { config } = this.deps;
+    const controller = new AbortController();
+    this.lookup = { controller };
+    const deadlineController = new AbortController();
+    const deadline = deadlineController.signal;
+    const totalMs = this.deps.last30?.totalMs ?? LAST30_LIMITS.totalMs;
+    const deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The 30-day question passed its deadline", "TimeoutError")), totalMs);
+    const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
+    const chatId = message.chat.id;
+    const release = currentTrace()?.hold() ?? (() => {});
+    const done = (async () => {
+      let reply: string;
+      let facts: string[] = [];
+      try {
+        const out = await lastThirtyDays(
+          {
+            engine: this.deps.last30?.engine ?? engineClient(config.last30Socket, () => this.now),
+            ask: modelAsk(this.model(spec)),
+            fetch: this.deps.last30?.fetch ?? this.deps.web?.fetch ?? fetch,
+            google: this.deps.last30?.google ?? googleAuth(config),
+            now: () => this.now,
+            totalMs,
+          },
+          topic,
+          signal,
+        );
+        reply = out.text;
+        facts = out.facts;
+      } catch (err) {
+        // Stopped by /new, a provider change or the service stopping: nothing is said.
+        if (!deadline.aborted && signal.aborted) return;
+        reply = deadline.aborted ? "That took longer than 3 minutes, so I stopped it and have no answer." : `That failed: ${errorText(err)}`;
+      }
+      if (!this.holds(guard, chatId)) return;
+      const sent = await this.deps.chat.sendMessage(chatId, reply, { plain: true, replyTo: message.message_id });
+      if (facts.length > 0) {
+        try {
+          this.memory.record(chatId, { snapshot: null, userMessage: message.message_id, replyMessage: sent, user: textOf(message), reply: factsReply(facts), at: this.now, subject: null }, guard);
+        } catch (err) {
+          log(`could not keep the 30-day answer in the conversation: ${errorText(err)}`);
+        }
+      }
+    })()
+      .catch((err) => log(`30-day question failed: ${errorText(err)}`))
+      .finally(() => {
+        clearTimeout(deadlineTimer);
+        if (this.lookup?.controller === controller) this.lookup = undefined;
+        release();
+      });
+    this.running.add(done);
+    void done.finally(() => this.running.delete(done));
   }
 
   private stopLookup(): void {

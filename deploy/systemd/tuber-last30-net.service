@@ -1,0 +1,36 @@
+[Unit]
+Description=Tuber's proxy for the 30-day engine
+CollectMode=inactive-or-failed
+
+[Service]
+# An account that holds nothing: the one thing it does is tunnel to port 443 of arctic-shift.photon-reddit.com,
+# hn.algolia.com, hacker-news.firebaseio.com, api.github.com and gamma-api.polymarket.com, and only to public addresses.
+User=tuber-last30-net
+ExecStart=/opt/tuber/node/bin/node /opt/tuber/live/current/dist/src/last30/proxy-host.js
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=600
+MemoryMax=128M
+TasksMax=32
+
+# 127.0.0.53 is the system's name resolver. Everything private is denied, as for the public browser, so that a name
+# that comes to answer with a local address reaches nothing.
+IPAddressAllow=127.0.0.53
+IPAddressDeny=localhost link-local multicast 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 fc00::/7
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+InaccessiblePaths=-/etc/tuber -/var/lib/tuber

@@ -149,6 +149,21 @@ export function asksForCurrent(raw: string, replying = false): boolean {
   return asking && anchored && !EXPLAINER.test(said) && terms(said.replace(new RegExp(`${TIME_ANCHOR.source}|\\b(?:day|date|time|week|month|year)\\b`, "gi"), " ")).length >= 1;
 }
 
+// A question about what happened with a topic over the last 30 days: the time must be named, so "what's new with Rust" stays a
+// chat or a lookup. Whatever else is left, once the question's own frame is taken away, is the topic.
+const LAST_30 = /\b(?:(?:in|over|during|for|within)\s+)?(?:the\s+)?(?:last|past|previous)\s+(?:30|thirty)\s+days\b|\b(?:(?:in|over|during|for|within)\s+)?(?:the\s+)?(?:last|past|previous)\s+month\b|\bthis\s+past\s+month\b/gi;
+const LAST_30_ASK = /^(?:what|what's|whats|who|how|has|have|did|any|anything|tell|give|show|catch|recap|summari[sz]e|news|updates?|research|find)\b|\?\s*$/i;
+// The frame of such a question; a word here is never part of a topic.
+const FRAME = new Set("what whats happened happen happening happens going been news anything everything latest recent recently lately catch recap summarize summarise summary update updates research find look looked far since".split(" "));
+const WHATS_NEW = /\bwhat(?:'s|s| is| has been| have been)?\s+new\b/gi;
+
+export function last30Topic(raw: string): string | undefined {
+  const said = plain(raw).trim().replace(POLITE, "");
+  if (!LAST_30_ASK.test(said) || !new RegExp(LAST_30.source, "i").test(said)) return undefined;
+  const words = said.replace(LAST_30, " ").replace(WHATS_NEW, " ").split(/\s+/).map((word) => word.replace(/^[?.!,;:]+|[?.!,;:]+$/g, "")).filter(Boolean);
+  return words.filter((word) => !FRAME.has(word.toLowerCase().replace(/'s$/, "s"))).join(" ");
+}
+
 // A request for the replacement of a source that failed: "find the official link for the Rust feed", "where did it move".
 const REPLACEMENT = /\b(?:(?:official|new|working|replacement)\s+(?:link|page|site|url|feed|address)|replacement|replace|moved|(?:find|get)\b.*\b(?:link|feed|address))\b/i;
 export const asksForReplacement = (raw: string): boolean => REPLACEMENT.test(plain(raw));
@@ -179,5 +194,6 @@ export function mayAct(raw: string, names: string[] = []): boolean {
 export const ROUTE_POLICY = [
   ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, NOT_OBJECT_WORD, EXPLAINING_VERB, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT].map(String),
   String(terms), [...STOP].sort().join(" "),
+  ...[LAST_30, LAST_30_ASK, WHATS_NEW].map(String), [...FRAME].sort().join(" "), ...[last30Topic].map(String),
   ...[explains, governsBriefing, nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
 ].join("\n");

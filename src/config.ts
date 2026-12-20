@@ -34,6 +34,10 @@ export interface Config {
   // The browser service that opens only public https pages, for lookups.
   browserPublicSocket: string;
   skillSocket: string;
+  // 30-day answers: on unless TUBER_LAST30DAYS=off, and never in a paid trial. They also need the engine's unit, which setup installs.
+  last30: boolean;
+  // Where the 30-day engine's own unit listens.
+  last30Socket: string;
   // The build route: off unless TUBER_BUILD=on. The launcher holds the Claude
   // sign-in and the check runs the generated files; neither is Tuber.
   build: boolean;
@@ -101,6 +105,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   // Refused rather than guessed: it decides whether a model reads fetched text.
   if (evidence !== "excerpts" && evidence !== "metadata") throw new Error("TUBER_SEARCH_EVIDENCE must be excerpts or metadata, or not set");
 
+  const last30 = read("TUBER_LAST30DAYS");
+  // Refused rather than read as on: a mistyped value must not leave a question running that the owner meant to turn off.
+  if (last30 && last30 !== "on" && last30 !== "off") throw new Error("TUBER_LAST30DAYS must be on or off, or not set");
+
   const build = read("TUBER_BUILD");
   // Judged where the route is set up, not here: a mistyped build setting must
   // leave the route off, never stop Telegram, imports and sweeps.
@@ -142,6 +150,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     browserSocket: read("TUBER_BROWSER_SOCKET") ?? "/run/tuber-browser.sock",
     browserPublicSocket: "/run/tuber-browser-public.sock",
     skillSocket: read("TUBER_SKILL_SOCKET") ?? "/run/tuber-skill.sock",
+    last30: last30 !== "off",
+    last30Socket: read("TUBER_LAST30_SOCKET") ?? "/run/tuber-last30.sock",
     build: build === "on",
     buildSetting: build,
     buildBase,
