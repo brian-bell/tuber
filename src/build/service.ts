@@ -9,6 +9,7 @@ import { readPatch } from "../publish/patch.js";
 import type { PublishReply } from "../publish/publisher.js";
 import { errorText, log, redact } from "../log.js";
 import type { Chat } from "../telegram.js";
+import type { Admission } from "../receipt.js";
 import { EDITS_JSON_SCHEMA, parseEdits, patchDigest, renderPatch, skillPath, type Edits } from "./edits.js";
 import { cleanDiagnostics, editsDigest, type Checker } from "./check.js";
 import type { Launcher } from "./clients.js";
@@ -100,16 +101,30 @@ export class BuildService {
     }
   }
 
-  submit(input: { source: string; ownerId: number; chatId: number; ask: string }): string {
+  // `observe` is told how the request was admitted, in fixed words, for the journal; the answer is for the owner.
+  submit(input: { source: string; ownerId: number; chatId: number; ask: string }, observe: (reason: Admission) => void = () => {}): string {
     const { pilot } = this.deps;
-    if (pilot && this.now >= pilot.until && !this.deps.queue.handled(input.source)) return "The time for the pilot's one build has passed, so nothing was queued.";
+    if (pilot && this.now >= pilot.until && !this.deps.queue.handled(input.source)) {
+      observe("pilot_expired");
+      return "The time for the pilot's one build has passed, so nothing was queued.";
+    }
     // Saved before the owner is told: a restart must find the job.
     const queued = this.deps.queue.enqueue(input, this.now, pilot?.id);
-    if (queued.kind === "used") return `The pilot's one build was already used. ${this.describe(queued.job)}`;
-    if (queued.kind === "full") return `${BUILD_LIMITS.waiting} builds are already waiting. Cancel one with /build cancel <id>, or wait for one to finish.`;
+    if (queued.kind === "used") {
+      observe("pilot_used");
+      return `The pilot's one build was already used. ${this.describe(queued.job)}`;
+    }
+    if (queued.kind === "full") {
+      observe("queue_full");
+      return `${BUILD_LIMITS.waiting} builds are already waiting. Cancel one with /build cancel <id>, or wait for one to finish.`;
+    }
     const { job } = queued;
     // A redelivered message whose job has ended is answered with how it ended.
-    if (queued.kind === "existing" && job.state !== "queued" && job.state !== "running") return `That message was already handled. ${this.describe(job)}`;
+    if (queued.kind === "existing" && job.state !== "queued" && job.state !== "running") {
+      observe("replayed_ended");
+      return `That message was already handled. ${this.describe(job)}`;
+    }
+    observe(queued.kind === "existing" ? "replayed" : "queued");
     const same = queued.kind === "existing" ? "That request is already queued as " : "Queued as ";
     return `${same}${job.id}. Claude Code will write a skill and it will be checked offline; nothing is published. /build status ${job.id} shows how it is going, /build cancel ${job.id} stops it.`;
   }
@@ -154,10 +169,17 @@ export class BuildService {
     }
   }
 
-  cancel(id: string, ownerId: number): string {
+  cancel(id: string, ownerId: number, observe: (reason: Admission) => void = () => {}): string {
     const result = this.deps.queue.cancel(id, ownerId, this.now);
-    if (result.kind === "unknown") return `I have no build ${id}.`;
-    if (result.kind === "finished") return `${id} had already ended. ${this.describe(result.job)}`;
+    if (result.kind === "unknown") {
+      observe("cancel_unknown");
+      return `I have no build ${id}.`;
+    }
+    if (result.kind === "finished") {
+      observe("cancel_ended");
+      return `${id} had already ended. ${this.describe(result.job)}`;
+    }
+    observe("cancelled");
     if (result.wasRunning) this.running.get(id)?.abort();
     return `${id} is cancelled.`;
   }

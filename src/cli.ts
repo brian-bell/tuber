@@ -32,6 +32,7 @@ import { captionModel } from "./sources/model.js";
 import { activeModel, statusReport, usableModel } from "./status.js";
 import { listSweep, sweep } from "./sweep.js";
 import { TelegramClient } from "./telegram.js";
+import { traceChat } from "./receipt.js";
 import { trialFetch } from "./trial.js";
 import { sweepVideos } from "./videos.js";
 import { COMMIT } from "./version.js";
@@ -328,7 +329,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     // The service's own folder, gone whenever it stops. An update waits for this
     // file to name the version it switched to.
     const runtime = env.RUNTIME_DIRECTORY;
-    const chat = new TelegramClient(config.telegramUrl, config.telegramToken);
+    const chat = traceChat(new TelegramClient(config.telegramUrl, config.telegramToken));
     // Only when the owner has turned the route on, with the launcher and the
     // offline check installed beside it; see setupBuild.
     const { build, stop: stopExpiry } = setupBuild(config, ledger, chat);
