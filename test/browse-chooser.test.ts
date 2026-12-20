@@ -23,6 +23,7 @@ test("an email, id or key in a link is seen, and an ordinary article address is 
     ["https://www.example.com/unsubscribe/jane%40example.com", "an email address"],
     ["https://www.example.com/account?user=jane@example.com&tab=%", "an email address"],
     ["https://www.example.com/share/rd_4F8K2M7Q1Z", "a reading or inbox id"],
+    ["https://www.example.com/share/rd_QSYFCFSZBK", "a reading or inbox id"],
     ["https://www.example.com/report?sig=AbCdEfGhIjKlMnOpQrStUvWx", "something that looks like a key"],
     ["https://www.example.com/report?tab=2&api_key=k3y42", "something that looks like a key"],
     ["https://www.example.com/callback#access_token=ab12cd34", "something that looks like a key"],

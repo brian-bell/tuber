@@ -33,8 +33,8 @@ export function privateMessageReason(text: string): string | undefined {
 
 // Stops at the separators of a web address, so "medium.com/@name" and "react@18.2.0" are not taken for mailboxes.
 const LINK_EMAIL = /[^\s@/?#&=:]+@[^\s@/?#&=:]+\.[a-z]{2,}/i;
-// An id this agent handles has a digit in it, which keeps a title such as "In_Rainbows" apart from one.
-const LINK_ID = /\b(?:rd|in|ch|msg|tok|sk|pk)_(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{3,}/;
+// Lower case only, unlike PRIVATE's: an address often holds a title, and "In_Rainbows" is not an id.
+const LINK_ID = /\b(?:rd|in|ch|msg|tok|sk|pk)_[A-Za-z0-9]{3,}/;
 const LINK_SECRET = /[?&#][^=&#]*(?:key|token|secret|password|passcode|passphrase|credential|signature)=[^&#]/i;
 
 // What the owner's link holds that keeps its message from being searched; the page itself is opened either way. A long article

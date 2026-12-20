@@ -225,7 +225,7 @@ The answer arrives as a reply to its question. After 30 seconds Tuber says it is
   your previous message. It decides whether to look and proposes at most 12 search words. Code rejects
   private words, addresses, emails, IDs, keys and long numbers before search. Tuber shows the words sent.
   A supplied link is opened first; a search follows only if it does not answer, and never when the link holds an
-  email, an ID or a key. A failed source is looked
+  email or an ID, or a key in the part after its `?` or `#`. A failed source is looked
   for by its address's site, never by the name you gave it. Brave is the only search provider; there is no fallback.
 - A turn makes at most two searches and opens eight pages in rounds of 3, 3 and 2; 900 searches are allowed in any 30
   days, and one is spent when it is made. Pages open only in the browser service's public-only
