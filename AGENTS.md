@@ -10,7 +10,7 @@ the tests; `npm run build` only builds.
   typed message can confirm. A forwarded or inline-bot message can neither ask for a
   deletion nor confirm one.
 - Article and transcript text never passes through a model, and nothing invents
-  it. The exceptions are the current-question reader below and captions burned into a video, which a model reads from
+  it. The exceptions are the web-question reader below and captions burned into a video, which a model reads from
   frames, with no tools, and the staged item says so.
 - Briefing sources are, with web-question pages and 30-day results below, the only fetched text a model reads: the briefings' writer
   gets the excerpts code fetched from the listed sources, with no tools, and
