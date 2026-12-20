@@ -1,6 +1,6 @@
 // `tuber-run search-check`: shows on the installed machine that the search provider and the public browser service
 // answer, before the owner turns search on. It runs with TUBER_SEARCH unset and changes no setting. The queries and the
-// page are fixed and public, no model or chat is involved, and the searches are spent from a lookup's own allowance.
+// pages are fixed and public, no model or chat is involved, and the searches are spent from a lookup's own allowance.
 import { resolveAll, type ProbeDeps } from "../briefings/probe.js";
 import type { Config } from "../config.js";
 import type { Ledger } from "../ledger.js";
@@ -12,6 +12,9 @@ import { openPage } from "./pages.js";
 
 const QUERIES = ["Boston weather", "GitHub status", "Rust release"];
 const PAGE = "https://example.com/";
+// A page that keeps loading after its text is there, so the check shows that the browser service reads what has loaded
+// by its time budget, not only a page that settles at once.
+const BUSY_PAGE = "https://www.theverge.com/";
 // Brave counts a plan's pace over a sliding second, and its refusal for pace reads here as a used-up plan.
 const PAUSE_MS = 1_100;
 
@@ -48,14 +51,16 @@ export async function searchSmoke(config: Config, ledger: Ledger, print: (line: 
     if (links === 0) break;
   }
 
-  const what = `${PAGE} through the public browser service`;
-  try {
-    // A lookup's own time for one page: a service too slow for a lookup fails here too.
-    const opened = await openPage(browserFetch(config.browserPublicSocket), outside.resolve ?? resolveAll, PAGE, Date.now, AbortSignal.timeout(RESEARCH_LIMITS.pageMs));
-    if ("page" in opened) say(true, what, "opened and read");
-    else say(false, what, opened.failed);
-  } catch (err) {
-    say(false, what, errorText(err));
+  for (const page of [PAGE, BUSY_PAGE]) {
+    const what = `${page} through the public browser service`;
+    try {
+      // A lookup's own time for one page: a service too slow for a lookup fails here too.
+      const opened = await openPage(browserFetch(config.browserPublicSocket), outside.resolve ?? resolveAll, page, Date.now, AbortSignal.timeout(RESEARCH_LIMITS.pageMs));
+      if ("page" in opened) say(true, what, "opened and read");
+      else say(false, what, opened.failed);
+    } catch (err) {
+      say(false, what, errorText(err));
+    }
   }
   print(`search-check: ${passed ? "passed" : "FAILED"} (no setting was changed)`);
   return passed;

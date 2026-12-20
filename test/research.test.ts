@@ -1445,7 +1445,9 @@ test("a slow lookup's answer is receipted as a late send under its own update, a
     receipts(lines).map((line) => line.replace(/ update=\d+/, "")),
     [
       "tuber_chat event=received route=free",
+      "tuber_chat event=answer route=lookup",
       "tuber_chat event=send result=accepted timing=immediate",
+      "tuber_chat event=lookup result=answered opened=1 failed=0 slow=0",
       "tuber_chat event=send result=accepted timing=late",
       "tuber_chat event=end result=replied replies=2 failed=0",
     ],
@@ -1467,6 +1469,45 @@ test("a slow lookup's answer is receipted as a late send under its own update, a
     await dropped.bot.idle();
   });
   const mine = receipts(quiet).filter((line) => line.includes(` update=${question.update_id}`)).map((line) => line.replace(/ update=\d+/, ""));
-  assert.deepEqual(mine, ["tuber_chat event=received route=free", "tuber_chat event=send result=accepted timing=immediate", "tuber_chat event=end result=replied replies=1 failed=0"]);
+  assert.deepEqual(mine, ["tuber_chat event=received route=free", "tuber_chat event=answer route=lookup", "tuber_chat event=send result=accepted timing=immediate", "tuber_chat event=lookup result=dropped opened=0 failed=0 slow=0", "tuber_chat event=end result=replied replies=1 failed=0"]);
   assert.doesNotMatch(receipts(quiet).join("\n"), /Boston|weather|forecast\.weather\.gov/);
+});
+
+// Intent: TUBE-90's receipts, so a missing answer shows whether a message went to the chat, the tools or a lookup, and
+// how the lookup and its pages ended, in fixed words with no query, address or page text.
+const mark = (lines: string[]) => receipts(lines).filter((line) => / event=(?:answer|lookup) /.test(line)).map((line) => line.replace(/ update=\d+/, "").replace("tuber_chat ", ""));
+
+test("each message that reaches the model is receipted as chat, tools or lookup, and a lookup's end and its pages in fixed words", async () => {
+  const scenario = async (arrange: (w: World) => void, text: string, extra: { deadlineMs?: number; pageMs?: number } = {}) => {
+    const w = world({}, extra);
+    arrange(w);
+    const lines = await journal(async () => {
+      await say(w, text);
+      await w.bot.idle();
+    });
+    assert.doesNotMatch(receipts(lines).join("\n"), /Boston|weather|example|https?:|\?/i);
+    return mark(lines);
+  };
+  const ask = "what's the weather in Boston right now?";
+  const lookup = (end: string) => ["event=answer route=lookup", `event=lookup ${end}`];
+
+  assert.deepEqual(await scenario(() => {}, "tell me a short story about a fox"), ["event=answer route=chat"]);
+  assert.deepEqual(await scenario((w) => (w.attempt.tool = "status"), "what's the latest iPhone?"), ["event=answer route=tools"]);
+  assert.deepEqual(
+    await scenario((w) => (w.reader.answer = (evidence) => answers(claim("Boston Logan is Fair at 44°F.", idOf(evidence, "44°F"), idOf(evidence, "Last update")))), ask),
+    lookup("result=answered opened=1 failed=0 slow=0"),
+  );
+  assert.deepEqual(await scenario(() => {}, ask), lookup("result=unanswered opened=1 failed=0 slow=0"));
+  assert.deepEqual(await scenario((w) => w.pages.delete(NWS), ask), lookup("result=no_pages opened=0 failed=1 slow=0"));
+  assert.deepEqual(await scenario((w) => w.pages.set(NWS, () => new Promise<Page>(() => {})), ask, { pageMs: 50 }), lookup("result=no_pages opened=0 failed=1 slow=1"));
+  assert.deepEqual(await scenario((w) => (w.results.next = () => []), ask), lookup("result=no_results opened=0 failed=0 slow=0"));
+  assert.deepEqual(await scenario(() => {}, "what's the weather in Boston for ada@example.com right now?"), lookup("result=refused opened=0 failed=0 slow=0"));
+  assert.deepEqual(await scenario((w) => (w.results.next = () => new SearchError("the search provider says its limit is used up")), ask), lookup("result=search_failed opened=0 failed=0 slow=0"));
+  assert.deepEqual(
+    await scenario((w) => {
+      for (let i = 0; i < 100; i++) w.store.reserveSearch(NOW - 5 * 86_400_000 + i, 100, RESEARCH_LIMITS.windowMs);
+    }, ask),
+    lookup("result=limit opened=0 failed=0 slow=0"),
+  );
+  assert.deepEqual(await scenario((w) => (w.results.next = () => new Promise(() => {})), ask, { deadlineMs: 25 }), lookup("result=deadline opened=0 failed=0 slow=0"));
 });

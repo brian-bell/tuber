@@ -10,6 +10,9 @@ export const RESEARCH_LIMITS = {
   deadlineMs: 30_000,
   // One page may take this long, so time is left within the deadline for an official alternative.
   pageMs: 8_000,
+  // The public-only browser reads a page as it stands this long after it starts, so a page that never stops loading is
+  // still read within pageMs; the rest of pageMs is for the browser's start and the answer's trip back.
+  renderBudgetMs: 6_500,
   // Everything a model may read of public pages in one lookup, headers included.
   evidenceBytes: 8 * 1024,
   // A page older than this, for a question about now, is said to be old.

@@ -225,8 +225,8 @@ that is still running: its answer is neither sent nor remembered.
   through the public service, this machine's own addresses do not, the first service keeps loopback denied, and a client that
   goes away leaves no service instance. Run it, and `deploy/setup.sh`, on a disposable machine before enabling search.
 - `sudo -u tuber tuber-run search-check` tries both outside services on the installed machine, with search on or off:
-  three fixed public queries with the installed key, spent from the 100, and one public page through the public-only
-  service. It prints a pass or fail for each and never the key, changes no setting, and exits 1 when anything failed.
+  three fixed public queries with the installed key, spent from the 100, and two public pages through the public-only
+  service: example.com and one busy page that keeps loading after its text is there. It prints a pass or fail for each and never the key, changes no setting, and exits 1 when anything failed.
   A paid trial refuses it.
 
 ## Skills
@@ -796,11 +796,18 @@ journalctl -u 'tuber.service' --since '30 minutes ago' --grep '^tuber_chat '
 - `event=admission reason=…` is the build service's decision: `queued`, `replayed`,
   `replayed_ended`, `queue_full`, `pilot_used`, `pilot_expired`, `cancelled`,
   `cancel_unknown`, `cancel_ended` or `error`.
+- `event=answer route=chat|tools|lookup` says where a message that reached the model went.
+- `event=lookup result=… opened=N failed=N slow=N` says how a lookup ended: `answered`, `unanswered` (pages opened
+  but nothing the reader could state), `no_pages`, `no_results`, `refused`, `limit`, `search_failed`, `deadline`
+  or `dropped`; the counts are pages opened, pages that failed, and pages that were still loading when their time ran out.
 - `event=cursor result=advanced` says the saved cursor passed the update.
 - `event=send result=accepted|failed timing=immediate|late` is one send to Telegram,
   `late` once the update's own handling had ended (a lookup's answer).
 - `event=end result=replied|send_failed|no_reply replies=N failed=N` closes the update
   when its handling and any slow answer it started are over.
+
+The public-only browser reads a page as it stands 6.5 seconds after it starts, so a page that never stops loading
+is read from what has loaded inside the lookup's 8-second page limit; repair and briefing reads still wait for the page to settle.
 
 No sender or chat id, name, message text, link, prompt, secret or error text is written.
 An update with `received` and no `end` was still running or the service stopped first.

@@ -35,13 +35,25 @@ export interface Request {
   failed?: { label: string; url?: string | undefined } | undefined;
 }
 
+// How a lookup ended, in the fixed words of its journal receipt: counts of pages, never what was asked or read.
+export interface Ended {
+  result: "answered" | "unanswered" | "no_pages" | "no_results" | "refused" | "limit" | "search_failed";
+  opened: number;
+  failed: number;
+  // Pages that were still loading when their own time ran out.
+  slow: number;
+}
+
 export interface Outcome {
   text: string;
+  ended: Ended;
   // The public subject this lookup was about, for a follow-up to search under; set only by code from a query that was sent.
   subject?: string;
   // Titles, dates and links as code wrote them, kept in the conversation; never what a model said.
   facts: string[];
 }
+
+const none = (result: Ended["result"]): Ended => ({ result, opened: 0, failed: 0, slow: 0 });
 
 const SECOND_LEVEL = /^(?:co|com|org|net|gov|ac|edu)$/;
 
@@ -139,29 +151,34 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   const host = request.failed?.url ? siteOf(request.failed.url) : undefined;
   // Naming a source to replace sends only its site and fixed words: what the owner typed may hold their own label for it.
   const asked = host ? publicQuery(`${host} official feed`, []) : publicQuery(request.text, follows ? [request.topic!] : []);
-  if ("refused" in asked) return { text: asked.refused, facts: [] };
+  if ("refused" in asked) return { text: asked.refused, facts: [], ended: none("refused") };
   const query = asked.query;
   // What a later follow-up is about: the subject as first asked, never a question stacked on it.
   const subject = follows ? request.topic! : query;
   let searches = 0;
+  let stopped: Ended["result"] = "search_failed";
   const answerLimit = (freeAt: number | undefined) => `I have used all ${RESEARCH_LIMITS.searchesPerWindow} searches for this month, so I did not look that up${freeAt ? `; the next one is free after ${stamp(freeAt)}` : ""}.`;
 
   const run = async (q: string, via: AbortSignal = signal): Promise<SearchResult[] | { stop: string }> => {
     if (searches >= RESEARCH_LIMITS.searchesPerTurn) return { stop: "" };
     const taken = deps.reserve();
-    if (!taken.ok) return { stop: answerLimit(taken.freeAt) };
+    if (!taken.ok) {
+      stopped = "limit";
+      return { stop: answerLimit(taken.freeAt) };
+    }
     searches++;
     try {
       return usable(await deps.search(q, via));
     } catch (err) {
       if (signal.aborted) throw err;
       if (via !== signal && via.aborted) return { stop: "" };
+      stopped = "search_failed";
       return { stop: `The search failed: ${err instanceof Error ? err.message : "it did not answer"}. I did not look anything up, and no other search is tried.` };
     }
   };
 
   const found = await run(query);
-  if ("stop" in found) return { text: found.stop, facts: [] };
+  if ("stop" in found) return { text: found.stop, facts: [], ended: none(stopped) };
   const rank = (list: SearchResult[]) => [...list].sort((a, b) => primaryScore(b.url, query, request.failed?.url) - primaryScore(a.url, query, request.failed?.url));
   let ranked = rank(found);
   // The second search goes for the source itself, only when the first found none or nothing at all.
@@ -169,15 +186,16 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     const soft = optionalSignal();
     const more = await run(`${query} official`, soft);
     if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
-    else if (more.stop && ranked.length === 0) return { text: more.stop, facts: [] };
+    else if (more.stop && ranked.length === 0) return { text: more.stop, facts: [], ended: none(stopped) };
     if (soft.aborted && !signal.aborted) skipped.push("The search for an official page took too long, so I stopped it.");
   }
-  if (ranked.length === 0) return { text: `The search found no public page for “${query}”, so I have no answer.`, subject, facts: [`${TOPIC_MARK} "${subject}" (searched ${stamp(now)}; no result)`] };
+  if (ranked.length === 0) return { text: `The search found no public page for “${query}”, so I have no answer.`, subject, facts: [`${TOPIC_MARK} "${subject}" (searched ${stamp(now)}; no result)`], ended: none("no_results") };
 
   // Two pages are opened first, together. The third is kept back: after a failure it goes to an official alternative the
   // second search finds, and with no failure it is the next-best page. A failure is reported and nothing is retried.
   const opened: OpenedPage[] = [];
   const failures: string[] = [];
+  let slowPages = 0;
   const tried = new Set<string>();
   const openBatch = async (list: SearchResult[]) => {
     for (const result of list) tried.add(result.url);
@@ -189,6 +207,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
           return await openPage(deps.page, deps.resolve, result.url, deps.now, AbortSignal.any([signal, slow]));
         } catch (err) {
           if (signal.aborted || !slow.aborted) throw err;
+          slowPages++;
           return { failed: "it took too long to open" };
         }
       }),
@@ -244,5 +263,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
 
   const facts = [`${TOPIC_MARK} "${subject}" (retrieved ${stamp(done)})`, ...opened.map((page) => `"${page.title || new URL(page.url).hostname}" (${page.published ? `published ${dayOf(page.published)}` : "undated"}) ${page.url}`)];
   const mode = deps.read ? "excerpts" : "metadata";
-  return { text: render(opened, failures, read, mode, note, done), subject, facts };
+  const answered = read !== undefined && read.claims.length + read.conflicts.length > 0;
+  const ended: Ended = { result: answered ? "answered" : opened.length > 0 ? "unanswered" : "no_pages", opened: opened.length, failed: failures.length, slow: slowPages };
+  return { text: render(opened, failures, read, mode, note, done), subject, facts, ended };
 }
