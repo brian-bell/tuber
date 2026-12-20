@@ -12,9 +12,12 @@ ExecStart=/opt/tuber/node/bin/node --disable-warning=ExperimentalWarning --max-o
 StandardInput=socket
 StandardOutput=socket
 StandardError=null
+# The owner's xAI key for X posts, if one was entered: a root-owned file setup writes, empty when there is none. The unit's
+# host gives it only to the engine's second, X-only run; the run for the other sources never has it.
+LoadCredential=xai-key:/etc/tuber-last30/xai-key
 # The host stops the engine after 100 seconds; this is its backstop.
 RuntimeMaxSec=125
-MemoryMax=512M
+MemoryMax=768M
 MemorySwapMax=0
 TasksMax=128
 LimitNOFILE=256
@@ -22,8 +25,8 @@ LimitCORE=0
 
 # The engine is about 128,000 lines of outside Python. It sees an empty root holding only the system's own programs,
 # the pinned engine and the programs node needs, so no file or socket of the agent or any other service exists for it,
-# and it holds no key. Its network is a private one with only a loopback: the one thing outside it that it can reach is the
-# proxy's socket, bound in below, which opens port 443 of five fixed hosts and nothing else.
+# and the only key it holds is that xAI key. Its network is a private one with only a loopback: the one thing outside it that it can reach is the
+# proxy's socket, bound in below, which opens port 443 of six fixed hosts and nothing else.
 TemporaryFileSystem=/:ro
 BindReadOnlyPaths=-/usr -/lib -/lib64 -/bin -/sbin -/etc/ld.so.cache -/etc/ssl -/etc/nsswitch.conf -/opt/tuber/node -/opt/tuber/live -/opt/tuber/releases -/opt/tuber/last30days
 BindPaths=/run/tuber-last30-net.sock

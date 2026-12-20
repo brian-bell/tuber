@@ -1,0 +1,88 @@
+{
+  "clusters": [
+    {
+      "engagement_total": 101,
+      "sources": [
+        "x"
+      ],
+      "summary": "Boston Celtics are 18-6 after tonight, best record in the East",
+      "title": "Boston Celtics are 18-6 after tonight, best record in the East"
+    },
+    {
+      "engagement_total": 100,
+      "sources": [
+        "x"
+      ],
+      "summary": "Celtics beat the Knicks 118-104, Jayson Tatum had 31 points and 9 rebounds",
+      "title": "Celtics beat the Knicks 118-104, Jayson Tatum had 31 points and 9 rebounds"
+    },
+    {
+      "engagement_total": 102,
+      "sources": [
+        "x"
+      ],
+      "summary": "Celtics trade rumors: front office reportedly exploring a deal for a veteran big man",
+      "title": "Celtics trade rumors: front office reportedly exploring a deal for a veteran big man"
+    }
+  ],
+  "freshness_verdicts": [],
+  "generated_at": "2026-12-20T01:38:46.506182Z",
+  "query": "boston celtics",
+  "results": [
+    {
+      "candidate_id": "https://x.com/celtfan1/status/2133270625767494758",
+      "cluster": 0,
+      "engagement": {
+        "likes": 101,
+        "quotes": 1,
+        "replies": 2,
+        "reposts": 5
+      },
+      "published_at": "2026-12-16",
+      "relevance_score": 0.3549,
+      "source": "x",
+      "summary": "Boston Celtics are 18-6 after tonight, best record in the East",
+      "title": "Boston Celtics are 18-6 after tonight, best record in the East",
+      "url": "https://x.com/celtfan1/status/2133270625767494758"
+    },
+    {
+      "candidate_id": "https://x.com/celtfan0/status/2133376322225871544",
+      "cluster": 1,
+      "engagement": {
+        "likes": 100,
+        "quotes": 1,
+        "replies": 2,
+        "reposts": 5
+      },
+      "published_at": "2026-12-17",
+      "relevance_score": 0.0,
+      "source": "x",
+      "summary": "Celtics beat the Knicks 118-104, Jayson Tatum had 31 points and 9 rebounds",
+      "title": "Celtics beat the Knicks 118-104, Jayson Tatum had 31 points and 9 rebounds",
+      "url": "https://x.com/celtfan0/status/2133376322225871544"
+    },
+    {
+      "candidate_id": "https://x.com/celtfan2/status/2132933258742869622",
+      "cluster": 2,
+      "engagement": {
+        "likes": 102,
+        "quotes": 1,
+        "replies": 2,
+        "reposts": 5
+      },
+      "published_at": "2026-12-15",
+      "relevance_score": 0.0,
+      "source": "x",
+      "summary": "Celtics trade rumors: front office reportedly exploring a deal for a veteran big man",
+      "title": "Celtics trade rumors: front office reportedly exploring a deal for a veteran big man",
+      "url": "https://x.com/celtfan2/status/2132933258742869622"
+    }
+  ],
+  "schema_version": "1.4",
+  "source_status": {
+    "grounding": "unreachable",
+    "x": "ok"
+  },
+  "usage": null,
+  "window_days": 30
+}

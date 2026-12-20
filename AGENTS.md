@@ -43,8 +43,13 @@ the tests; `npm run build` only builds.
   typed, confirmed request. `search-check`, run by hand, is the one search outside a question: fixed public
   queries and two pages, whether or not search is on, spent from the same 100, never in a trial.
 - A 30-day question, only the owner's own typed one and never in a paid trial, runs the last30days engine at one pinned
-  commit in its own unit, which holds no key, reaches none of Tuber's files and has no network but a proxy that opens
-  five fixed hosts. Tuber's own code adds headlines and short excerpts from two news feeds and, with the Google
+  commit in its own unit, which reaches none of Tuber's files and has no network but a proxy that opens
+  six fixed hosts, the sixth being `api.x.ai`. The unit holds one key and only that one: the owner's xAI key for X posts,
+  entered at setup's "xAI key for X posts" prompt, separate from the chat provider's key, kept in a file only root reads and
+  loaded as a credential. Only a second, X-only run of the engine gets it, so the run for the other sources never has it.
+  xAI's model runs this one search, with the engine's own model calls off, and returns posts the engine checks (a post's
+  link, its id's date and the window) before it keeps them; a post's words are xAI's reading of it and go to the writer
+  as data. Without the key, or when xAI refuses or is slow, the answer goes out from the other sources and says X was not reached. Tuber's own code adds headlines and short excerpts from two news feeds and, with the Google
   sign-in, video titles, views and top comments from the YouTube Data API; the engine's service never holds that
   sign-in. Code makes the query from the topic. One tool-free call that sees only the topic names the Reddit
   communities, and one tool-free call writes from the numbered items. Code keeps a claim only when every figure and date
@@ -159,7 +164,7 @@ less free memory should use the hosted rehearsal instead: push a branch named `t
 
 Change `deploy/systemd/tuber-last30*`, `deploy/last30.sh` or `src/last30/engine-run.ts` and also check the installed
 engine units: after `deploy/setup.sh`, `src/last30/engine-check.ts` (which setup runs) asks the real socket for one
-topic. It is not part of `npm test`; the unit's memory cap and sandbox are set from measurements of the engine run
+topic, and with an xAI key entered it says how many X posts came back. It is not part of `npm test`; the unit's memory cap and sandbox are set from measurements of the engine run
 outside the unit and have not been proven by a disposable-VM check.
 
 Change `deploy/systemd/tuber-claude@.service` and also run `npm run check:unit-probe`. It

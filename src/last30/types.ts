@@ -1,7 +1,7 @@
-export type SourceId = "reddit" | "hackernews" | "github" | "polymarket" | "news" | "youtube";
+export type SourceId = "reddit" | "hackernews" | "github" | "polymarket" | "news" | "youtube" | "x";
 
-export const SOURCE_NAMES: Record<SourceId, string> = { reddit: "Reddit", hackernews: "Hacker News", github: "GitHub", polymarket: "Polymarket", news: "news", youtube: "YouTube" };
-export const SOURCE_ORDER: SourceId[] = ["reddit", "hackernews", "github", "polymarket", "news", "youtube"];
+export const SOURCE_NAMES: Record<SourceId, string> = { reddit: "Reddit", hackernews: "Hacker News", github: "GitHub", polymarket: "Polymarket", news: "news", youtube: "YouTube", x: "X" };
+export const SOURCE_ORDER: SourceId[] = ["reddit", "hackernews", "github", "polymarket", "news", "youtube", "x"];
 
 // One thing a source returned, kept as it was said: the link is the source's own, never written by a model.
 export interface Found {

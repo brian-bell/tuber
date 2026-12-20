@@ -1,5 +1,5 @@
 [Unit]
-Description=The 30-day engine's one way out, a proxy to five fixed hosts
+Description=The 30-day engine's one way out, a proxy to six fixed hosts
 
 [Socket]
 ListenStream=/run/tuber-last30-net.sock

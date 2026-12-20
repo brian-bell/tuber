@@ -188,13 +188,13 @@ check again.
 `/last30days <topic>`, or the same asked in words ("what happened with Home Assistant in the last 30 days?"),
 answers within 3 minutes with a short summary and a link for each point. The items come from Reddit (through Arctic Shift),
 Hacker News, GitHub, Polymarket, Google News and Bing News feeds and, once you have signed in with `google sign-in`,
-YouTube video titles, views and top comments. Only your own typed message starts one; a forwarded or inline-bot message
+YouTube video titles, views and top comments, and, with an xAI key entered at setup, posts from X. Only your own typed message starts one; a forwarded or inline-bot message
 does not, and it never runs in a paid trial. `TUBER_LAST30DAYS=off` turns it off.
 
 - The engine is the [last30days skill](https://github.com/mvanhorn/last30days-skill) at one pinned commit, fetched by
-  `deploy/setup.sh` (`deploy/last30.sh`) into `/opt/tuber/last30days` and run by `tuber-last30@.service`. That unit has no
-  key and none of Tuber's files, and no network except a loopback bridge to `tuber-last30-net.service`, a proxy that opens
-  port 443 of five fixed hosts and only to public addresses. It needs Python 3.12 or later; without the engine setup says
+  `deploy/setup.sh` (`deploy/last30.sh`) into `/opt/tuber/last30days` and run by `tuber-last30@.service`. That unit has none of Tuber's files and
+  no key but the one below, and no network except a loopback bridge to `tuber-last30-net.service`, a proxy that opens
+  port 443 of six fixed hosts and only to public addresses. It needs Python 3.12 or later; without the engine setup says
   so, and `/last30days` replies that it is not installed while everything else keeps working. Run `deploy/setup.sh` again
   after updating.
 - The topic is made by code from your message (at most six content words); one with a link, an email address, a key or
@@ -203,7 +203,12 @@ does not, and it never runs in a paid trial. `TUBER_LAST30DAYS=off` turns it off
   stands in a cited item and writes every link. When the model fails or nothing it wrote holds up, the newest dated items
   are sent instead, marked as not summarized. The reply says which sources answered and which did not.
 - One 30-day question or lookup runs at a time; `/new` or a change of provider drops one that is running.
-- X and TikTok are not read.
+- X posts come from xAI's search, which costs the xAI account, by an estimate not yet measured, 10 to 15 cents a question. Setup's "xAI key for X posts"
+  prompt takes a key made for this, separate from the chat provider's `XAI_API_KEY`; it is kept in
+  `/etc/tuber-last30/xai-key`, which only root reads, and goes only to a second, X-only run of the engine, which sends it to
+  `api.x.ai` and nowhere else. xAI's model runs that one search; the engine's other model calls stay off. Enter `none` at the
+  prompt to remove the key. The reply says how many X posts it read; with no key, or when xAI refuses or is slow, it goes out
+  from the other sources and says X was not reached. TikTok is not read.
 
 ## Current questions
 

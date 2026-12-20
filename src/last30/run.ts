@@ -50,7 +50,7 @@ async function engineStep(deps: Last30Deps, topic: string, signal: AbortSignal):
   } catch (err) {
     if (signal.aborted) throw err;
     const why = err instanceof EngineNotInstalled ? "the engine is not installed" : `the engine failed: ${message(err)}`;
-    return { found: [], notes: (["reddit", "hackernews", "github", "polymarket"] as const).map((source) => ({ source, state: "not-reached", count: 0, why })) };
+    return { found: [], notes: (["reddit", "hackernews", "github", "polymarket", "x"] as const).map((source) => ({ source, state: "not-reached", count: 0, why })) };
   }
 }
 

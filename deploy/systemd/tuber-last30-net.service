@@ -4,7 +4,7 @@ CollectMode=inactive-or-failed
 
 [Service]
 # An account that holds nothing: the one thing it does is tunnel to port 443 of arctic-shift.photon-reddit.com,
-# hn.algolia.com, hacker-news.firebaseio.com, api.github.com and gamma-api.polymarket.com, and only to public addresses.
+# hn.algolia.com, hacker-news.firebaseio.com, api.github.com, gamma-api.polymarket.com and api.x.ai, and only to public addresses.
 User=tuber-last30-net
 ExecStart=/opt/tuber/node/bin/node /opt/tuber/live/current/dist/src/last30/proxy-host.js
 StandardInput=null
