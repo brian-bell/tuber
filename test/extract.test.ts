@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:net";
+import { once } from "node:events";
+import { connect, createServer } from "node:net";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,7 +59,7 @@ test("the browser service is sent one address and its page is read back", async 
 });
 
 // Intent: "tuber should be able to browse the web to answer questions": a lookup asks for its next pages the moment it gives up
-// on slow ones, whose processes took 30 to 650 ms to end when measured. Like the socket unit (MaxConnections=2, one process
+// on slow ones, whose processes took 30 to 235 ms to end when measured. Like the socket unit (MaxConnections=2, one process
 // per connection), this service counts a connection until then and closes a third one unanswered.
 async function fullService(closingMs: number) {
   const path = join(mkdtempSync(join(tmpdir(), "tuber-browser-")), "sock");
@@ -105,6 +106,24 @@ test("a browser service that stays full is given up on, and sooner when the page
     assert.ok(Date.now() - started < 1_500, "it waited past the page's own time");
     const forever = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("still asking after 10 seconds")), 10_000).unref());
     await assert.rejects(Promise.race([browserFetch(service.path)(ADDRESS), forever]), /busy with other pages/);
+  } finally {
+    await service.leave();
+    service.close();
+  }
+});
+
+test("a page given up on between two tries is not asked for again", async () => {
+  const service = await fullService(0);
+  try {
+    const page = new AbortController();
+    const asked = browserFetch(service.path)(ADDRESS, page.signal);
+    while (service.refused() === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    page.abort();
+    await assert.rejects(asked);
+    // Connections are taken in the order they were made, so once this one is closed an earlier one would have been counted.
+    await once(connect(service.path).on("error", () => {}), "close");
+
+    assert.equal(service.refused(), 2, "only the first try and the connection made here reached the service");
   } finally {
     await service.leave();
     service.close();

@@ -17,6 +17,7 @@ const MAX_ANSWER_BYTES = 40 * 1024 * 1024;
 
 // The service serves two connections at once and counts each until its process has ended, a moment after the client left it.
 // One more is closed at once with nothing sent, so a page asked for right after two were given up on is asked for again.
+// A browser that fails as it starts closes its connection the same way, so the error names both.
 const REFUSED_WITHIN_MS = 1_000;
 const ASK_AGAIN_MS = 200;
 const BUSY_MS = 3_000;
@@ -29,8 +30,8 @@ export function browserFetch(socketPath: string): Fetch {
     for (;;) {
       const page = await ask(socketPath, url, signal);
       if (page !== "refused") return page;
-      if (Date.now() >= until) throw new Error("the browser is busy with other pages");
-      await delay(ASK_AGAIN_MS);
+      if (Date.now() >= until) throw new Error("the browser is busy with other pages or cannot start");
+      await delay(ASK_AGAIN_MS, undefined, { signal });
     }
   };
 }
