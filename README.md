@@ -511,6 +511,110 @@ ask you to delete a reading only when your whole message is a plain request to
 delete it, typed by you and naming it by link or id, and only your own typed `yes`
 deletes it.
 
+### Comparing intent recognition with Clef Flash
+
+Run `npm run experiment:clef` for the offline baseline. It scores four routing
+functions on the model checks' route examples and a separate set of hand-labelled
+contrasts in [test/clef.ts](test/clef.ts). It uses no Telegram history, runs no
+tools and leaves the bot and model qualification checks unchanged.
+
+For a live comparison, set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`
+in the shell running the experiment. Use a token for Workers AI inference.
+Use `npm run experiment:clef -- --probe` to check the connection and response
+format with one billable request. It prints the four probabilities and latency.
+Run `npm run experiment:clef -- --live`. This sends one billable request per
+example (currently 72) to [Clef Flash on Workers AI](https://developers.cloudflare.com/workers-ai/models/clef-flash/).
+Only the synthetic message, briefing names, reply flag, prior topic and fixed
+questions go to the model. A failed request stops the run.
+
+To keep every probability, prediction from the rules, label and request time,
+run `npm run --silent experiment:clef -- --live --json > clef-results.json`.
+Compare the same revision of the cases and prompts across runs.
+
+Each question is scored only where labelled. A request may try tools first
+(`operational`) and still need a public lookup (`research`) if no tool answers.
+`last30` measures requests for a 30-day roundup. Review false positives for
+explicit action requests (`acts`) alongside missed requests at thresholds of
+0.50, 0.90 and 0.98. Other scores use 0.50. These are exploratory thresholds.
+The policy examples reflect existing rules, so inspect the additional contrasts
+separately using the JSON group's name. These scores measure individual routing
+decisions. They cannot establish that a tool call is safe or that the final
+answer would be correct.
+
+### Clef Flash experiment 2
+
+Run `npm run experiment:clef2` to score the existing rules offline. With the
+same Cloudflare environment variables as above, use these commands for a
+single request and a full comparison, respectively.
+
+```sh
+npm run experiment:clef2 -- --probe
+npm run --silent experiment:clef2 -- --live --json > clef2-results.json
+```
+
+The full run sends 312 billable requests, one per synthetic example.
+To tune the prompts first, add `--split development` before the redirect
+and save to a separate file. This uses the 72 examples from experiment 1.
+Reserve `--split holdout` for evaluating the frozen prompts and rules on
+240 additional examples. These are 60 templates with four variations each.
+Treat repeated mistakes within one template as related.
+
+[Experiment 2](test/clef2.ts) asks about subject and goal, plus six yes/no
+questions covering changes, negation, hypothetical language, outside facts,
+30-day roundups and follow-ups. Code uses the selected choices and a 0.5
+threshold on the binary answers. An explicit change also selects the tool
+route. Negated and hypothetical requests suppress the action prediction.
+The experiment never invokes tools or changes bot permissions.
+
+Without `--json`, the runner prints tables and misclassified examples.
+In JSON, `sets.development` and `sets.holdout` each have their own scores,
+latency and rows. Error indexes start at zero within that set. Each live row
+includes the input, labels, rules, model answers and derived decisions.
+Only labelled decisions count toward a score. A failed request stops the run.
+
+### Comparing TypeSafe Jev with Clef Flash
+
+The Jev commands use [TypeSafe Jev 1.14.0](https://developers.cloudflare.com/ai/models/typesafe/jev-1.14.0/)
+through Cloudflare's unified API. Use the same `CLOUDFLARE_ACCOUNT_ID` and
+`CLOUDFLARE_API_TOKEN` as for Clef. Cloudflare's [REST API documentation](https://developers.cloudflare.com/ai-gateway/usage/rest-api/)
+lists Workers AI Read for access and Unified Billing for third-party models.
+Live runs send synthetic inputs to TypeSafe via Cloudflare. There is no fallback.
+
+Run `npm run experiment:jev` or `npm run experiment:jev2` for the offline rules.
+To check each response format with one billable request, run
+
+```sh
+npm run experiment:jev -- --probe
+npm run experiment:jev2 -- --probe
+```
+
+The two full comparisons make 72 and 312 billable requests respectively.
+Use `--silent` to keep npm's command banner out of each JSON file.
+
+```sh
+npm run --silent experiment:jev -- --live --json > jev-results.json
+npm run --silent experiment:jev2 -- --live --json > jev2-results.json
+```
+
+Jev 2 live runs space requests at least 334 ms apart across both sets
+(up to 180 starts per minute for one process). Run one copy at a time.
+On HTTP 429 the runner retries up to three times after 15, 30 and 60 seconds,
+waiting longer if requested by `Retry-After`. If the requested wait exceeds
+five minutes, the runner stops. Other failures stop immediately.
+
+Each validated response and its request latency are saved in the local
+`jev2-checkpoint.sqlite` file. Run the same command again to resume.
+Matching model, prompts and input reuse the saved response even after a
+completed run. To get a fresh measurement, move the checkpoint aside first.
+Probes always send one request and leave the checkpoint alone. The JSON report
+includes saved, resumed and retry counts. Latencies exclude pacing and retries.
+
+Both commands share the corresponding Clef experiment's inputs, questions,
+thresholds and scoring. Experiment 2 accepts the same `--split development`
+and `--split holdout` flags. Its predictions are under `row.jev` and its
+model scores are labelled `jev`. Compare the same split and question across
+models. The holdout has already been inspected during the Clef evaluation.
+
 ## X and YouTube
 
 Code gathers the text and stages it, so the model cannot rewrite it. The one
