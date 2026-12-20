@@ -615,6 +615,105 @@ and `--split holdout` flags. Its predictions are under `row.jev` and its
 model scores are labelled `jev`. Compare the same split and question across
 models. The holdout has already been inspected during the Clef evaluation.
 
+### Improving intent decisions offline
+
+Run `npm run eval:intent` from the repository with the full `jev2-results.json`
+from the previous section. Use `--results <file>` for another path. The evaluator
+checks the model, prompts, inputs and labels against the current fixtures. It
+recomputes the rules and Jev decisions from the saved answers without a token,
+network request or bot change. It tunes TypeScript decisions only. A change to
+the prompts requires a new Jev 2 run.
+
+```sh
+npm run --silent eval:intent -- --check --json > intent-eval.json
+npm run eval:intent -- --start intent-eval.json --frozen --check
+```
+
+The search starts at the original experiment 2 policy, or at the policy in
+`--start`. It tries changing one setting at a time and keeps the largest
+strict decrease in mean error rate across labelled decisions. It stops when
+no single change improves that score. It tries thresholds in steps of 0.1
+from 0.1 to 0.9, caps the negation and hypothetical cutoffs at 0.5, and
+rejects any step that introduces an action false positive in training.
+Two switches control whether a month request must mention 30 days and takes
+priority, and whether inspection applies only to reading items.
+`--frozen` evaluates the starting policy with no search.
+
+The 72 development cases and explicitly designated training labels drive
+the search. The 240 holdout examples remain separate, though they have been
+inspected during development. Use fresh validation labels before drawing
+conclusions about performance on real messages. Errors refer to the set,
+zero-based row, group, decision and false-positive or false-negative result.
+A single message can contribute multiple errors. `--check` exits nonzero
+for a new action false positive or an increased error count on any decision
+in any evaluated set versus the built-in shadow policy. No command here
+automatically activates a candidate.
+
+### Optional Jev shadow observations
+
+Shadow mode is off by default and unavailable in a paid trial. Enabling it
+authorizes an additional billable request to TypeSafe through Cloudflare for
+eligible messages, regardless of which provider handles the chat. The bot
+sends the current owner's text, whether it is a reply, and the fixed questions.
+It supplies no previous topic, briefing names or chat history. Follow-ups may
+therefore differ from the synthetic experiment. The privacy filters cannot
+recognize every kind of personal information.
+
+To opt in, set `TUBER_JEV_SHADOW=on`, `CLOUDFLARE_ACCOUNT_ID` and
+`CLOUDFLARE_API_TOKEN` in the bot process environment and restart the bot.
+On an installed host the owner can use the private `/etc/tuber/tuber.env`
+file. Keep the token out of commands and logs. To turn this off, remove
+`TUBER_JEV_SHADOW` and restart. No change to the active model is needed.
+
+Only an answered free-text request typed in the owner's private chat is
+eligible. The observer skips fixed commands, confirmations, captions,
+forwards, inline bots, hidden links, multiline text, messages over 500
+characters, registered secrets and matches for the web privacy filters.
+It runs after reply delivery, with one request at a time, a five-second
+timeout, no retries and no queue. Busy observations are skipped. Resetting
+the conversation, switching providers or stopping the bot cancels pending
+work. The observer never grants tools, executes an action or sends a reply.
+
+The default shadow policy requires an explicit 30-day window and prioritizes
+it. To shadow a reviewed candidate instead, copy the single-line output of
+`node -p 'JSON.stringify(require("./intent-eval.json").policy)'` into
+`TUBER_JEV_SHADOW_POLICY` as a single-quoted JSON value in the bot's private
+environment file and restart. Invalid settings disable the observer.
+
+### Reviewing disagreements
+
+The service journal stores update numbers, route and action comparisons,
+fixed categories, numeric signals, timing and version identifiers under
+`tuber_shadow`. It omits the owner's text, replies and provider error bodies.
+Treat this metadata as private. Export only these lines from one bot.
+
+```sh
+umask 077
+journalctl -u tuber -o cat --no-pager --grep '^tuber_shadow ' > shadow.log
+npm run eval:intent -- --shadow shadow.log
+```
+
+An observed difference can reflect a disabled feature, a tool declining
+the request or missing context. Check the original exchange before assigning
+labels. An update number identifies a receipt in the service journal.
+Omit uncertain labels. Do not put message text in the labels file.
+For example, a local `intent-labels.json` could contain
+
+```json
+[
+  { "update": 101, "expected": { "operational": true, "acts": false } },
+  { "update": 104, "split": "train", "expected": { "last30": true, "acts": false } }
+]
+```
+
+Labels default to validation. Only `"split": "train"` enters the optimizer.
+Unlabelled events count toward disagreement totals only. Keep the prior
+report for comparison and save the next iteration separately.
+
+```sh
+npm run --silent eval:intent -- --start intent-eval.json --shadow shadow.log --labels intent-labels.json --check --json > intent-next.json
+```
+
 ## X and YouTube
 
 Code gathers the text and stages it, so the model cannot rewrite it. The one

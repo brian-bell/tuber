@@ -7,6 +7,7 @@ import { plan, runDue, runNow, compose, type BriefDeps } from "./briefings/run.j
 import { etParts, WEEKDAYS } from "./briefings/time.js";
 import { briefingWriter, briefingScope } from "./briefings/model.js";
 import { setupBuild } from "./build/setup.js";
+import { shadowFromEnv } from "./intent/shadow.js";
 import { loadConfig, type Config } from "./config.js";
 import { DeleteGate } from "./gate.js";
 import { GmailClient } from "./gmail.js";
@@ -334,6 +335,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     // offline check installed beside it; see setupBuild.
     const { build, stop: stopExpiry } = setupBuild(config, ledger, chat);
     const bot = new Bot({
+      shadow: shadowFromEnv(env),
       ...(build ? { build } : {}),
       ...(runtime ? { ready: () => writeFileSync(join(runtime, "ready"), COMMIT) } : {}),
       config,

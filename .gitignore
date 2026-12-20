@@ -3,3 +3,8 @@ dist/
 *.sqlite
 *.sqlite-*
 .env
+
+# Local intent evaluation and private shadow observations
+shadow.log
+intent-labels.json
+intent-next.json

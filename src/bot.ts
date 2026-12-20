@@ -11,6 +11,7 @@ import { expiryWarning } from "./expiry.js";
 import type { DeleteGate } from "./gate.js";
 import type { Mailbox } from "./gmail.js";
 import { formatImport, type Importer } from "./importer.js";
+import type { JevShadow, Route } from "./intent/shadow.js";
 import type { BriefingSnapshot, Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { extractUrls } from "./links.js";
@@ -69,6 +70,7 @@ Anything else is a conversation with the model; reply to a briefing to ask about
 
 // What the chat did with a message: what to send, and how to remember it once it is sent.
 interface Answer {
+  route?: Route;
   text: string;
   remember?: (replyMessage: number) => void;
   // Run once the text is sent, for work that must not answer before its own acknowledgement.
@@ -78,6 +80,7 @@ interface Answer {
 const CONFIRMATION = /^(yes|no)[.!]*$/i;
 
 export interface BotDeps {
+  shadow?: JevShadow;
   config: Config;
   chat: Chat;
   client: ReadingLite;
@@ -124,10 +127,10 @@ interface Waiting {
 const sameWords = (a: string[], b: string[]): boolean => a.length > 0 && a.length === b.length && a.every((word) => b.includes(word));
 
 // Where the model-answered message went, as a fixed receipt; the words of the message and its answer are never in it.
-function routed(route: "chat" | "tools" | "lookup" | "last30", answer: Answer): Answer {
+function routed(route: Route, answer: Answer): Answer {
   const trace = currentTrace();
   if (trace) receipt("answer", trace.update, { route });
-  return answer;
+  return { ...answer, route };
 }
 
 export class Bot {
@@ -383,6 +386,7 @@ export class Bot {
         return;
       }
       case "free": {
+        const choice = this.offered.has(message.message_id);
         const answer = await this.think(message, command.text, command.typed !== false, waiting);
         const sent = await send(answer.text);
         // A tool in this reply may have asked the delete question or a briefing one.
@@ -394,6 +398,15 @@ export class Bot {
           answer.after?.(sent);
         } catch (err) {
           log(`could not keep the exchange in the conversation: ${errorText(err)}`);
+        }
+        const { shadow, config } = this.deps;
+        const trace = currentTrace();
+        if (shadow && trace && !config.trial && !waiting && !choice && answer.route && isTyped(message) &&
+            !message.from?.is_bot && message.text?.trim() === command.text && !message.entities?.some(e => e.type === "text_link")) {
+          try {
+            shadow.observe(trace.update, command.text, !!message.reply_to_message, answer.route,
+              mayAct(command.text, this.briefings.defs().map(def => def.name)));
+          } catch { /* An optional observation can never change the reply. */ }
         }
         return;
       }
@@ -738,6 +751,7 @@ export class Bot {
   }
 
   private stopLookup(): void {
+    this.deps.shadow?.reset();
     this.lookup?.controller.abort();
     this.lookup = undefined;
   }
@@ -964,6 +978,10 @@ export class Bot {
 
   async listen(signal: AbortSignal): Promise<void> {
     this.stopping = signal;
+    if (this.deps.shadow) {
+      if (signal.aborted) this.deps.shadow.close();
+      else signal.addEventListener("abort", () => this.deps.shadow?.close(), { once: true });
+    }
     // Not awaited: a slow or unreachable provider must not hold up links.
     void this.checkActiveModel().catch((err) => log(`model check failed: ${errorText(err)}`));
     // Update numbers belong to one bot; the number before the token's colon is its
