@@ -3,7 +3,7 @@ export const RESEARCH_LIMITS = {
   searchesPerTurn: 2,
   fetchesPerTurn: 8,
   // The public browser service refuses a connection beyond the MaxConnections of its socket unit, so a third page opened beside
-  // two others would fail unread.
+  // two others would spend its own time limit waiting for one of them to end.
   pagesAtOnce: 2,
   searchesPerWindow: 900,
   windowMs: 30 * 86_400_000,
