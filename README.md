@@ -214,7 +214,8 @@ does not, and it never runs in a paid trial. `TUBER_LAST30DAYS=off` turns it off
 
 A typed question that public pages can answer better than memory can be answered with cited sources.
 A question with a public HTTPS link opens that page first; a message containing only a link is still saved.
-An address without `https://` is neither searched nor opened; Tuber's reply says to send the full link.
+An address with a path or `www.`, such as `example.com/pricing`, needs its `https://`: without it nothing is opened or
+searched, and Tuber's reply says to send the full link.
 Browsing is off unless `TUBER_SEARCH=on` and `TUBER_BRAVE_API_KEY` is set, and never runs in a
 paid trial; with it off the chat answers as before and says it cannot check live facts.
 

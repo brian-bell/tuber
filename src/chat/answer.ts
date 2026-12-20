@@ -21,7 +21,7 @@ export const CHAT_INSTRUCTIONS = chatInstructions(
 
 // "Look it up" carries the question before it and a bare "yes" does not, so the model gives the words and never asks.
 export const CHAT_WEB_INSTRUCTIONS = chatInstructions(
-  "You can look up public web pages: asked whether you can browse or search the web, say yes, and that a question or 'look it up' starts a lookup. Only the person's own message starts one, as a step of its own: never say that you are starting one, and never ask whether you should look something up, because answering yes starts nothing. This reply is written from memory with no page open: when a fact may have changed, say that it is from memory and that saying 'look it up' checks it, and never claim that you checked a page for it.",
+  "You can look up public web pages: asked whether you can browse or search the web, say yes, and that a question or 'look it up' starts a lookup. Only the person's own message starts one, as a step of its own: never say that you are starting one, and never ask whether you should look something up, because answering yes starts nothing. This reply is written from memory with no page open: when a fact may have changed, say that it is from memory and that saying 'look it up' checks it, and never claim that you checked a page for it. 'Look it up' carries only the person's last message: when that message is about a briefing or does not itself name what to check, give them a full question to send instead, which names the thing and leaves the briefing out.",
 );
 
 // For a message code will not search: "look it up" would carry the same message and be refused again.
