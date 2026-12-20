@@ -38,7 +38,7 @@ import { trialFetch } from "./trial.js";
 import { braveSearch, type Search } from "./research/brave.js";
 import { RESEARCH_LIMITS } from "./research/limits.js";
 import { modelReader } from "./research/reader.js";
-import { research } from "./research/run.js";
+import { research, type Ended } from "./research/run.js";
 
 const HELP = `Send a link to import it.
 delete <reading link>: delete a reading, after you confirm
@@ -108,6 +108,13 @@ interface Waiting {
 }
 
 const sameWords = (a: string[], b: string[]): boolean => a.length > 0 && a.length === b.length && a.every((word) => b.includes(word));
+
+// Where the model-answered message went, as a fixed receipt; the words of the message and its answer are never in it.
+function routed(route: "chat" | "tools" | "lookup", answer: Answer): Answer {
+  const trace = currentTrace();
+  if (trace) receipt("answer", trace.update, { route });
+  return answer;
+}
 
 export class Bot {
   // Recent exchanges; see chat/memory.ts.
@@ -503,15 +510,15 @@ export class Bot {
     // A request to act goes first to the model that has tools, with that one message. When it
     // calls no tool the message was not one, and the same message goes on to the chat.
     const resumed = this.resumeWhich(message, text, spec, typed);
-    if (resumed) return resumed;
+    if (resumed) return routed("lookup", resumed);
     if (isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
       const facts: string[] = [];
       const done = await runTurn(this.model(spec), this.agentDeps(typed), text, facts, !mayAct(text, this.briefings.defs().map((def) => def.name)));
-      if (done !== undefined) return { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) };
+      if (done !== undefined) return routed("tools", { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) });
     }
     const lookup = this.planLookup(message, text, spec, scope, typed, guard);
-    if (lookup) return lookup;
-    return this.converse(message, text, spec, scope, typed, waiting, guard);
+    if (lookup) return routed("lookup", lookup);
+    return routed("chat", await this.converse(message, text, spec, scope, typed, waiting, guard));
   }
 
   // The owner's answer to "Which one do you mean?": naming exactly one carries that source into the lookup the question asked for.
@@ -588,11 +595,20 @@ export class Bot {
     const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
     const chatId = message.chat.id;
     // Its answer comes after the update was handled: the update's receipts end when it has been sent or dropped.
-    const release = currentTrace()?.hold() ?? (() => {});
+    const trace = currentTrace();
+    const release = trace?.hold() ?? (() => {});
     const done = (async () => {
       let reply: string;
       let facts: string[] = [];
       let subject: string | undefined;
+      let ended: Ended = { result: "unanswered", opened: 0, failed: 0, slow: 0 };
+      // One receipt for the lookup, whichever way it ended first.
+      let noted = false;
+      const ending = (result: Ended["result"] | "deadline" | "dropped", counts: Ended = ended) => {
+        if (noted || !trace) return;
+        noted = true;
+        receipt("lookup", trace.update, { result, opened: counts.opened, failed: counts.failed, slow: counts.slow });
+      };
       try {
         const out = await research(
           {
@@ -611,13 +627,17 @@ export class Bot {
         reply = out.text;
         facts = out.facts;
         subject = out.subject;
+        ended = out.ended;
       } catch (err) {
         // Stopped by /new, a provider change or the service stopping: nothing is said.
-        if (!deadline.aborted && signal.aborted) return;
+        if (!deadline.aborted && signal.aborted) return ending("dropped");
+        if (deadline.aborted) ending("deadline");
+        else ending("unanswered");
         reply = deadline.aborted ? "That lookup took longer than 30 seconds, so I stopped it and have no answer." : `That lookup failed: ${errorText(err)}`;
       }
       // The conversation it began in is still the one: after /new or a provider change nothing is sent or kept.
-      if (!this.holds(guard, chatId)) return;
+      if (!this.holds(guard, chatId)) return ending("dropped");
+      ending(ended.result);
       const sent = await this.deps.chat.sendMessage(chatId, reply, { plain: true, replyTo: message.message_id });
       if (facts.length > 0) {
         try {

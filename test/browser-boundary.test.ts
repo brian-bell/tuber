@@ -2,13 +2,17 @@
 // hosts. These tests use the real proxy and the real Chromium; the pages are disposable local servers.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer as https } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer as http, type Server } from "node:http";
 import { connect, createServer as tcp, type AddressInfo } from "node:net";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser } from "playwright-core";
 import { proxiedLaunch, render } from "../src/repair/render.js";
+import { RESEARCH_LIMITS } from "../src/research/limits.js";
 import { startPublicProxy } from "../src/research/proxy.js";
 
 const CHROMIUM = process.env.TUBER_CHROMIUM ?? "/usr/bin/chromium";
@@ -270,3 +274,44 @@ const listening = (port: number): Promise<boolean> =>
     socket.once("connect", () => (socket.destroy(), resolve(true)));
     socket.once("error", () => resolve(false));
   });
+
+// Intent: a public lookup reads a busy page from what has loaded by the render budget, inside the page limit, instead of
+// losing it. The page is an https server of this machine behind the real proxy (its dial is pointed at it) whose script
+// asks for something new as soon as the last answer arrives, so the network is never quiet.
+async function busySite(): Promise<{ port: number; pings: () => number; close: () => void }> {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-busy-"));
+  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=busy.example.com", "-addext", "subjectAltName=DNS:busy.example.com", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem")], { stdio: "ignore" });
+  const server = https({ key: readFileSync(join(dir, "key.pem")), cert: readFileSync(join(dir, "cert.pem")) }, (req, res) => {
+    if (req.url?.startsWith("/ping")) {
+      pings++;
+      setTimeout(() => res.setHeader("content-type", "text/plain").end("ok"), 50);
+      return;
+    }
+    res.setHeader("content-type", "text/html").end(
+      "<!doctype html><title>Busy</title><p>The Celtics play at home tonight, tip-off at 7:30 in the evening.</p><script>const again = () => fetch('/ping?' + Math.random()).then(again, again); again();</script>",
+    );
+  });
+  let pings = 0;
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { port: (server.address() as AddressInfo).port, pings: () => pings, close: () => (server.close(), rmSync(dir, { recursive: true, force: true })) };
+}
+
+test("a public-only render reads a page that never stops requesting from what has loaded, within the page limit", { skip }, async () => {
+  const site = await busySite();
+  try {
+    const started = Date.now();
+    const page = await render("https://busy.example.com/", CHROMIUM, {
+      publicOnly: true,
+      launch: (options) => launch({ ...options, args: [...(options?.args ?? []), "--ignore-certificate-errors"] }),
+      resolve: async () => ["93.184.216.34"],
+      startProxy: (resolve) => startPublicProxy(resolve, () => connect(site.port, "127.0.0.1")),
+    });
+    const took = Date.now() - started;
+
+    assert.match(page.body, /Celtics play at home tonight/);
+    assert.ok(site.pings() > 5, "the page really kept requesting");
+    assert.ok(took < RESEARCH_LIMITS.pageMs, `read in ${took} ms, not inside ${RESEARCH_LIMITS.pageMs} ms`);
+  } finally {
+    site.close();
+  }
+});

@@ -26,14 +26,14 @@ const PAGE = {
 const links = () => Response.json({ web: { results: [{ url: "https://www.githubstatus.com/" }] } });
 
 // The public browser service as a listener that answers every address the same way, and Brave as `brave` answers it.
-async function smoke(t: TestContext, { env = { TUBER_BRAVE_API_KEY: KEY }, brave = links, browser = PAGE, used = 0 }: { env?: NodeJS.ProcessEnv; brave?: () => Response; browser?: object | undefined; used?: number } = {}) {
+async function smoke(t: TestContext, { env = { TUBER_BRAVE_API_KEY: KEY }, brave = links, browser = PAGE, busy = browser, used = 0 }: { env?: NodeJS.ProcessEnv; brave?: () => Response; browser?: object | undefined; busy?: object | undefined; used?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tuber-smoke-"));
   const settings = { ...config(env), browserPublicSocket: join(dir, "public.sock") };
   const opened: string[] = [];
   const service = createServer((socket) => {
     socket.once("data", (line) => {
       opened.push(String(line));
-      socket.end(JSON.stringify(browser));
+      socket.end(JSON.stringify(String(line).includes("theverge") ? busy : browser));
     });
   });
   await new Promise<void>((resolve) => service.listen(settings.browserPublicSocket, resolve));
@@ -63,7 +63,7 @@ test("with search off, the installed key answers three searches, spent from the 
   assert.equal(run.passed, true, run.text);
   assert.deepEqual(run.keys, [KEY, KEY, KEY]);
   assert.equal(run.spent, 3);
-  assert.deepEqual(run.opened, ["https://example.com/\n"]);
+  assert.deepEqual(run.opened, ["https://example.com/\n", "https://www.theverge.com/\n"]);
   assert.match(run.text, /^search-check: passed/m);
 });
 
@@ -79,7 +79,7 @@ test("a missing key, a refused key, an answer with no links or a used-up allowan
     assert.equal(run.passed, false, run.text);
     assert.match(run.text, says);
     assert.equal(run.keys.length, sent, run.text);
-    assert.equal(run.opened.length, 1, run.text);
+    assert.equal(run.opened.length, 2, run.text);
     assert.match(run.text, /^search-check: FAILED/m);
   }
 });
@@ -90,6 +90,15 @@ test("a page the public service could not open fails the check, and a key in wha
   assert.equal(run.passed, false);
   assert.match(run.text, /FAIL {2}https:\/\/example\.com\/ .*could not open the page for \[redacted\]/);
   assert.ok(!run.text.includes(KEY));
+});
+
+// Intent: TUBE-90 makes the check open one busy public page as well as example.com, so a service that reads only quiet pages fails it.
+test("a busy page the public service cannot read fails the check even when example.com opens", async (t) => {
+  const run = await smoke(t, { busy: { error: "the browser could not open it: Timeout 6500ms exceeded." } });
+
+  assert.equal(run.passed, false, run.text);
+  assert.match(run.text, /pass {2}https:\/\/example\.com\/ /);
+  assert.match(run.text, /FAIL {2}https:\/\/www\.theverge\.com\/ .*could not open it/);
 });
 
 test("the command reaches the check, which a paid trial refuses with nothing sent", (t) => {

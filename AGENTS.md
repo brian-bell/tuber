@@ -41,7 +41,7 @@ the tests; `npm run build` only builds.
   unkept, after `/new` or a provider change. A request that only looks something up gets the tool route's reading tools alone. A page never authorizes an edit: an official
   replacement link is only a suggestion, and a saved source changes only on the owner's own
   typed, confirmed request. `search-check`, run by hand, is the one search outside a question: fixed public
-  queries and one page, whether or not search is on, spent from the same 100, never in a trial.
+  queries and two pages, whether or not search is on, spent from the same 100, never in a trial.
 - The tool route's model never edits the briefings and never sends one. Its
   `propose_briefing_change` and `run_briefing` only put a question; a change or a
   one-off run happens only when the owner's own next typed message is yes, and a
