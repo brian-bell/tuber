@@ -29,10 +29,10 @@ import { journal, receipts } from "./journal.js";
 // Intent: the approved plan's part "Answer current questions from public sources", from the owner's ask that
 // the chat "work like any LLM chat with a running context ... ask about the weather, or a soccer game, or some
 // other information": a question about something that changes is looked up in public sources with one
-// Brave adapter and the browser service, at most two searches and three pages a turn and 100 searches in 30
-// days, never in a trial and with no fallback; one lookup runs outside the command queue for at most 30
-// seconds and answers under its own question; /new or a provider change drops it; excerpts mode lets one
-// tool-free reader see at most 8 KiB of public passages and code checks what it says, metadata mode lets no
+// Brave adapter and the browser service, at most two searches and eight pages a turn and 900 searches in 30
+// days, never in a trial and with no fallback; one lookup runs outside the command queue for at most 90
+// seconds and answers under its own question; /new or a provider change drops it; excerpts mode lets up to three
+// tool-free readers each see at most 8 KiB of public passages and code checks what they say, metadata mode lets no
 // model read a page; and what the owner's gates, briefings and tools do is unchanged.
 
 const NOW = Date.parse("2026-12-18T20:00:00.000Z");
@@ -63,6 +63,7 @@ interface World {
   pages: Map<string, Page | (() => Promise<Page>)>;
   // Answers the reader from the evidence it was sent.
   reader: { answer: (evidence: string) => string; hold?: boolean };
+  chooser: { answer?: (input: string) => string; seen: string[] };
   // A tool the stand-in tool-route model calls whether or not it was offered, to show what the route does with it.
   attempt: { tool?: string; input?: object };
   library: Library;
@@ -83,6 +84,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
   const pages: World["pages"] = new Map([[NWS, pageAt(NWS, NWS_HTML)]]);
   const attempt: World["attempt"] = {};
   const reader: World["reader"] = { answer: () => JSON.stringify({ claims: [], conflicts: [] }) };
+  const chooser: World["chooser"] = { seen: [] };
   const model = new MockLanguageModelV4({
     doGenerate: async ({ prompt, abortSignal }) => {
       const system = JSON.stringify(prompt[0]);
@@ -91,6 +93,10 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
         readers.push(sent);
         if (reader.hold) await ends(abortSignal!);
         return says(reader.answer(sent));
+      }
+      if (system.includes("Decide whether a public web page")) {
+        chooser.seen.push(sent);
+        return says(chooser.answer?.(sent) ?? "No chooser result.");
       }
       if (system.includes("chatting with one person")) return says("Chat reply.");
       if (attempt.tool && prompt.at(-1)!.role !== "tool") return calls(attempt.tool, attempt.input ?? {});
@@ -131,7 +137,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
     ...(extra.deadlineMs === undefined ? {} : { deadlineMs: extra.deadlineMs }),
     ...(extra.pageMs === undefined ? {} : { pageMs: extra.pageMs }),
   });
-  return { bot, chat, store, settings, model, clock, searched, opened, readers, results, pages, reader, attempt, library };
+  return { bot, chat, store, settings, model, clock, searched, opened, readers, results, pages, reader, chooser, attempt, library };
 }
 
 // Counts every write to a briefing's saved definition, so a test can show a lookup made none.
@@ -167,6 +173,82 @@ const toolFree = (w: World) => w.model.doGenerateCalls.filter((call) => JSON.str
 const READING_ONLY = ["get_reading", "list_inbox", "get_inbox_item", "get_diagnostics", "status", "latest_version", "release_notes", "advisories"];
 const toolCalls = (w: World) => w.model.doGenerateCalls.filter((call) => call.tools?.length);
 
+// Intent: TUBE-90 routes a web-better typed question through an isolated chooser, preserves privacy and leaves chat responsive.
+test("a chooser-selected question gets a cited answer without carrying earlier chat", async () => {
+  const w = world();
+  await say(w, "my sister is called Ottoline");
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  w.reader.answer = (evidence) => answers(claim("All Systems Operational", idOf(evidence, "All Systems Operational")));
+
+  const asked = await say(w, "what does the GitHub status site say?");
+  await w.bot.idle();
+
+  assert.deepEqual(w.searched, ["GitHub status"]);
+  assert.doesNotMatch(w.chooser.seen.at(-1)!, /Ottoline/);
+  assert.match(w.chat.texts.at(-1)!, /All Systems Operational \[1\]/);
+  assert.match(w.chat.texts.at(-1)!, /https:\/\/www\.githubstatus\.com\//);
+  assert.equal(w.chat.sent.at(-1)!.replyTo, asked);
+});
+
+test("a private-bearing or forwarded question does not reach search", async () => {
+  const w = world();
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  await say(w, "what does GitHub status say for ada@example.com?");
+  await w.bot.idle();
+  assert.deepEqual(w.searched, []);
+  assert.match(w.chat.texts.at(-1)!, /email address/);
+
+  const forwarded = w.chat.says("is GitHub down?");
+  forwarded.message!.forward_origin = { type: "user" } as never;
+  await w.bot.handle(forwarded);
+  await w.bot.idle();
+  assert.deepEqual(w.searched, []);
+});
+
+test("an existing current-question route follows a numbered link to answer", async () => {
+  const w = world();
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  w.pages.set(`${GITHUB_STATUS}uptime`, pageAt(`${GITHUB_STATUS}uptime`, fixture("research/githubstatus-uptime.html")));
+  w.reader.answer = (evidence) => {
+    if (!evidence.includes("Powered by Atlassian Statuspage")) return JSON.stringify({ claims: [], conflicts: [], links: [1] });
+    return answers(claim("Atlassian Statuspage powers it.", idOf(evidence, "Powered by Atlassian Statuspage")));
+  };
+  await say(w, "who powered GitHub status page now?");
+  await w.bot.idle();
+  assert.deepEqual(w.opened, [GITHUB_STATUS, `${GITHUB_STATUS}uptime`]);
+  assert.match(w.chat.texts.at(-1)!, /Atlassian Statuspage powers it\. \[2\]/);
+  assert.equal(w.chooser.seen.length, 0);
+});
+
+test("a supplied public page is cited without searching when it answers", async () => {
+  const w = world();
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  w.reader.answer = (evidence) => answers(claim("All Systems Operational", idOf(evidence, "All Systems Operational")));
+  await say(w, `what does ${GITHUB_STATUS} say about GitHub status?`);
+  await w.bot.idle();
+  assert.deepEqual(w.opened, [GITHUB_STATUS]);
+  assert.deepEqual(w.searched, []);
+  assert.match(w.chat.texts.at(-1)!, /All Systems Operational \[1\]/);
+});
+
+test("another message is answered while the chosen lookup waits, and new drops it", async () => {
+  const w = world();
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  w.reader.hold = true;
+  await say(w, "what does the GitHub status site say?");
+  await say(w, "tell me a short story about a fox");
+  assert.equal(w.chat.texts.at(-1), "Chat reply.");
+  await say(w, "/new");
+  await w.bot.idle();
+  assert.doesNotMatch(w.chat.texts.join("\n"), /Sources:/);
+});
+
 test("a question about the weather is searched with its own public words, the page is read, and the answer links its source with when it was fetched", async () => {
   const w = world();
   w.reader.answer = (evidence) => answers(claim("The forecast for Saturday in Boston is increasing clouds with a high near 40.", idOf(evidence, "high near 40")));
@@ -177,7 +259,7 @@ test("a question about the weather is searched with its own public words, the pa
   assert.deepEqual(w.searched, ["weather forecast boston"]);
   assert.deepEqual(w.opened, [NWS]);
   const [ack, answer] = w.chat.sent;
-  assert.match(ack!.text, /Looking that up/);
+  assert.equal(ack!.text, "Looking up “weather forecast boston”.");
   assert.equal(answer!.replyTo, asked);
   assert.equal(answer!.plain, true);
   assert.match(answer!.text, /^The forecast for Saturday in Boston is increasing clouds with a high near 40\. \[1\]/);
@@ -384,8 +466,8 @@ test("after /new a new lookup may start while the dropped one is still waiting",
   assert.match(w.chat.texts.at(-1)!, /high near 40/);
 });
 
-test("a lookup that passes its deadline is stopped with a plain notice under its question, and the deadline is 30 seconds", async () => {
-  assert.equal(RESEARCH_LIMITS.deadlineMs, 30_000);
+test("a lookup that passes its deadline is stopped with a plain notice under its question, and the deadline is 90 seconds", async () => {
+  assert.equal(RESEARCH_LIMITS.deadlineMs, 90_000);
   const w = world({}, { deadlineMs: 25 });
   w.results.next = () => new Promise(() => {});
 
@@ -393,7 +475,7 @@ test("a lookup that passes its deadline is stopped with a plain notice under its
   await w.bot.idle();
 
   const notice = w.chat.sent.at(-1)!;
-  assert.equal(notice.text, "That lookup took longer than 30 seconds, so I stopped it and have no answer.");
+  assert.equal(notice.text, "That lookup took longer than 90 seconds, so I stopped it and have no answer.");
   assert.equal(notice.replyTo, asked);
   assert.deepEqual(w.bot["memory"].turns(OWNER, NOW), []);
   // The slot is free again.
@@ -457,17 +539,17 @@ test("one search is enough when a result is already from the source itself", asy
   assert.equal(w.opened[0], "https://status.example.com/");
 });
 
-test("the hundred-search allowance covers a rolling 30 days: the 101st is refused with a notice, and old ones age out", async () => {
+test("the 900-search allowance covers a rolling 30 days: the 901st is refused with a notice, and old ones age out", async () => {
   const w = world();
-  for (let i = 0; i < 100; i++) assert.equal(w.store.reserveSearch(NOW - 5 * 86_400_000 + i, 100, RESEARCH_LIMITS.windowMs), true);
-  assert.equal(w.store.reserveSearch(NOW, 100, RESEARCH_LIMITS.windowMs), false);
+  for (let i = 0; i < 900; i++) assert.equal(w.store.reserveSearch(NOW - 5 * 86_400_000 + i, 900, RESEARCH_LIMITS.windowMs), true);
+  assert.equal(w.store.reserveSearch(NOW, 900, RESEARCH_LIMITS.windowMs), false);
 
   await say(w, "what's the weather in Boston right now?");
   await w.bot.idle();
 
   assert.deepEqual(w.searched, []);
-  assert.match(w.chat.texts.at(-1)!, /^I have used all 100 searches for this month, so I did not look that up; the next one is free after Jan 12, 3:00 PM ET\.$/);
-  assert.equal(w.store.searchesUsed(NOW, RESEARCH_LIMITS.windowMs), 100);
+  assert.match(w.chat.texts.at(-1)!, /^I have used all 900 searches for this month, so I did not look that up; the next one is free after Jan 12, 3:00 PM ET\.$/);
+  assert.equal(w.store.searchesUsed(NOW, RESEARCH_LIMITS.windowMs), 900);
 
   w.clock.at = NOW + 26 * 86_400_000;
   assert.equal(w.store.searchesUsed(w.clock.at, RESEARCH_LIMITS.windowMs), 0);
@@ -572,13 +654,14 @@ test("the model that has tools is sent only the one message, before and after a 
   }
 });
 
-test("metadata mode reads no page with a model: the links are code's, checked and dated, and no model is asked at all", async () => {
+test("metadata mode reads no page with a model: the links are code's, checked and dated", async () => {
   const w = world({ TUBER_SEARCH_EVIDENCE: "metadata" });
 
   await say(w, "what's the weather in Boston right now?");
   await w.bot.idle();
 
-  assert.equal(w.model.doGenerateCalls.length, 0);
+  assert.equal(w.readers.length, 0);
+  for (const call of w.model.doGenerateCalls) assert.doesNotMatch(JSON.stringify(call.prompt), /National Weather Service|44°F/);
   const text = w.chat.texts.at(-1)!;
   assert.match(text, /^These pages opened and are public\. No model read them and I am not stating an answer from them:/);
   assert.match(text, /\[1\] National Weather Service \(forecast\.weather\.gov; no publication date found; retrieved Dec 18, 3:00 PM ET\)/);
@@ -1370,7 +1453,7 @@ test("a read-only request that mentions a link or an inbox item is offered no to
     await say(w, text);
     await w.bot.idle();
 
-    assert.ok(toolCalls(w).length > 0, text);
+    if (!text.includes("https://")) assert.ok(toolCalls(w).length > 0, text);
     for (const call of toolCalls(w)) assert.deepEqual(call.tools!.map((tool) => tool.name), READING_ONLY, text);
     assert.deepEqual(w.library.submitted, [], text);
   }
@@ -1505,7 +1588,7 @@ test("each message that reaches the model is receipted as chat, tools or lookup,
   assert.deepEqual(await scenario((w) => (w.results.next = () => new SearchError("the search provider says its limit is used up")), ask), lookup("result=search_failed opened=0 failed=0 slow=0"));
   assert.deepEqual(
     await scenario((w) => {
-      for (let i = 0; i < 100; i++) w.store.reserveSearch(NOW - 5 * 86_400_000 + i, 100, RESEARCH_LIMITS.windowMs);
+      for (let i = 0; i < 900; i++) w.store.reserveSearch(NOW - 5 * 86_400_000 + i, 900, RESEARCH_LIMITS.windowMs);
     }, ask),
     lookup("result=limit opened=0 failed=0 slow=0"),
   );

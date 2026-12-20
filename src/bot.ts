@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { BuildService } from "./build/service.js";
 import { BriefingChat, NOT_TYPED } from "./briefings/chat.js";
 import { briefingScope, briefingWriter } from "./briefings/model.js";
-import { resolveAll, type ProbeDeps } from "./briefings/probe.js";
+import { assertPublic, resolveAll, type ProbeDeps } from "./briefings/probe.js";
 import { ChangeGate } from "./briefings/gate.js";
 import { parseCommand, type Command } from "./command.js";
 import { BUILD_LIMITS } from "./build/limits.js";
@@ -13,13 +13,14 @@ import type { Mailbox } from "./gmail.js";
 import { formatImport, type Importer } from "./importer.js";
 import type { BriefingSnapshot, Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
+import { extractUrls } from "./links.js";
 import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission } from "./receipt.js";
 import { chatTurn } from "./chat/answer.js";
 import { factsReply, savedFacts } from "./chat/facts.js";
 import { pickOffered, render, select, terms } from "./chat/context.js";
 import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
-import { asksForLookup, asksForReplacement, isOperational, last30Topic, mayAct } from "./chat/route.js";
+import { asksForLookup, asksForReplacement, BROWSE_CAPABILITY, isOperational, last30Topic, mayAct } from "./chat/route.js";
 import { existsSync } from "node:fs";
 import { googleAuth } from "./google.js";
 import { engineClient, type RunEngine } from "./last30/engine.js";
@@ -46,7 +47,10 @@ import { trialFetch } from "./trial.js";
 import { braveSearch, type Search } from "./research/brave.js";
 import { RESEARCH_LIMITS } from "./research/limits.js";
 import { modelReader } from "./research/reader.js";
-import { research, type Ended } from "./research/run.js";
+import { research, siteOf, type Ended } from "./research/run.js";
+import { choose } from "./research/chooser.js";
+import { chosenQuery, isFollowUp, privateLinkReason, privateMessageReason, publicQuery } from "./research/query.js";
+import { browse, type BrowseRequest } from "./research/browse.js";
 
 const HELP = `Send a link to import it.
 delete <reading link>: delete a reading, after you confirm
@@ -62,7 +66,7 @@ model: which model reads your messages; model <provider:name> changes it
 /build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>, /build diff <id>; where publishing is on, /build publish <id> <start of its digest> opens one draft pull request
 /brief: the briefings, when they go out, and how to change them; or just say it, like "move Rust to 8am"
 /new: start a fresh conversation; I forget what we said and drop any question waiting for a yes
-Anything else is a conversation with the model; reply to a briefing to ask about it. Where search is on, a question about something that changes, such as the weather, a score or whether a service is down, is looked up in public sources and answered with links.`;
+Anything else is a conversation with the model; reply to a briefing to ask about it. Where search is on, questions that public pages answer better can be looked up and answered with links.`;
 
 // What the chat did with a message: what to send, and how to remember it once it is sent.
 interface Answer {
@@ -96,7 +100,7 @@ export interface BotDeps {
   web?: { fetch?: typeof fetch; page?: Fetch; resolve?: ProbeDeps["resolve"]; search?: Search; researchPage?: Fetch };
   // The 30-day answers' own stand-ins: the engine's client, whether it is installed, the news feeds' fetch and the Google calls.
   last30?: { engine?: RunEngine; installed?: () => boolean; fetch?: typeof fetch; google?: GoogleCalls; totalMs?: number };
-  // How long a lookup may run before it is stopped; 30 seconds unless a test sets it.
+  // How long a lookup may run before it is stopped; the configured limit unless a test sets it.
   deadlineMs?: number;
   // How long one page of a lookup may take; 8 seconds unless a test sets it.
   pageMs?: number;
@@ -533,11 +537,20 @@ export class Bot {
     // Asked in words, a question about the last 30 days is tried before the tool route and the lookup of current questions.
     const topic30 = typed && config.last30 && !config.trial ? last30Topic(text) : undefined;
     if (topic30 !== undefined) return routed("last30", this.planLast30(message, topic30, typed));
-    if (isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
+    const url = extractUrls(text)[0];
+    let pageQuestion = false;
+    if (typed && this.searching && url && text.replace(url, "").replace(/[\s.,;:!?]+/g, "")) {
+      try { pageQuestion = new URL(url).host !== new URL(config.readingLiteUrl).host && !mayAct(text, this.briefings.defs().map((def) => def.name)); } catch { pageQuestion = false; }
+    }
+    if (pageQuestion && this.lookup) return routed("lookup", { text: "I am still looking something up for you. Ask again once it answers." });
+    if (!pageQuestion && isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
       const facts: string[] = [];
       const done = await runTurn(this.model(spec), this.agentDeps(typed), text, facts, !mayAct(text, this.briefings.defs().map((def) => def.name)));
       if (done !== undefined) return routed("tools", { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) });
     }
+    if (BROWSE_CAPABILITY.test(text)) return routed("chat", await this.converse(message, text, spec, scope, typed, waiting, guard));
+    const webAnswer = await this.planBrowse(message, text, spec, typed, guard, pageQuestion ? url : undefined);
+    if (webAnswer) return routed("lookup", webAnswer);
     const lookup = this.planLookup(message, text, spec, scope, typed, guard);
     if (lookup) return routed("lookup", lookup);
     return routed("chat", await this.converse(message, text, spec, scope, typed, waiting, guard));
@@ -556,14 +569,50 @@ export class Bot {
     const picked = exact.length > 0 ? exact : pending.options.filter((option) => alone(option).some((word) => said.includes(word)));
     if (picked.length !== 1) return undefined;
     const failed = { label: picked[0]!.label, url: picked[0]!.url };
+    const query = failed.url ? publicQuery(`${siteOf(failed.url)} official feed`) : publicQuery(pending.text);
     return {
-      text: "Looking that up in public sources. I will answer this message when I have it, within 30 seconds.",
+      text: "query" in query ? `Looking up “${query.query}”.` : "Looking that up in public sources.",
       after: () => this.beginLookup(message, pending.text, spec, pending.guard, undefined, failed),
     };
   }
 
   private get searching(): boolean {
     return this.deps.config.search && !this.deps.config.trial;
+  }
+
+  private async planBrowse(message: TelegramMessage, text: string, spec: ModelSpec, typed: boolean, guard: Guard, url?: string): Promise<Answer | undefined> {
+    if (!typed || !this.searching || this.lookup || mayAct(text, this.briefings.defs().map((def) => def.name)) || /\b(?:briefings?|digest|roundup)\b/i.test(text)) return undefined;
+    if (!url && message.reply_to_message && asksForReplacement(text)) return undefined;
+    if (url) {
+      try { await assertPublic(url, { resolve: this.deps.web?.resolve ?? resolveAll }); }
+      catch (error) { return { text: `I cannot open that link: ${errorText(error)}.` }; }
+    }
+    const withoutLink = url ? text.replace(url, "").trim() : text;
+    const turns = this.memory.turns(message.chat.id, this.now, message.message_id);
+    const basis = message.reply_to_message ? turns.find((turn) => turn.replyMessage === message.reply_to_message!.message_id) : turns.at(-1);
+    const topic = basis?.subject ?? undefined;
+    const legacy = asksForLookup(text, message.reply_to_message !== undefined, topic);
+    if (!url && legacy) {
+      const fixed = publicQuery(text, topic && isFollowUp(text) ? [topic] : []);
+      if ("query" in fixed || privateMessageReason(text)) return undefined;
+    }
+    const bareLook = /^\s*(?:please\s+)?look (?:it|that|this) up[.!?]*\s*$/i.test(withoutLink);
+    let selection: Awaited<ReturnType<typeof choose>> | undefined;
+    try {
+      selection = await choose(this.model(spec), text, this.now, topic, bareLook ? basis?.user : undefined, AbortSignal.timeout(10_000));
+    } catch { /* The existing lookup rules remain the fallback. */ }
+    if (!url && !selection?.look) return undefined;
+    const reason = privateMessageReason(withoutLink) ?? (url ? privateLinkReason(url) : undefined);
+    if (reason) return { text: `Your message has ${reason} in it, so I did not send it to a search.` };
+    const proposed = selection?.look && selection.words ? chosenQuery(selection.words) : legacy && !url ? publicQuery(text, topic && isFollowUp(text) ? [topic] : []) : undefined;
+    if (proposed && "refused" in proposed && !url) return { text: proposed.refused };
+    const query = proposed && "query" in proposed ? proposed.query : undefined;
+    if (!url && !query) return undefined;
+    const request: BrowseRequest = { question: withoutLink, ...(url ? { url } : {}), ...(query ? { query } : {}), ...(topic && (bareLook || isFollowUp(text)) ? { subject: topic } : {}) };
+    return {
+      text: url ? "Reading that public page." : `Looking up “${query}”.`,
+      after: () => this.beginBrowse(message, text, spec, guard, request),
+    };
   }
 
   // A typed question about something that changes goes to a public lookup when search is on; with it off, or in a
@@ -593,8 +642,9 @@ export class Bot {
       return { text: `More than one source failed: ${options.map((option) => option.label).join(", ")}. Which one do you mean?` };
     }
     const failed = named ? { label: named.label, url: named.url } : undefined;
+    const query = failed?.url ? publicQuery(`${siteOf(failed.url)} official feed`) : publicQuery(text, topic && isFollowUp(text) ? [topic] : []);
     return {
-      text: "Looking that up in public sources. I will answer this message when I have it, within 30 seconds.",
+      text: "query" in query ? `Looking up “${query.query}”.` : "Looking that up in public sources.",
       after: () => this.beginLookup(message, text, spec, guard, topic, failed),
     };
   }
@@ -678,6 +728,58 @@ export class Bot {
     void done.finally(() => this.running.delete(done));
   }
 
+  private beginBrowse(message: TelegramMessage, text: string, spec: ModelSpec, guard: Guard, request: BrowseRequest): void {
+    const { config, ledger, web } = this.deps;
+    const controller = new AbortController();
+    this.lookup = { controller };
+    const deadline = new AbortController();
+    const duration = this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs;
+    const deadlineTimer = setTimeout(() => deadline.abort(), duration);
+    const signal = AbortSignal.any([controller.signal, deadline.signal, ...(this.stopping ? [this.stopping] : [])]);
+    const chatId = message.chat.id;
+    const trace = currentTrace();
+    const release = trace?.hold() ?? (() => {});
+    const notice = setTimeout(() => {
+      if (!signal.aborted && this.holds(guard, chatId)) void this.deps.chat.sendMessage(chatId, "I am reading further.", { plain: true, replyTo: message.message_id }).catch(() => {});
+    }, 30_000);
+    const done = (async () => {
+      let ended: Ended = { result: "unanswered", opened: 0, failed: 0, slow: 0 };
+      try {
+        const out = await browse({
+          search: web?.search ?? braveSearch(config.braveKey!),
+          page: web?.researchPage ?? browserFetch(config.browserPublicSocket),
+          resolve: web?.resolve ?? resolveAll,
+          reserve: () => (ledger.reserveSearch(this.now, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.windowMs) ? { ok: true } : { ok: false, freeAt: ledger.nextSearchFree(this.now, RESEARCH_LIMITS.windowMs) }),
+          read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec)) : undefined,
+          now: () => this.now,
+          ...(this.deps.pageMs === undefined ? {} : { pageMs: this.deps.pageMs }),
+          deadlineMs: duration,
+        }, { ...request, progress: async (query: string, searchNumber: number) => {
+          if ((request.url || searchNumber > 1) && this.holds(guard, chatId) && !signal.aborted) await this.deps.chat.sendMessage(chatId, `Looking up “${query}”.`, { plain: true, replyTo: message.message_id });
+        } }, signal);
+        ended = out.ended;
+        if (!this.holds(guard, chatId) || controller.signal.aborted) {
+          if (trace) receipt("lookup", trace.update, { result: "dropped", opened: ended.opened, failed: ended.failed, slow: ended.slow });
+          return;
+        }
+        if (trace) receipt("lookup", trace.update, { result: ended.result, opened: ended.opened, failed: ended.failed, slow: ended.slow });
+        const sent = await this.deps.chat.sendMessage(chatId, out.text, { plain: true, replyTo: message.message_id });
+        if (out.facts.length) this.memory.record(chatId, { snapshot: null, userMessage: message.message_id, replyMessage: sent, user: text, reply: factsReply(out.facts), at: this.now, subject: out.subject ?? null }, guard);
+      } catch (error) {
+        const dropped = controller.signal.aborted || !this.holds(guard, chatId);
+        if (trace) receipt("lookup", trace.update, { result: dropped ? "dropped" : deadline.signal.aborted ? "deadline" : "unanswered", opened: ended.opened, failed: ended.failed, slow: ended.slow });
+        if (!dropped) await this.deps.chat.sendMessage(chatId, deadline.signal.aborted ? "That lookup ran out of time." : `That lookup failed: ${errorText(error)}`, { plain: true, replyTo: message.message_id });
+      }
+    })().catch((error) => log(`lookup failed: ${errorText(error)}`)).finally(() => {
+      clearTimeout(notice);
+      clearTimeout(deadlineTimer);
+      if (this.lookup?.controller === controller) this.lookup = undefined;
+      release();
+    });
+    this.running.add(done);
+    void done.finally(() => this.running.delete(done));
+  }
+
   private stopLookup(): void {
     this.lookup?.controller.abort();
     this.lookup = undefined;
@@ -695,6 +797,9 @@ export class Bot {
     const deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The lookup passed its deadline", "TimeoutError")), this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs);
     const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
     const chatId = message.chat.id;
+    const notice = setTimeout(() => {
+      if (!signal.aborted && this.holds(guard, chatId)) void this.deps.chat.sendMessage(chatId, "I am reading further.", { plain: true, replyTo: message.message_id }).catch(() => {});
+    }, 30_000);
     // Its answer comes after the update was handled: the update's receipts end when it has been sent or dropped.
     const trace = currentTrace();
     const release = trace?.hold() ?? (() => {});
@@ -719,6 +824,9 @@ export class Bot {
             reserve: () => (ledger.reserveSearch(this.now, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.windowMs) ? { ok: true } : { ok: false, freeAt: ledger.nextSearchFree(this.now, RESEARCH_LIMITS.windowMs) }),
             read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec)) : undefined,
             now: () => this.now,
+            progress: async (query, searchNumber) => {
+              if (searchNumber > 1 && this.holds(guard, chatId) && !signal.aborted) await this.deps.chat.sendMessage(chatId, `Looking up “${query}”.`, { plain: true, replyTo: message.message_id });
+            },
             ...(this.deps.pageMs === undefined ? {} : { pageMs: this.deps.pageMs }),
             deadlineMs: this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs,
           },
@@ -734,7 +842,7 @@ export class Bot {
         if (!deadline.aborted && signal.aborted) return ending("dropped");
         if (deadline.aborted) ending("deadline");
         else ending("unanswered");
-        reply = deadline.aborted ? "That lookup took longer than 30 seconds, so I stopped it and have no answer." : `That lookup failed: ${errorText(err)}`;
+        reply = deadline.aborted ? "That lookup took longer than 90 seconds, so I stopped it and have no answer." : `That lookup failed: ${errorText(err)}`;
       }
       // The conversation it began in is still the one: after /new or a provider change nothing is sent or kept.
       if (!this.holds(guard, chatId)) return ending("dropped");
@@ -750,6 +858,7 @@ export class Bot {
     })()
       .catch((err) => log(`lookup failed: ${errorText(err)}`))
       .finally(() => {
+        clearTimeout(notice);
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
         release();
@@ -797,7 +906,7 @@ export class Bot {
     }
     let reply: string;
     try {
-      reply = await chatTurn(this.model(spec), render(chosen), said, now);
+      reply = await chatTurn(this.model(spec), render(chosen), said, now, this.searching);
     } catch (err) {
       // No other provider is tried: which company sees the conversation is the owner's choice.
       return { text: `Model unavailable: ${errorText(err)}` };

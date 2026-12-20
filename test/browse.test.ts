@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { browse } from "../src/research/browse.js";
+import { fixture } from "./recorded.js";
+
+// Intent: TUBE-90 opens an owner's public page before searching and follows only reader-selected numbered links.
+const url = "https://www.githubstatus.com/";
+const now = Date.parse("2026-12-18T20:00:00Z");
+const body = fixture("research/githubstatus.html");
+const uptime = fixture("research/githubstatus-uptime.html");
+
+function world(reader: (prompt: string) => string) {
+  const opened: string[] = [];
+  const searched: string[] = [];
+  return {
+    opened, searched,
+    deps: {
+      search: async (query: string) => { searched.push(query); return []; },
+      page: async (address: string) => {
+        opened.push(address);
+        if (address === `${url}uptime`) return { url: address, body: uptime, status: 200, contentType: "text/html" };
+        if (address !== url) throw new Error("page unavailable");
+        return { url, body, status: 200, contentType: "text/html" };
+      },
+      resolve: async () => ["1.1.1.1"],
+      reserve: () => ({ ok: true as const }),
+      read: async (prompt: string) => reader(prompt),
+      now: () => now,
+    },
+  };
+}
+
+test("an answered owner link is cited without a search", async () => {
+  const w = world(() => JSON.stringify({ claims: [{ text: "All Systems Operational", spans: ["S1.1"] }], conflicts: [], links: [] }));
+  const result = await browse(w.deps, { question: "is GitHub down?", url, query: "GitHub status" }, new AbortController().signal);
+  assert.deepEqual(w.opened, [url]);
+  assert.deepEqual(w.searched, []);
+  assert.match(result.text, /All Systems Operational \[1\]/);
+  assert.match(result.text, /https:\/\/www\.githubstatus\.com\//);
+});
+
+test("a question answered one link deeper cites the recorded linked page", async () => {
+  const w = world((prompt) => {
+    const line = prompt.split("\n").find((row) => /^S2\.\d+: .*Powered by Atlassian Statuspage/.test(row));
+    return line ? JSON.stringify({ claims: [{ text: "Atlassian Statuspage powers it.", spans: [line.slice(0, line.indexOf(":"))] }], conflicts: [], links: [] }) : JSON.stringify({ claims: [], conflicts: [], links: [1] });
+  });
+  const result = await browse(w.deps, { question: "who powered the historical uptime page?", url }, new AbortController().signal);
+  assert.deepEqual(w.opened, [url, `${url}uptime`]);
+  assert.deepEqual(w.searched, []);
+  assert.match(result.text, /Atlassian Statuspage powers it\. \[2\]/);
+  assert.match(result.text, /https:\/\/www\.githubstatus\.com\/uptime/);
+});
+
+test("reader-supplied addresses and searches are ignored, and recorded links fit the evidence budget", async () => {
+  const address = "https://genai.owasp.org/llmrisk/llm01-prompt-injection/";
+  const opened: string[] = [];
+  const prompts: string[] = [];
+  const searched: string[] = [];
+  const result = await browse({
+    search: async (query) => { searched.push(query); return []; },
+    page: async (url) => { opened.push(url); return { url, body: fixture("research/owasp-prompt-injection.html"), status: 200, contentType: "text/html" }; },
+    resolve: async () => ["1.1.1.1"],
+    reserve: () => ({ ok: true }),
+    read: async (prompt) => { prompts.push(prompt); return JSON.stringify({ claims: [], conflicts: [], links: [], address: "https://example.com/", search: "private conversation" }); },
+    now: () => now,
+  }, { question: "what is prompt injection?", url: address }, new AbortController().signal);
+  assert.deepEqual(opened, [address]);
+  assert.deepEqual(searched, []);
+  assert.equal(prompts.length, 1);
+  assert.ok(Buffer.byteLength(prompts[0]!, "utf8") <= 8 * 1024);
+  assert.match(prompts[0]!, /L20:/);
+  assert.match(result.text, /could not establish an answer/);
+});
+
+test("an unanswered lookup observes three page rounds and the reader budget", async () => {
+  const security = "https://genai.owasp.org/llmrisk/llm01-prompt-injection/";
+  const opened: string[] = [];
+  const rounds: number[] = [];
+  const prompts: string[] = [];
+  const searched: string[] = [];
+  await browse({
+    search: async (query) => { searched.push(query); return [{ url }, { url: `${url}uptime` }, { url: security }]; },
+    page: async (address) => {
+      opened.push(address);
+      if (address === url) return { url, body, status: 200, contentType: "text/html" };
+      if (address === `${url}uptime`) return { url: address, body: uptime, status: 200, contentType: "text/html" };
+      if (address === security) return { url: address, body: fixture("research/owasp-prompt-injection.html"), status: 200, contentType: "text/html" };
+      throw new Error("page unavailable");
+    },
+    resolve: async () => ["1.1.1.1"],
+    reserve: () => ({ ok: true }),
+    read: async (prompt) => {
+      rounds.push(opened.length);
+      prompts.push(prompt);
+      return JSON.stringify({ claims: [], conflicts: [], links: rounds.length === 1 ? [2, 3, 4] : rounds.length === 2 ? [5, 6] : [] });
+    },
+    now: () => now,
+  }, { question: "what is the evidence?", query: "prompt injection evidence" }, new AbortController().signal);
+  assert.equal(searched.length, 1);
+  assert.deepEqual(rounds, [3, 6, 8]);
+  assert.equal(opened.length, 8);
+  assert.equal(prompts.length, 3);
+  assert.ok(prompts.every((prompt) => Buffer.byteLength(prompt, "utf8") <= 8 * 1024));
+});
+
+test("only a numbered link found on the page can be opened", async () => {
+  const w = world(() => JSON.stringify({ claims: [], conflicts: [], links: [1, 999], address: "https://example.com/" }));
+  await browse(w.deps, { question: "where is historical uptime?", url }, new AbortController().signal);
+  assert.deepEqual(w.opened, [url, "https://www.githubstatus.com/uptime"]);
+  assert.deepEqual(w.searched, []);
+});

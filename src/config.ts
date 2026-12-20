@@ -65,7 +65,7 @@ export interface Config {
   // never in a paid trial. See research/.
   search: boolean;
   braveKey: string | undefined;
-  // What a lookup lets a model read: short public excerpts for one tool-free reader (excerpts), or
+  // What a lookup lets a model read: short public excerpts for tool-free reader calls (excerpts), or
   // nothing but code's own list of checked links (metadata).
   searchEvidence: "excerpts" | "metadata";
 }

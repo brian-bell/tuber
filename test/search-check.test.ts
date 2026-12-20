@@ -2,7 +2,7 @@
 // on, and the key is never printed.
 //
 // Intent: the owner's ask for a search check, as `tuber-run search-check`: a few Brave queries with the installed key
-// and one public page through the public-only browser service, a redacted pass or fail, working while TUBER_SEARCH is off.
+// and two public pages through the public-only browser service, a redacted pass or fail, working while TUBER_SEARCH is off.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -56,7 +56,7 @@ async function smoke(t: TestContext, { env = { TUBER_BRAVE_API_KEY: KEY }, brave
   return { passed, text: lines.join("\n"), keys, opened, search: settings.search, spent: store.searchesUsed(Date.now(), RESEARCH_LIMITS.windowMs) };
 }
 
-test("with search off, the installed key answers three searches, spent from the allowance, and one page opens through the public service", async (t) => {
+test("with search off, the installed key answers three searches, spent from the allowance, and two pages open through the public service", async (t) => {
   const run = await smoke(t);
 
   assert.equal(run.search, false);
@@ -72,7 +72,7 @@ test("a missing key, a refused key, an answer with no links or a used-up allowan
     { given: { env: {} }, says: /TUBER_BRAVE_API_KEY is not set/, sent: 0 },
     { given: { brave: () => new Response("no", { status: 403 }) }, says: /refused the key/, sent: 1 },
     { given: { brave: () => Response.json({ web: { results: [] } }) }, says: /no links/, sent: 1 },
-    { given: { used: RESEARCH_LIMITS.searchesPerWindow }, says: /all 100 searches/, sent: 0 },
+    { given: { used: RESEARCH_LIMITS.searchesPerWindow }, says: /all 900 searches/, sent: 0 },
   ];
   for (const { given, says, sent } of cases) {
     const run = await smoke(t, given);

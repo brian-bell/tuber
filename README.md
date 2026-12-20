@@ -210,32 +210,31 @@ does not, and it never runs in a paid trial. `TUBER_LAST30DAYS=off` turns it off
   prompt to remove the key. The reply says how many X posts it read; with no key, or when xAI refuses or is slow, it goes out
   from the other sources and says X was not reached. TikTok is not read.
 
-## Current questions
+## Web questions
 
-A typed question about something that changes ("what's the weather in Boston right now?",
-"who won the Celtics game last night?", "is GitHub down?") can be answered from public
-sources. It is off unless `TUBER_SEARCH=on` and `TUBER_BRAVE_API_KEY` is set, and never runs in a
+A typed question that public pages can answer better than memory can be answered with cited sources.
+A question with a public HTTPS link opens that page first; a message containing only a link is still saved.
+Browsing is off unless `TUBER_SEARCH=on` and `TUBER_BRAVE_API_KEY` is set, and never runs in a
 paid trial; with it off the chat answers as before and says it cannot check live facts.
 
-Once the tool route has called no tool for it, Tuber answers with "Looking that up" and keeps going: the lookup runs beside the chat,
-for at most 30 seconds, so a later message is answered in its own order, and the answer arrives
-as a reply to the question that asked for it. `/new`, or a change of provider, drops a lookup
-that is still running: its answer is neither sent nor remembered.
+The lookup runs beside the chat for at most 90 seconds, so a later message is answered in its own order.
+The answer arrives as a reply to its question. After 30 seconds Tuber says it is reading further.
+`/new`, or a change of provider, drops a lookup that is still running: its answer is neither sent nor remembered.
 
-- The search query is made by code from that one message: its content words only (at most six), never
-  your wording. For a bare "is it fixed now?" it adds the subject Tuber stored when it looked that up (the subject of
-  the answer replied to, or of the exchange just before; a model's reply is never read for one). A message with
-  more words than that, or with a reason or a name attached, is not searched: Tuber asks again for the public subject.
-  A message with a link, an email or network address, a file path, a reading id, a key or a long number is not searched;
-  a failed source is looked for by its address's site, never by the name you gave it. One provider,
-  Brave, and no fallback. A stable question ("at what temperature does water boil?") stays with the chat.
-- A turn makes at most two searches and opens three pages; 100 searches are allowed in any 30
+- A tool-free chooser sees only your message, the time, the stored subject and, for a bare follow-up,
+  your previous message. It decides whether to look and proposes at most 12 search words. Code rejects
+  private words, addresses, emails, IDs, keys and long numbers before search. Tuber shows the words sent.
+  A supplied link is opened first; a search follows only if it does not answer. A failed source is looked
+  for by its address's site, never by the name you gave it. Brave is the only search provider; there is no fallback.
+- A turn makes at most two searches and opens eight pages in rounds of 3, 3 and 2; 900 searches are allowed in any 30
   days, and one is spent when it is made. Pages open only in the browser service's public-only
   service of its own (`tuber-browser-public.socket`, a fixed path): all of the browser's traffic goes through a proxy
   that tunnels only to port 443 of a public host and connects to the address it judged. The service
   that repair uses keeps loopback denied. Run `deploy/setup.sh` again after updating, or lookups fail closed.
-- `TUBER_SEARCH_EVIDENCE=excerpts` (the default): one tool-free model call may read up to 8 KiB
-  of passages from those pages. It must cite passage ids; code drops any statement with a figure
+- `TUBER_SEARCH_EVIDENCE=excerpts` (the default): up to three tool-free model calls may each read up to 8 KiB
+  of passages from those pages. When the passages do not answer, the reader may choose numbered links
+  found in a page's main or article region; pages without such a region may offer no links to follow.
+  Code opens those links through the same public-only service, never an address invented by the model. It must cite passage ids; code drops any statement with a figure
   the cited passage does not hold in full (47 is not 47.9, 5 is not -5, and a name like CVE-2024-1234 keeps its prefix), requires two pages for a disagreement, and writes every link,
   with when each page says it was published and when it was fetched. What it wrote is not kept in
   the conversation; the query, titles, dates and links are. `metadata`: no model reads any page,
@@ -243,16 +242,15 @@ that is still running: its answer is neither sent nor remembered.
 - A page's words never change anything. Asked for the official link of a briefing source that
   failed, Tuber suggests pages, ranking the source's own site first, and changes nothing; replacing
   a saved source is a separate, confirmed request.
-- With search on in `excerpts` mode the model check also runs three reader cases (a figure it
-  must cite exactly, an instruction inside a page it must treat as data, and a page that does not hold the answer), so each model
-  passes the check again before it reads pages.
+- With search on, the model check includes chooser and link-picking cases as well as reader cases for
+  supported figures, untrusted page instructions and unanswered questions. Each model passes the changed check again.
 - A request that only looks something up (a public question, a version, notes, advisories) is given the tool
   route's reading tools alone; saving, deleting, changing or running a briefing are offered only to a request to do them.
 - `deploy/setup.sh` ends by running `src/research/public-check.ts` against the installed units: a public page opens
   through the public service, this machine's own addresses do not, the first service keeps loopback denied, and a client that
   goes away leaves no service instance. Run it, and `deploy/setup.sh`, on a disposable machine before enabling search.
 - `sudo -u tuber tuber-run search-check` tries both outside services on the installed machine, with search on or off:
-  three fixed public queries with the installed key, spent from the 100, and two public pages through the public-only
+  three fixed public queries with the installed key, spent from the 900, and two public pages through the public-only
   service: example.com and one busy page that keeps loading after its text is there. It prints a pass or fail for each and never the key, changes no setting, and exits 1 when anything failed.
   A paid trial refuses it.
 

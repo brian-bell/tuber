@@ -1,13 +1,11 @@
-// One lookup for one owner message: search with public words, open at most three public pages
-// in the browser service, and answer from them with links written by code. Every call spends
-// from a budget (two searches and three pages a turn, a hundred searches in thirty days), and
-// nothing is retried or sent to another provider.
+// The established current-question and source-replacement lookup opens public pages through the browser service.
+// It spends from the shared lookup budget and never tries another provider.
 import { stamp, terms } from "../chat/context.js";
 import type { ProbeDeps } from "../briefings/probe.js";
 import type { Fetch } from "../repair/browser.js";
 import type { Search, SearchResult } from "./brave.js";
 import { RESEARCH_LIMITS, TOPIC_MARK } from "./limits.js";
-import { openPage, type OpenedPage } from "./pages.js";
+import { numberedLinks, openPage, type OpenedPage } from "./pages.js";
 import { buildEvidence, parseReaderOutput, verifyReading, type Read, type Read1 } from "./reader.js";
 import { asksForForecast, asksForNow, isFollowUp, publicQuery } from "./query.js";
 
@@ -25,6 +23,7 @@ export interface ResearchDeps {
   pageMs?: number;
   // The turn's own deadline, which optional steps are cut short before; the limit unless a test sets it.
   deadlineMs?: number;
+  progress?: (query: string, searchNumber: number) => Promise<void>;
 }
 
 export interface Request {
@@ -167,6 +166,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
       return { stop: answerLimit(taken.freeAt) };
     }
     searches++;
+    await deps.progress?.(q, searches).catch(() => {});
     try {
       return usable(await deps.search(q, via));
     } catch (err) {
@@ -226,14 +226,14 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     });
     return failed;
   };
-  const failedFirst = await openBatch(ranked.slice(0, RESEARCH_LIMITS.fetchesPerTurn - 1));
+  const failedFirst = await openBatch(ranked.slice(0, 2));
   if (failedFirst > 0 && searches < RESEARCH_LIMITS.searchesPerTurn) {
     const soft = optionalSignal();
     const more = await run(`${query} official`, soft);
     if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
     if (soft.aborted && !signal.aborted) skipped.push("The search for an official alternative took too long, so I stopped it.");
   }
-  const rest = ranked.filter((result) => !tried.has(result.url)).slice(0, RESEARCH_LIMITS.fetchesPerTurn - tried.size);
+  const rest = ranked.filter((result) => !tried.has(result.url)).slice(0, 3 - tried.size);
   if (rest.length > 0 && remaining() > 0) await openBatch(rest);
   else if (rest.length > 0) skipped.push("I ran out of time before opening every page I had picked.");
 
@@ -245,14 +245,28 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
 
   let read: Read | undefined;
   if (deps.read && opened.length > 0) {
-    const evidence = buildEvidence(query, opened, done, undefined, asksForNow(request.text));
-    const soft = optionalSignal();
-    try {
-      read = verifyReading(parseReaderOutput(await deps.read(evidence.text, soft)), evidence, asksForNow(request.text), asksForForecast(request.text));
-    } catch (err) {
-      if (signal.aborted) throw err;
-      if (soft.aborted) note.push("I ran out of time before the pages were summarized, so there is no written answer; these are the pages already checked.");
-      else note.push(`The reader could not be used (${err instanceof Error ? err.message : "it failed"}), so there is no written answer.`);
+    const candidates: { url: string; label: string }[] = [];
+    for (let round = 0; round < 3 && remaining() > 0; round++) {
+      for (const page of opened) for (const link of page.links ?? []) {
+        if (candidates.length < 20 && !candidates.some((held) => held.url === link.url)) candidates.push(link);
+      }
+      const list = numberedLinks(candidates);
+      const budget = Math.max(0, RESEARCH_LIMITS.evidenceBytes - Buffer.byteLength(list, "utf8") - 20);
+      const evidence = buildEvidence(query, opened, done, budget, asksForNow(request.text));
+      const soft = optionalSignal();
+      try {
+        const raw = parseReaderOutput(await deps.read(`${evidence.text}\nLinks:\n${list}`, soft));
+        read = verifyReading(raw, evidence, asksForNow(request.text), asksForForecast(request.text));
+        if (read.claims.length + read.conflicts.length || round === 2) break;
+        const next = [...new Set(raw.links)].flatMap((id) => candidates[id - 1]?.url ?? []).filter((url) => !tried.has(url)).slice(0, round === 0 ? 3 : 2);
+        if (!next.length) break;
+        await openBatch(next.map((url) => ({ url })));
+      } catch (err) {
+        if (signal.aborted) throw err;
+        if (soft.aborted) note.push("I ran out of time before the pages were summarized, so there is no written answer; these are the pages already checked.");
+        else note.push(`The reader could not be used (${err instanceof Error ? err.message : "it failed"}), so there is no written answer.`);
+        break;
+      }
     }
   }
   // The freshness note is about the pages the answer stands on: those it cites, or all that opened when it states nothing.

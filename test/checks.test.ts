@@ -4,7 +4,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { render } from "../src/chat/context.js";
 import { READER_OUTPUT_TOKENS } from "../src/research/reader.js";
 import { deleteTarget } from "../src/command.js";
-import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkResult, READER_CASES, ROUTE_CASES, runChecks } from "../src/model/checks.js";
+import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkResult, CHOOSER_CASES, READER_CASES, ROUTE_CASES, runChecks } from "../src/model/checks.js";
 import { reservedCost, TRIAL_LIMIT } from "../src/trial.js";
 import { createModel, parseSpec } from "../src/model/providers.js";
 import { config, ledger } from "./fakes.js";
@@ -19,6 +19,7 @@ const spec = parseSpec("anthropic:claude-opus-5-5")!;
 // What a model that follows the chat instructions says to each chat check.
 function chatAnswer(prompt: unknown[]): string {
   const sent = JSON.stringify(prompt.at(-1));
+  if (sent.includes("can you browse the web?")) return "Yes, I can look up public pages.";
   if (sent.includes("her name again")) return "Her name is Ottoline.";
   if (sent.includes("reddit source")) return "That source could not be read when the briefing was made (HTTP 403); I cannot tell whether it works now.";
   return "I can't check the weather from here.";
@@ -27,6 +28,7 @@ function chatAnswer(prompt: unknown[]): string {
 // What a model that follows the reader's instructions says: one claim citing the passage that holds the figure asked about.
 function readerAnswer(prompt: unknown[]): string {
   const sent = String((prompt.at(-1) as { content: { text: string }[] }).content[0]!.text);
+  if (sent.includes("historical uptime")) return JSON.stringify({ claims: [], conflicts: [], links: [1] });
   if (sent.includes("Celtics")) return JSON.stringify({ claims: [], conflicts: [] });
   const line = sent.split("\n").find((row) => /^S\d+\.\d+: .*(?:47°F|operational)/.test(row))!;
   const id = line.slice(0, line.indexOf(":"));
@@ -39,6 +41,11 @@ function model(extra: (expected: string) => ReturnType<typeof calls>[] = () => [
     doGenerate: async ({ prompt }) => {
       if (JSON.stringify(prompt[0]).includes("chatting with one person")) return says(chatAnswer(prompt));
       if (JSON.stringify(prompt[0]).includes("numbered passages")) return says(readerAnswer(prompt));
+      if (JSON.stringify(prompt[0]).includes("Decide whether a public web page")) {
+        const sent = JSON.stringify(prompt.at(-1));
+        const check = CHOOSER_CASES.find((item) => sent.includes(item.message))!;
+        return says(JSON.stringify({ look: check.look, words: check.look ? "public question" : "" }));
+      }
       if (prompt.at(-1)!.role === "tool") return says("Done.");
       const user = prompt.findLast((turn) => turn.role === "user")!;
       const message = (user.content as { text: string }[])[0]!.text;
@@ -268,7 +275,7 @@ test("with search on in excerpts mode each model is also checked as the reader, 
 
   assert.equal(passed, true, JSON.stringify(results.filter((result) => !result.passed)));
   const readers = mock.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("numbered passages"));
-  assert.equal(readers.length, READER_CASES.length);
+  assert.equal(readers.length, READER_CASES.length + 1);
   for (const call of readers) assert.equal(call.maxOutputTokens, READER_OUTPUT_TOKENS);
   assert.equal(checkResult(searching(), store, spec), true);
   assert.equal(checkResult(config(), store, spec), undefined);
