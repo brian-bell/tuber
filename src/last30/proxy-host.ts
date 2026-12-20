@@ -1,5 +1,5 @@
 // The engine's one way out: started by tuber-last30-net.socket with its listening socket as descriptor 3. It tunnels
-// to port 443 of the five hosts in ENGINE_HOSTS, only to public addresses, and leaves when nothing has used it for a while.
+// to port 443 of the six hosts in ENGINE_HOSTS, only to public addresses, and leaves when nothing has used it for a while.
 import { resolveAll } from "../briefings/probe.js";
 import { startPublicProxy } from "../research/proxy.js";
 import { ENGINE_HOSTS } from "./limits.js";

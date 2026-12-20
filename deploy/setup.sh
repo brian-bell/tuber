@@ -430,6 +430,40 @@ ask ANTHROPIC_API_KEY "Anthropic API key" secret
 ask GEMINI_API_KEY "Google Gemini API key (optional)" secret
 ask OPENAI_API_KEY "OpenAI API key (optional)" secret
 ask XAI_API_KEY "xAI API key (optional)" secret
+
+# The owner's xAI key for X posts is a different key from the chat provider's and is kept apart from it: in a file only
+# root reads, which tuber-last30@.service loads as a credential for the 30-day engine's X search and nothing else. The
+# unit needs the file to start, so it is always there, empty when no key was entered.
+LAST30_ETC=/etc/tuber-last30
+X_KEY_FILE="$LAST30_ETC/xai-key"
+install -d -o root -g root -m 0755 "$LAST30_ETC"
+[ -e "$X_KEY_FILE" ] || install -o root -g root -m 0600 /dev/null "$X_KEY_FILE"
+ask_x_key() {
+  local value="" hint="" tmp
+  [ -z "$KEEP" ] || return 0
+  [ -s "$X_KEY_FILE" ] && hint=" [Enter keeps the current one; none removes it]"
+  while true; do
+    read -rsp "xAI key for X posts (optional)$hint: " value || true
+    echo
+    [ -z "$value" ] && return 0
+    if [ "$value" = none ]; then
+      : >"$X_KEY_FILE"
+      return 0
+    fi
+    case "$value" in
+      *[[:space:]\"\'\#\\]*) echo "That has a space or a quote in it; paste only the value." ;;
+      *)
+        tmp="$(mktemp "$LAST30_ETC/.key.XXXXXX")"
+        printf '%s' "$value" >"$tmp"
+        chown root:root "$tmp"
+        chmod 0600 "$tmp"
+        mv "$tmp" "$X_KEY_FILE"
+        return 0
+        ;;
+    esac
+  done
+}
+ask_x_key
 # The caller's check of what was just entered, made while no other run can change
 # it and before anything can use it: a trial has stopped the bot and unlinked the
 # release.

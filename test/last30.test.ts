@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { parseCommand } from "../src/command.js";
 import { last30Topic } from "../src/chat/route.js";
 import { GoogleError } from "../src/google.js";
 import { check, chooseItems, prepare, renderAnswer, renderList, sourceLine } from "../src/last30/answer.js";
-import { parseEngineOutput } from "../src/last30/engine.js";
+import { engineClient, parseEngineOutput } from "../src/last30/engine.js";
 import { LAST30_LIMITS } from "../src/last30/limits.js";
 import { communitiesFrom } from "../src/last30/model.js";
 import { bingNewsUrl, googleNewsUrl, publisherLink, readNews } from "../src/last30/news.js";
@@ -338,7 +342,7 @@ test("an engine that fails, an unreachable feed and no sign-in leave the other s
   });
   const out = await lastThirtyDays(w.deps, "home assistant", new AbortController().signal);
   assert.match(out.text, /Read 10 news items\. Reddit was not reached \(the engine failed: the engine ran out of time\)\. Hacker News was not reached/);
-  assert.match(out.text, /YouTube was not reached \(no Google sign-in\)\.$/);
+  assert.match(out.text, /YouTube was not reached \(no Google sign-in\)\. X was not reached \(the engine failed: the engine ran out of time\)\.$/);
 });
 
 test("when the writer fails, or nothing it wrote holds up, the newest dated items go out, marked as not summarized", async () => {
@@ -377,4 +381,78 @@ test("a stopped question throws and sends nothing", async () => {
     return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
   };
   await assert.rejects(lastThirtyDays(w.deps, "home assistant", stop.signal));
+});
+
+// Intent: the approved plan's part "X posts" (spec, part 2): with the owner's xAI key the 30-day answer also cites X
+// posts by link and says how many it read; without the key, or when xAI refuses, the other sources still answer and the
+// reply says X was not reached. The engine's X answer is the one it gave on 2026-12-19 for "boston celtics" with xAI's
+// reply stood in by a local server, since no xAI key was available to record a live one.
+const X_POSTS = parseEngineOutput(engineFile("x-celtics"), NOW, ["x"]);
+
+test("the engine's X answer keeps each post by its x.com link and its likes, and the line says how many posts were read", () => {
+  assert.deepEqual(X_POSTS.notes, [{ source: "x", state: "read", count: 3 }]);
+  assert.deepEqual(X_POSTS.found.map((one) => one.url.replace(/\/status\/\d+$/, "")).sort(), ["https://x.com/celtfan0", "https://x.com/celtfan1", "https://x.com/celtfan2"]);
+  assert.match(X_POSTS.found.find((one) => one.url.includes("/celtfan0/"))!.text, /100 likes, 5 reposts, 2 replies, 1 quotes$/);
+  assert.equal(sourceLine(X_POSTS.notes), "Read 3 X posts.");
+  assert.equal(sourceLine([{ source: "x", state: "read", count: 1 }, { source: "news", state: "read", count: 4 }]), "Read 4 news items. Read 1 X post.");
+  // The engine's answer for the other sources never admits an X post.
+  assert.equal(parseEngineOutput(engineFile("x-celtics"), NOW).found.length, 0);
+});
+
+test("an X search that xAI refused is named as refused, and a source that is only empty is not", () => {
+  const edited = JSON.parse(engineFile("x-celtics")) as { source_status: Record<string, string> };
+  edited.source_status.x = "auth-failed";
+  assert.deepEqual(parseEngineOutput(JSON.stringify({ ...edited, results: [] }), NOW, ["x"]).notes, [{ source: "x", state: "not-reached", count: 0, why: "xAI refused the key" }]);
+  edited.source_status.x = "no-results";
+  assert.equal(parseEngineOutput(JSON.stringify({ ...edited, results: [] }), NOW, ["x"]).notes[0]!.state, "empty");
+});
+
+// The engine's own unit, as the client meets it: one request in, one reply out.
+async function askHost(reply: object) {
+  const path = join(mkdtempSync(join(tmpdir(), "last30-client-")), "engine.sock");
+  const server = createServer((socket) => socket.on("data", () => socket.end(JSON.stringify(reply))));
+  await new Promise<void>((done) => server.listen(path, done));
+  try {
+    return await engineClient(path, () => NOW)({ topic: "boston celtics", subreddits: [] }, new AbortController().signal);
+  } finally {
+    server.close();
+  }
+}
+
+test("the client adds the X posts to the other sources, and names X as not reached without a key or after a failed search", async () => {
+  const main = engineFile("celtics");
+  const withKey = await askHost({ ok: true, output: main, x: { state: "ok", output: engineFile("x-celtics") } });
+  assert.equal(withKey.found.filter((one) => one.source === "x").length, 3);
+  assert.equal(withKey.found.filter((one) => one.source === "polymarket").length, 3);
+  assert.deepEqual(withKey.notes.find((note) => note.source === "x"), { source: "x", state: "read", count: 3 });
+
+  const quiet = async (x: object | undefined) => {
+    const result = await askHost({ ok: true, output: main, ...(x ? { x } : {}) });
+    assert.equal(result.found.filter((one) => one.source === "x").length, 0);
+    assert.equal(result.found.filter((one) => one.source === "polymarket").length, 3);
+    return result.notes.find((note) => note.source === "x");
+  };
+  assert.deepEqual(await quiet({ state: "no-key" }), { source: "x", state: "not-reached", count: 0, why: "no xAI key is set" });
+  assert.deepEqual(await quiet(undefined), { source: "x", state: "not-reached", count: 0, why: "no xAI key is set" });
+  assert.deepEqual(await quiet({ state: "failed", error: "the engine ran out of time" }), { source: "x", state: "not-reached", count: 0, why: "the search failed: the engine ran out of time" });
+  assert.equal((await quiet({ state: "ok", output: "Traceback" }))!.state, "not-reached");
+});
+
+test("an answer cites an X post by its link when the search found one, and says X was not reached when it did not", async () => {
+  const withX = deps({
+    engine: async () => ({ found: [...HOME_ASSISTANT.found, ...X_POSTS.found], notes: [...HOME_ASSISTANT.notes, ...X_POSTS.notes] }),
+    writer: (prompt) => {
+      const n = Number(/^\[(\d+)\] \(X · .*\) Celtics beat the Knicks/m.exec(prompt)![1]);
+      return JSON.stringify({ lead: { text: "People on X said the Celtics beat the Knicks 118-104, with Jayson Tatum scoring 31 points.", cites: [n] }, claims: [] });
+    },
+  });
+  const out = await lastThirtyDays(withX.deps, "home assistant", new AbortController().signal);
+  const post = X_POSTS.found.find((one) => one.title.startsWith("Celtics beat the Knicks"))!;
+  assert.deepEqual(urlsIn(out.text).filter((link) => link.includes("x.com")), [post.url]);
+  assert.match(out.text, /Read 3 X posts\. Polymarket had nothing\.$/);
+
+  const without = deps({ engine: async () => ({ found: HOME_ASSISTANT.found, notes: [...HOME_ASSISTANT.notes, { source: "x", state: "not-reached", count: 0, why: "no xAI key is set" }] }) });
+  const plain = await lastThirtyDays(without.deps, "home assistant", new AbortController().signal);
+  assert.equal(urlsIn(plain.text).filter((link) => link.includes("x.com")).length, 0);
+  assert.match(plain.text, /X was not reached \(no xAI key is set\)\.$/);
 });

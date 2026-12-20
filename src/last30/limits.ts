@@ -5,14 +5,16 @@ export const ENGINE_COMMIT = "c947908e14d51f2c1b6232281ca857d97718cb2d";
 export const ENGINE_REPO = "https://github.com/mvanhorn/last30days-skill";
 
 // The only hosts the engine's proxy opens, always port 443. Reddit itself refuses this machine, so its threads
-// come from the Arctic Shift archive; the engine's other sources have no key here.
-export const ENGINE_HOSTS: readonly string[] = ["arctic-shift.photon-reddit.com", "hn.algolia.com", "hacker-news.firebaseio.com", "api.github.com", "gamma-api.polymarket.com"];
+// come from the Arctic Shift archive; api.x.ai is where the owner's xAI key searches X, and the engine's other sources have no key.
+export const ENGINE_HOSTS: readonly string[] = ["arctic-shift.photon-reddit.com", "hn.algolia.com", "hacker-news.firebaseio.com", "api.github.com", "gamma-api.polymarket.com", "api.x.ai"];
 
 export const LAST30_LIMITS = {
   windowDays: 30,
   // The engine is stopped by its own host after this, and the client gives up a little later.
   engineMs: 100_000,
   engineWaitMs: 108_000,
+  // The X-only run is stopped sooner, so a slow X search leaves the engine's other sources their time.
+  xMs: 90_000,
   // The whole answer, from the owner's message; the writer and the fallback list are cut to fit before it.
   totalMs: 180_000,
   // The step that names communities, and the writer: each is one model call with no tools.
@@ -30,6 +32,7 @@ export const LAST30_LIMITS = {
   writerBytes: 32 * 1024,
   writerClaims: 8,
   perEngineSource: 12,
+  xItems: 10,
   engineAnswerBytes: 8 * 1024 * 1024,
   fallbackItems: 12,
 } as const;

@@ -13,7 +13,7 @@ import { SOURCE_NAMES, SOURCE_ORDER, type Found, type SourceId, type SourceNote 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
-const GROUP_LIMIT: Record<SourceId, number> = { reddit: LAST30_LIMITS.perEngineSource, hackernews: LAST30_LIMITS.perEngineSource, github: LAST30_LIMITS.perEngineSource, polymarket: LAST30_LIMITS.perEngineSource, news: LAST30_LIMITS.newsItems, youtube: LAST30_LIMITS.youtubeItems };
+const GROUP_LIMIT: Record<SourceId, number> = { reddit: LAST30_LIMITS.perEngineSource, hackernews: LAST30_LIMITS.perEngineSource, github: LAST30_LIMITS.perEngineSource, polymarket: LAST30_LIMITS.perEngineSource, news: LAST30_LIMITS.newsItems, youtube: LAST30_LIMITS.youtubeItems, x: LAST30_LIMITS.xItems };
 
 // Each source keeps its own best, so one chatty source cannot crowd the others out of the writer's room.
 export function chooseItems(found: Found[]): Found[] {
@@ -82,8 +82,11 @@ export function sourceLine(notes: SourceNote[]): string {
   const by = (state: SourceNote["state"]) => SOURCE_ORDER.flatMap((source) => notes.filter((note) => note.source === source && note.state === state));
   const read = by("read");
   const parts: string[] = [];
-  if (read.length > 0) parts.push(`Read ${read.map((note) => `${note.count} ${SOURCE_NAMES[note.source]}`).join(", ")} items.`);
-  else parts.push("Nothing was read.");
+  const items = read.filter((note) => note.source !== "x");
+  const posts = read.find((note) => note.source === "x");
+  if (items.length > 0) parts.push(`Read ${items.map((note) => `${note.count} ${SOURCE_NAMES[note.source]}`).join(", ")} items.`);
+  if (posts) parts.push(`Read ${posts.count} X post${posts.count === 1 ? "" : "s"}.`);
+  if (read.length === 0) parts.push("Nothing was read.");
   const empty = by("empty");
   if (empty.length > 0) parts.push(`${empty.map((note) => SOURCE_NAMES[note.source]).join(" and ")} had nothing.`);
   for (const note of by("skipped")) parts.push(`${SOURCE_NAMES[note.source]} was left out${note.why ? `: ${note.why}` : ""}.`);
