@@ -64,6 +64,8 @@ interface World {
   // Answers the reader from the evidence it was sent.
   reader: { answer: (evidence: string) => string; hold?: boolean };
   chooser: { answer?: (input: string) => string; seen: string[] };
+  // Answers the chat from the instructions it was given.
+  talk: { answer: (instructions: string) => string };
   // A tool the stand-in tool-route model calls whether or not it was offered, to show what the route does with it.
   attempt: { tool?: string; input?: object };
   library: Library;
@@ -85,6 +87,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
   const attempt: World["attempt"] = {};
   const reader: World["reader"] = { answer: () => JSON.stringify({ claims: [], conflicts: [] }) };
   const chooser: World["chooser"] = { seen: [] };
+  const talk: World["talk"] = { answer: () => "Chat reply." };
   const model = new MockLanguageModelV4({
     doGenerate: async ({ prompt, abortSignal }) => {
       const system = JSON.stringify(prompt[0]);
@@ -98,7 +101,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
         chooser.seen.push(sent);
         return says(chooser.answer?.(sent) ?? "No chooser result.");
       }
-      if (system.includes("chatting with one person")) return says("Chat reply.");
+      if (system.includes("chatting with one person")) return says(talk.answer(system));
       if (attempt.tool && prompt.at(-1)!.role !== "tool") return calls(attempt.tool, attempt.input ?? {});
       return prompt.at(-1)!.role === "tool" ? says("Done.") : says("Tool route reply");
     },
@@ -137,7 +140,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
     ...(extra.deadlineMs === undefined ? {} : { deadlineMs: extra.deadlineMs }),
     ...(extra.pageMs === undefined ? {} : { pageMs: extra.pageMs }),
   });
-  return { bot, chat, store, settings, model, clock, searched, opened, readers, results, pages, reader, chooser, attempt, library };
+  return { bot, chat, store, settings, model, clock, searched, opened, readers, results, pages, reader, chooser, talk, attempt, library };
 }
 
 // Counts every write to a briefing's saved definition, so a test can show a lookup made none.
@@ -314,6 +317,56 @@ test("a private-word question gets a chat answer without a search", async () => 
   assert.deepEqual(w.searched, []);
   assert.match(w.chat.texts.at(-1)!, /did not send it to a search/);
   assert.match(w.chat.texts.at(-1)!, /Chat reply/);
+});
+
+// Intent: the review found the chat telling the owner to say "look it up" under a refusal, and that repeats the message code had just
+// refused. The stand-in chat obeys its instructions, so it offers a lookup exactly when they tell it to.
+test("the chat offers look it up only for a message that code would search", async () => {
+  const offers = (instructions: string) => (instructions.includes("saying 'look it up' checks it") ? "From memory. Say 'look it up' to check it." : "From memory.");
+  const yes = JSON.stringify({ look: true, words: "shop pricing" });
+  const no = JSON.stringify({ look: false, words: "" });
+  for (const [text, choice, offered] of [
+    ["who founded the Red Cross?", no, true],
+    ["read example.com/pricing and tell me the cheapest plan", yes, false],
+    ["who runs the shop at ada@example.com?", yes, false],
+    ["what is a good password manager?", yes, false],
+    ["what does the note say about ada@example.com?", no, false],
+    ["which shop is cheapest?", JSON.stringify({ look: true, words: "prices for ada@example.com" }), false],
+  ] as const) {
+    const w = world();
+    w.talk.answer = offers;
+    w.chooser.answer = () => choice;
+    await say(w, text);
+    await w.bot.idle();
+    assert.deepEqual(w.searched, [], text);
+    assert.match(w.chat.texts.at(-1)!, /From memory\./, text);
+    assert.equal(/look it up/.test(w.chat.texts.at(-1)!), offered, text);
+  }
+  const w = world();
+  w.talk.answer = offers;
+  const forwarded = w.chat.says("who founded the Red Cross?");
+  Object.assign(forwarded.message!, { forward_origin: { type: "hidden_user" } });
+  await w.bot.handle(forwarded);
+  assert.equal(w.chat.texts.at(-1), "From memory.");
+});
+
+// Intent: the review found no reply that says how to have a page read when its address was given without https://.
+test("an address without https gets the way to have its page read, and that way works", async () => {
+  const w = world();
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "cheapest plan" });
+  w.pages.set("https://example.com/pricing", pageAt("https://example.com/pricing", html("Pricing", "The cheapest plan is Basic, at 5 dollars a month.")));
+  w.reader.answer = (evidence) => answers(claim("The cheapest plan is Basic.", idOf(evidence, "Basic")));
+  await say(w, "read example.com/pricing and tell me the cheapest plan");
+  await w.bot.idle();
+  assert.match(w.chat.texts.at(-1)!, /has a web address in it, so I did not send it to a search\. .*full link, starting with https:\/\//);
+  assert.deepEqual(w.opened, []);
+  await say(w, "read https://example.com/pricing and tell me the cheapest plan");
+  await w.bot.idle();
+  assert.deepEqual(w.opened, ["https://example.com/pricing"]);
+  assert.match(w.chat.texts.at(-1)!, /The cheapest plan is Basic\. \[1\]/);
+  await say(w, "who runs the shop at ada@example.com?");
+  await w.bot.idle();
+  assert.match(w.chat.texts.at(-1)!, /has an email address in it, so I did not send it to a search\.\n/);
 });
 
 test("a chooser's no stays in chat when old search rules refuse", async () => {

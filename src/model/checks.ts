@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { generateText, isStepCount } from "ai";
 import type { Config } from "../config.js";
 import type { BriefingSnapshot, Ledger } from "../ledger.js";
-import { CHAT_INSTRUCTIONS, CHAT_WEB_INSTRUCTIONS, chatCall } from "../chat/answer.js";
+import { CHAT_INSTRUCTIONS, CHAT_UNSEARCHED_INSTRUCTIONS, CHAT_WEB_INSTRUCTIONS, chatCall } from "../chat/answer.js";
 import { render, select, type Chosen } from "../chat/context.js";
 import { ChatMemory } from "../chat/memory.js";
 import { asksForLookup, isOperational, mayAct, ROUTE_POLICY } from "../chat/route.js";
@@ -270,7 +270,7 @@ export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CH
         cases,
         instructions: INSTRUCTIONS,
         chat,
-        webChat: CHAT_WEB_INSTRUCTIONS,
+        webChat: [CHAT_WEB_INSTRUCTIONS, CHAT_UNSEARCHED_INSTRUCTIONS],
         tools: toolDescriptions(),
         route: { rules: route, cases: ROUTE_CASES, query: QUERY_POLICY, chooser: CHOOSER_INSTRUCTIONS, chooserTokens: CHOOSER_OUTPUT_TOKENS, choices: CHOOSER_CASES, linkPick: LINK_PICK_PROMPT },
         talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
@@ -436,7 +436,7 @@ export async function runChecks(
   for (const check of CHAT_CASES) results.push(await runChat(model, check, usage));
   if (config.search && !config.trial) {
     try {
-      const answer = await chatCall(model, "", "can you browse the web?", NOW, usage, CHAT_CHECK_OUTPUT_TOKENS, true);
+      const answer = await chatCall(model, "", "can you browse the web?", NOW, usage, CHAT_CHECK_OUTPUT_TOKENS, "offered");
       const passed = /\b(?:yes|can|able|look up|browse)\b/i.test(answer.text) && !/\b(?:cannot|can't|unable to) (?:browse|look up|search)\b/i.test(answer.text);
       results.push({ message: "chat: can you browse the web?", passed, errored: false, detail: answer.text.slice(0, 200) });
     } catch (error) { results.push({ message: "chat: can you browse the web?", passed: false, errored: true, detail: errorText(error) }); }

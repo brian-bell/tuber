@@ -31,6 +31,12 @@ export function privateMessageReason(text: string): string | undefined {
   return PRIVATE.filter(([, what]) => what !== "something about you").find(([pattern]) => pattern.test(text))?.[1];
 }
 
+// An address without https:// is not opened as a link, so the way to have that page read is said with the refusal.
+export function notSearched(reason: string, said: string): string {
+  const link = reason === "a web address" && !/https:\/\//i.test(said) ? " To have that page read, ask again with its full link, starting with https://." : "";
+  return `Your message has ${reason} in it, so I did not send it to a search.${link}`;
+}
+
 // Stops at the separators of a web address, so "medium.com/@name" and "react@18.2.0" are not taken for mailboxes.
 const LINK_EMAIL = /[^\s@/?#&=:]+@[^\s@/?#&=:]+\.[a-z]{2,}/i;
 // Lower case only, unlike PRIVATE's: an address often holds a title, and "In_Rainbows" is not an id.

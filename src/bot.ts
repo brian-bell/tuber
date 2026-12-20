@@ -49,7 +49,7 @@ import { RESEARCH_LIMITS } from "./research/limits.js";
 import { modelReader } from "./research/reader.js";
 import { research, siteOf, type BrowseRequest, type Ended } from "./research/run.js";
 import { choose } from "./research/chooser.js";
-import { chosenQuery, isFollowUp, privateLinkReason, privateMessageReason, publicQuery } from "./research/query.js";
+import { chosenQuery, isFollowUp, notSearched, privateLinkReason, privateMessageReason, publicQuery } from "./research/query.js";
 
 const HELP = `Send a link to import it.
 delete <reading link>: delete a reading, after you confirm
@@ -553,7 +553,7 @@ export class Bot {
     const briefingReply = message.reply_to_message && ledger.snapshots(message.chat.id, scope, new Date(this.now - 7 * 86_400_000).toISOString()).some((held) => held.messageId === message.reply_to_message!.message_id || held.ids?.includes(message.reply_to_message!.message_id));
     const webAnswer = !pageQuestion && (waiting || briefingReply) ? undefined : await this.planBrowse(message, text, spec, typed, guard, pageQuestion ? url : undefined);
     if (webAnswer && "chatReason" in webAnswer) {
-      const answer = await this.converse(message, text, spec, scope, typed, waiting, guard);
+      const answer = await this.converse(message, text, spec, scope, typed, waiting, guard, webAnswer.chatReason !== "");
       return routed("chat", { ...answer, text: webAnswer.chatReason ? `${webAnswer.chatReason}\n\n${answer.text}` : answer.text });
     }
     if (webAnswer) return routed("lookup", webAnswer);
@@ -602,7 +602,7 @@ export class Bot {
     if (!url && legacy && !(bareLook && basis?.user)) {
       const fixed = publicQuery(text, topic && isFollowUp(text) ? [topic] : []);
       const privateReason = privateMessageReason(text);
-      if (privateReason) return { chatReason: `Your message has ${privateReason} in it, so I did not send it to a search.` };
+      if (privateReason) return { chatReason: notSearched(privateReason, text) };
       if ("query" in fixed) return undefined;
     }
     let selection: Awaited<ReturnType<typeof choose>> | undefined;
@@ -614,7 +614,7 @@ export class Bot {
     const question = bareLook && basis?.user ? basis.user : withoutLink;
     const reason = privateMessageReason(question) ?? (url ? privateLinkReason(url) : undefined);
     const proposed = !reason && selection?.look && selection.words ? chosenQuery(selection.words) : undefined;
-    if (!url && (reason || (proposed && "refused" in proposed))) return { chatReason: reason ? `Your message has ${reason} in it, so I did not send it to a search.` : proposed && "refused" in proposed ? proposed.refused : "" };
+    if (!url && (reason || (proposed && "refused" in proposed))) return { chatReason: reason ? notSearched(reason, question) : proposed && "refused" in proposed ? proposed.refused : "" };
     const query = !reason && proposed && "query" in proposed ? proposed.query : undefined;
     if (!url && !query) return { chatReason: "I could not make a public search for that." };
     const request: BrowseRequest = { question, ...(url ? { url } : {}), ...(query ? { query } : {}), ...(topic && (bareLook || isFollowUp(text)) ? { subject: topic } : {}) };
@@ -849,7 +849,7 @@ export class Bot {
   }
 
   // The conversation: no tools, and the recent conversation with the newest briefing.
-  private async converse(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean, waiting: Waiting | undefined, guard: Guard): Promise<Answer> {
+  private async converse(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean, waiting: Waiting | undefined, guard: Guard, refused = false): Promise<Answer> {
     const { ledger } = this.deps;
     const now = this.now;
     const chatId = message.chat.id;
@@ -861,9 +861,11 @@ export class Bot {
       this.waiting = { chatId, scope, text: said, offered: chosen.offered };
       return { text: chosen.ask };
     }
+    // "Look it up" searches for the message before it, and only for one the owner typed and code would send.
+    const web = !this.searching ? "off" : refused || !typed || privateMessageReason(said) ? "refused" : "offered";
     let reply: string;
     try {
-      reply = await chatTurn(this.model(spec), render(chosen), said, now, this.searching);
+      reply = await chatTurn(this.model(spec), render(chosen), said, now, web);
     } catch (err) {
       // No other provider is tried: which company sees the conversation is the owner's choice.
       return { text: `Model unavailable: ${errorText(err)}` };
