@@ -1,6 +1,5 @@
-// What leaves this machine to a search provider: public words only, chosen by code from the
-// owner's one message and, for a follow-up, the topic of an earlier lookup (itself a query that
-// was public when it was sent). Never a transcript, a briefing, a link, an id or a secret.
+// Search words come from the chooser or the established current-question rules and pass code's privacy checks.
+// A follow-up may use a previously stored public subject; a transcript, briefing, link, id or secret never reaches search.
 import { terms } from "../chat/context.js";
 
 export const MAX_QUERY_CHARS = 200;
@@ -26,13 +25,6 @@ export function privateQueryReason(text: string): string | undefined {
 // The chooser can remove personal phrasing, but a message with an identifier or credential never reaches search.
 export function privateMessageReason(text: string): string | undefined {
   return PRIVATE.filter(([, what]) => what !== "something about you").find(([pattern]) => pattern.test(text))?.[1];
-}
-
-export function privateLinkReason(url: string): string | undefined {
-  let text = url;
-  try { text = decodeURIComponent(url); } catch { /* Invalid escapes stay encoded. */ }
-  const sensitive = new Set(["an email address", "a reading or inbox id", "something that looks like a key", "a long number", "something private"]);
-  return PRIVATE.filter(([, what]) => sensitive.has(what)).find(([pattern]) => pattern.test(text))?.[1];
 }
 
 export function chosenQuery(text: string): Query {
@@ -119,4 +111,4 @@ export function withTopic(text: string, topic: string | undefined): string {
 }
 
 // Part of the check set's version: the words that decide what may be sent and what a follow-up is, with the code that applies them.
-export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(asksForNow), String(asksForForecast), String(MAX_QUERY_TERMS), String(CONTEXT), String(FOR_WHOM), String([...QUESTION_WORDS]), String(SUBJECT_TERMS), String(PLACE_TERMS), String(subjectTooLoose), String(publicQuery), String(privateQueryReason), String(privateMessageReason), String(privateLinkReason), String(chosenQuery), String(isFollowUp), String(withTopic), String(publicTopic)].join("\n");
+export const QUERY_POLICY = [...PRIVATE.map(([pattern, what]) => `${pattern}${what}`), String(FOLLOW), String(STATE), String(MAX_QUERY_CHARS), String(asksForNow), String(asksForForecast), String(MAX_QUERY_TERMS), String(CONTEXT), String(FOR_WHOM), String([...QUESTION_WORDS]), String(SUBJECT_TERMS), String(PLACE_TERMS), String(subjectTooLoose), String(publicQuery), String(privateQueryReason), String(privateMessageReason), String(chosenQuery), String(isFollowUp), String(withTopic), String(publicTopic)].join("\n");

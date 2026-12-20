@@ -9,7 +9,7 @@ import { terms } from "../chat/context.js";
 import { stamp } from "../chat/context.js";
 import type { Model } from "../model/providers.js";
 import { RESEARCH_LIMITS } from "./limits.js";
-import { numberedLinks, type OpenedPage } from "./pages.js";
+import { availableLinks, numberedLinks, type OpenedPage } from "./pages.js";
 
 export const READER_OUTPUT_TOKENS = 1_500;
 
@@ -213,4 +213,4 @@ export function modelReader(model: Model, tally?: { input: number; output: numbe
 }
 
 // Part of the check set's version: the rules that keep a claim, with the code that applies them.
-export const READER_POLICY = [FIGURE, IDENTIFIER, ADDRESS, READER_INSTRUCTIONS].map(String).concat([figures, identifiers, grounded, check, verifyReading, parseReaderOutput, buildEvidence, numberedLinks].map(String).concat([String(FORECAST), String(OBSERVATION), String(SCHEDULE), String(planned), String(MAGNITUDE.size)])).join("\n");
+export const READER_POLICY = [FIGURE, IDENTIFIER, ADDRESS, READER_INSTRUCTIONS].map(String).concat([figures, identifiers, grounded, check, verifyReading, parseReaderOutput, buildEvidence, availableLinks, numberedLinks].map(String).concat([String(FORECAST), String(OBSERVATION), String(SCHEDULE), String(planned), String(MAGNITUDE.size)])).join("\n");

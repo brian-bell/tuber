@@ -1,13 +1,12 @@
-// The established current-question and source-replacement lookup opens public pages through the browser service.
-// It spends from the shared lookup budget and never tries another provider.
+// Every lookup opens public pages through the browser service, spends from one shared budget and never tries another provider.
 import { stamp, terms } from "../chat/context.js";
 import type { ProbeDeps } from "../briefings/probe.js";
 import type { Fetch } from "../repair/browser.js";
 import type { Search, SearchResult } from "./brave.js";
 import { RESEARCH_LIMITS, TOPIC_MARK } from "./limits.js";
-import { numberedLinks, openPage, type OpenedPage } from "./pages.js";
+import { availableLinks, numberedLinks, openPage, type OpenedPage } from "./pages.js";
 import { buildEvidence, parseReaderOutput, verifyReading, type Read, type Read1 } from "./reader.js";
-import { asksForForecast, asksForNow, isFollowUp, publicQuery } from "./query.js";
+import { asksForForecast, asksForNow, isFollowUp, MAX_QUERY_CHARS, publicQuery } from "./query.js";
 
 export type Reserve = () => { ok: true } | { ok: false; freeAt: number | undefined };
 
@@ -28,6 +27,10 @@ export interface ResearchDeps {
 
 export interface Request {
   text: string;
+  question?: string;
+  query?: string;
+  url?: string;
+  subject?: string;
   // The topic of the newest earlier lookup in this conversation, for a follow-up.
   topic?: string | undefined;
   // A source of a briefing that failed, when the question is about replacing it.
@@ -149,17 +152,19 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   // its label is whatever the owner chose to call it, so it is never sent.
   const host = request.failed?.url ? siteOf(request.failed.url) : undefined;
   // Naming a source to replace sends only its site and fixed words: what the owner typed may hold their own label for it.
-  const asked = host ? publicQuery(`${host} official feed`, []) : publicQuery(request.text, follows ? [request.topic!] : []);
+  const asked = request.query !== undefined ? { query: request.query } : request.url ? { query: "" } : host ? publicQuery(`${host} official feed`, []) : publicQuery(request.text, follows ? [request.topic!] : []);
   if ("refused" in asked) return { text: asked.refused, facts: [], ended: none("refused") };
   const query = asked.query;
-  // What a later follow-up is about: the subject as first asked, never a question stacked on it.
-  const subject = follows ? request.topic! : query;
+  const question = request.question ?? query;
+  const requestedNow = asksForNow(request.question ?? request.text);
+  const requestedForecast = asksForForecast(request.question ?? request.text);
+  const subject = request.subject ?? (follows ? request.topic! : query);
   let searches = 0;
   let stopped: Ended["result"] = "search_failed";
   const answerLimit = (freeAt: number | undefined) => `I have used all ${RESEARCH_LIMITS.searchesPerWindow} searches for this month, so I did not look that up${freeAt ? `; the next one is free after ${stamp(freeAt)}` : ""}.`;
 
   const run = async (q: string, via: AbortSignal = signal): Promise<SearchResult[] | { stop: string }> => {
-    if (searches >= RESEARCH_LIMITS.searchesPerTurn) return { stop: "" };
+    if (searches >= RESEARCH_LIMITS.searchesPerTurn || q.length > MAX_QUERY_CHARS || q.trim().split(/\s+/).length > 12) return { stop: "" };
     const taken = deps.reserve();
     if (!taken.ok) {
       stopped = "limit";
@@ -177,12 +182,12 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     }
   };
 
-  const found = await run(query);
+  const found = request.url ? [{ url: request.url }] : await run(query);
   if ("stop" in found) return { text: found.stop, facts: [], ended: none(stopped) };
   const rank = (list: SearchResult[]) => [...list].sort((a, b) => primaryScore(b.url, query, request.failed?.url) - primaryScore(a.url, query, request.failed?.url));
   let ranked = rank(found);
   // The second search goes for the source itself, only when the first found none or nothing at all.
-  if (!ranked.some((result) => primaryScore(result.url, query, request.failed?.url) >= PRIMARY_AT)) {
+  if (!request.url && !ranked.some((result) => primaryScore(result.url, query, request.failed?.url) >= PRIMARY_AT)) {
     const soft = optionalSignal();
     const more = await run(`${query} official`, soft);
     if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
@@ -226,14 +231,16 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     });
     return failed;
   };
-  const failedFirst = await openBatch(ranked.slice(0, 2));
-  if (failedFirst > 0 && searches < RESEARCH_LIMITS.searchesPerTurn) {
+  const firstRoundCap = Math.min(3, RESEARCH_LIMITS.fetchesPerTurn);
+  const failedFirst = await openBatch(ranked.slice(0, Math.min(2, firstRoundCap)));
+  if (failedFirst > 0 && query && searches < RESEARCH_LIMITS.searchesPerTurn) {
     const soft = optionalSignal();
-    const more = await run(`${query} official`, soft);
+    const more = await run(searches ? `${query} official` : query, soft);
     if (!("stop" in more)) ranked = rank(usable([...ranked, ...more]));
+    else if (more.stop) skipped.push(more.stop);
     if (soft.aborted && !signal.aborted) skipped.push("The search for an official alternative took too long, so I stopped it.");
   }
-  const rest = ranked.filter((result) => !tried.has(result.url)).slice(0, 3 - tried.size);
+  const rest = ranked.filter((result) => !tried.has(result.url)).slice(0, firstRoundCap - tried.size);
   if (rest.length > 0 && remaining() > 0) await openBatch(rest);
   else if (rest.length > 0) skipped.push("I ran out of time before opening every page I had picked.");
 
@@ -245,20 +252,24 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
 
   let read: Read | undefined;
   if (deps.read && opened.length > 0) {
-    const candidates: { url: string; label: string }[] = [];
     for (let round = 0; round < 3 && remaining() > 0; round++) {
-      for (const page of opened) for (const link of page.links ?? []) {
-        if (candidates.length < 20 && !candidates.some((held) => held.url === link.url)) candidates.push(link);
-      }
+      const candidates = availableLinks(opened, tried);
       const list = numberedLinks(candidates);
       const budget = Math.max(0, RESEARCH_LIMITS.evidenceBytes - Buffer.byteLength(list, "utf8") - 20);
-      const evidence = buildEvidence(query, opened, done, budget, asksForNow(request.text));
+      const evidence = buildEvidence(question, opened, done, budget, requestedNow);
       const soft = optionalSignal();
       try {
         const raw = parseReaderOutput(await deps.read(`${evidence.text}\nLinks:\n${list}`, soft));
-        read = verifyReading(raw, evidence, asksForNow(request.text), asksForForecast(request.text));
+        read = verifyReading(raw, evidence, requestedNow, requestedForecast);
         if (read.claims.length + read.conflicts.length || round === 2) break;
-        const next = [...new Set(raw.links)].flatMap((id) => candidates[id - 1]?.url ?? []).filter((url) => !tried.has(url)).slice(0, round === 0 ? 3 : 2);
+        let next = [...new Set(raw.links)].flatMap((id) => candidates[id - 1]?.url ?? []).filter((url) => !tried.has(url));
+        if (!next.length) next = ranked.map((result) => result.url).filter((url) => !tried.has(url));
+        if (!next.length && query && searches === 0) {
+          const more = await run(query, soft);
+          if (!("stop" in more)) next = rank(more).map((result) => result.url).filter((url) => !tried.has(url));
+          else if (more.stop) note.push(more.stop);
+        }
+        next = next.slice(0, Math.min(round === 0 ? 3 : 2, RESEARCH_LIMITS.fetchesPerTurn - tried.size));
         if (!next.length) break;
         await openBatch(next.map((url) => ({ url })));
       } catch (err) {
@@ -275,9 +286,9 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   if (standing.length > 0 && standing.every((page) => !page.published)) note.push("No page gives a publication date, so I cannot say how current this is.");
   else if (standing.length > 0 && standing.every((page) => page.published && done - Date.parse(page.published) > RESEARCH_LIMITS.staleMs)) note.push("Every page with a date is more than 3 days old, so this may be out of date.");
 
-  const facts = [`${TOPIC_MARK} "${subject}" (retrieved ${stamp(done)})`, ...opened.map((page) => `"${page.title || new URL(page.url).hostname}" (${page.published ? `published ${dayOf(page.published)}` : "undated"}) ${page.url}`)];
+  const facts = [...(searches && subject ? [`${TOPIC_MARK} "${subject}" (retrieved ${stamp(done)})`] : []), ...opened.map((page) => `"${page.title || new URL(page.url).hostname}" (${page.published ? `published ${dayOf(page.published)}` : "undated"}) ${page.url}`)];
   const mode = deps.read ? "excerpts" : "metadata";
   const answered = read !== undefined && read.claims.length + read.conflicts.length > 0;
   const ended: Ended = { result: answered ? "answered" : opened.length > 0 ? "unanswered" : "no_pages", opened: opened.length, failed: failures.length, slow: slowPages };
-  return { text: render(opened, failures, read, mode, note, done), subject, facts, ended };
+  return { text: render(opened, failures, read, mode, note, done), ...(searches && subject ? { subject } : {}), facts, ended };
 }

@@ -1,6 +1,4 @@
-// What one lookup may spend. The per-turn caps are enforced where each call is made
-// (run.ts), the rolling cap by the ledger, so no path can search or open a page without
-// taking from them.
+// Lookup budgets are enforced at the search and page boundaries; the ledger enforces the rolling search cap.
 export const RESEARCH_LIMITS = {
   searchesPerTurn: 2,
   fetchesPerTurn: 8,

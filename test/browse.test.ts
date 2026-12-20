@@ -69,7 +69,7 @@ test("reader-supplied addresses and searches are ignored, and recorded links fit
   assert.equal(prompts.length, 1);
   assert.ok(Buffer.byteLength(prompts[0]!, "utf8") <= 8 * 1024);
   assert.match(prompts[0]!, /L20:/);
-  assert.match(result.text, /could not establish an answer/);
+  assert.match(result.text, /could not check an answer/);
 });
 
 test("an unanswered lookup observes three page rounds and the reader budget", async () => {
@@ -95,7 +95,7 @@ test("an unanswered lookup observes three page rounds and the reader budget", as
       return JSON.stringify({ claims: [], conflicts: [], links: rounds.length === 1 ? [2, 3, 4] : rounds.length === 2 ? [5, 6] : [] });
     },
     now: () => now,
-  }, { question: "what is the evidence?", query: "prompt injection evidence" }, new AbortController().signal);
+  }, { question: "what is the evidence?", query: "github status" }, new AbortController().signal);
   assert.equal(searched.length, 1);
   assert.deepEqual(rounds, [3, 6, 8]);
   assert.equal(opened.length, 8);
@@ -103,8 +103,16 @@ test("an unanswered lookup observes three page rounds and the reader budget", as
   assert.ok(prompts.every((prompt) => Buffer.byteLength(prompt, "utf8") <= 8 * 1024));
 });
 
+test("an official alternative never exceeds the twelve-word search limit", async () => {
+  const w = world(() => JSON.stringify({ claims: [], conflicts: [], links: [] }));
+  const query = "one two three four five six seven eight nine ten eleven twelve";
+  await browse(w.deps, { question: "what is this about?", query }, new AbortController().signal);
+  assert.deepEqual(w.searched, [query]);
+});
+
 test("only a numbered link found on the page can be opened", async () => {
-  const w = world(() => JSON.stringify({ claims: [], conflicts: [], links: [1, 999], address: "https://example.com/" }));
+  let reads = 0;
+  const w = world(() => JSON.stringify({ claims: [], conflicts: [], links: reads++ === 0 ? [1, 999] : [], address: "https://example.com/" }));
   await browse(w.deps, { question: "where is historical uptime?", url }, new AbortController().signal);
   assert.deepEqual(w.opened, [url, "https://www.githubstatus.com/uptime"]);
   assert.deepEqual(w.searched, []);

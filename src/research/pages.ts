@@ -20,6 +20,19 @@ export interface OpenedPage {
 
 export type Opened = { page: OpenedPage } | { failed: string };
 
+export function availableLinks(pages: OpenedPage[], tried: Set<string>): { url: string; label: string }[] {
+  const lists = [...pages].reverse().map((page) => (page.links ?? []).filter((link) => !tried.has(link.url)));
+  const selected: { url: string; label: string }[] = [];
+  for (let at = 0; at < 20 && selected.length < 20; at++) {
+    for (const list of lists) {
+      const link = list[at];
+      if (link && !selected.some((held) => held.url === link.url)) selected.push(link);
+      if (selected.length === 20) break;
+    }
+  }
+  return selected;
+}
+
 export function numberedLinks(links: { label: string }[]): string {
   return links.slice(0, 20).map((link, index) => {
     let label = "";
@@ -117,12 +130,16 @@ export function readHtml(html: string, now: number, base?: string): Omit<OpenedP
   for (const element of doc.querySelectorAll(SKIP)) element.remove();
   const links: { url: string; label: string }[] = [];
   if (base) {
-    const main = doc.querySelector("main,article,[role='main']");
-    for (const anchor of main?.querySelectorAll("a[href]") ?? []) {
+    const regions = [...doc.querySelectorAll("main,article,[role='main']")];
+    const anchors = regions.length ? regions.flatMap((region) => [...region.querySelectorAll("a[href]")]) : [...(doc.body?.querySelectorAll("a[href]") ?? [])];
+    for (const anchor of anchors) {
       try {
         const url = new URL(anchor.getAttribute("href")!, base);
+        url.hash = "";
+        const current = new URL(base);
+        current.hash = "";
         const label = clean(anchor.textContent ?? "").slice(0, 160);
-        if (url.protocol !== "https:" || url.username || url.password || !label || links.some((link) => link.url === url.href)) continue;
+        if (url.protocol !== "https:" || url.username || url.password || url.href === current.href || !label || links.some((link) => link.url === url.href)) continue;
         links.push({ url: url.href, label });
         if (links.length === 20) break;
       } catch { /* An invalid address cannot be followed. */ }

@@ -233,8 +233,8 @@ The answer arrives as a reply to its question. After 30 seconds Tuber says it is
   that repair uses keeps loopback denied. Run `deploy/setup.sh` again after updating, or lookups fail closed.
 - `TUBER_SEARCH_EVIDENCE=excerpts` (the default): up to three tool-free model calls may each read up to 8 KiB
   of passages from those pages. When the passages do not answer, the reader may choose numbered links
-  found in a page's main or article region; pages without such a region may offer no links to follow.
-  Code opens those links through the same public-only service, never an address invented by the model. It must cite passage ids; code drops any statement with a figure
+  found in a page's main or article region, or in its cleaned body when no region is marked.
+  Code opens those links through the same public-only service, never an address invented by the model. The reader must cite passage ids; code drops any statement with a figure
   the cited passage does not hold in full (47 is not 47.9, 5 is not -5, and a name like CVE-2024-1234 keeps its prefix), requires two pages for a disagreement, and writes every link,
   with when each page says it was published and when it was fetched. What it wrote is not kept in
   the conversation; the query, titles, dates and links are. `metadata`: no model reads any page,

@@ -285,11 +285,14 @@ test("with search on in excerpts mode each model is also checked as the reader, 
   assert.equal(checkResult(searching(), plain, spec), undefined);
 });
 
-test("in metadata mode no reader is asked, so no model is judged as one", async () => {
+test("in metadata mode the chooser is qualified separately but no reader is asked", async () => {
   const mock = model();
-
-  await runChecks(config({ TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000", TUBER_SEARCH_EVIDENCE: "metadata" }), { model: mock, reasoning: "low" }, spec, ledger());
-
+  const settings = config({ TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000", TUBER_SEARCH_EVIDENCE: "metadata" });
+  const store = ledger();
+  await runChecks(config(), { model: model(), reasoning: "low" }, spec, store);
+  assert.equal(checkResult(settings, store, spec), undefined);
+  await runChecks(settings, { model: mock, reasoning: "low" }, spec, store);
+  assert.equal(checkResult(settings, store, spec), true);
   assert.equal(mock.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("numbered passages")).length, 0);
 });
 

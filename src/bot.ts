@@ -49,8 +49,8 @@ import { RESEARCH_LIMITS } from "./research/limits.js";
 import { modelReader } from "./research/reader.js";
 import { research, siteOf, type Ended } from "./research/run.js";
 import { choose } from "./research/chooser.js";
-import { chosenQuery, isFollowUp, privateLinkReason, privateMessageReason, publicQuery } from "./research/query.js";
-import { browse, type BrowseRequest } from "./research/browse.js";
+import { chosenQuery, isFollowUp, privateMessageReason, publicQuery } from "./research/query.js";
+import type { BrowseRequest } from "./research/browse.js";
 
 const HELP = `Send a link to import it.
 delete <reading link>: delete a reading, after you confirm
@@ -549,7 +549,12 @@ export class Bot {
       if (done !== undefined) return routed("tools", { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) });
     }
     if (BROWSE_CAPABILITY.test(text)) return routed("chat", await this.converse(message, text, spec, scope, typed, waiting, guard));
-    const webAnswer = await this.planBrowse(message, text, spec, typed, guard, pageQuestion ? url : undefined);
+    const briefingReply = message.reply_to_message && ledger.snapshots(message.chat.id, scope, new Date(this.now - 7 * 86_400_000).toISOString()).some((held) => held.messageId === message.reply_to_message!.message_id || held.ids?.includes(message.reply_to_message!.message_id));
+    const webAnswer = waiting || briefingReply ? undefined : await this.planBrowse(message, text, spec, typed, guard, pageQuestion ? url : undefined);
+    if (webAnswer && "chatReason" in webAnswer) {
+      const answer = await this.converse(message, text, spec, scope, typed, waiting, guard);
+      return routed("chat", { ...answer, text: webAnswer.chatReason ? `${webAnswer.chatReason}\n\n${answer.text}` : answer.text });
+    }
     if (webAnswer) return routed("lookup", webAnswer);
     const lookup = this.planLookup(message, text, spec, scope, typed, guard);
     if (lookup) return routed("lookup", lookup);
@@ -580,7 +585,7 @@ export class Bot {
     return this.deps.config.search && !this.deps.config.trial;
   }
 
-  private async planBrowse(message: TelegramMessage, text: string, spec: ModelSpec, typed: boolean, guard: Guard, url?: string): Promise<Answer | undefined> {
+  private async planBrowse(message: TelegramMessage, text: string, spec: ModelSpec, typed: boolean, guard: Guard, url?: string): Promise<Answer | { chatReason: string } | undefined> {
     if (!typed || !this.searching || this.lookup || mayAct(text, this.briefings.defs().map((def) => def.name)) || /\b(?:briefings?|digest|roundup)\b/i.test(text)) return undefined;
     if (!url && message.reply_to_message && asksForReplacement(text)) return undefined;
     if (url) {
@@ -591,27 +596,30 @@ export class Bot {
     const turns = this.memory.turns(message.chat.id, this.now, message.message_id);
     const basis = message.reply_to_message ? turns.find((turn) => turn.replyMessage === message.reply_to_message!.message_id) : turns.at(-1);
     const topic = basis?.subject ?? undefined;
+    const bareLook = /^\s*(?:(?:please|can you|could you)\s+)?look (?:it|that|this) up(?:\s+please)?[.!?]*\s*$/i.test(withoutLink);
     const legacy = asksForLookup(text, message.reply_to_message !== undefined, topic);
-    if (!url && legacy) {
+    if (!url && legacy && !(bareLook && basis?.user)) {
       const fixed = publicQuery(text, topic && isFollowUp(text) ? [topic] : []);
-      if ("query" in fixed || privateMessageReason(text)) return undefined;
+      const privateReason = privateMessageReason(text);
+      if (privateReason) return { chatReason: `Your message has ${privateReason} in it, so I did not send it to a search.` };
+      if ("query" in fixed) return undefined;
     }
-    const bareLook = /^\s*(?:please\s+)?look (?:it|that|this) up[.!?]*\s*$/i.test(withoutLink);
     let selection: Awaited<ReturnType<typeof choose>> | undefined;
     try {
       selection = await choose(this.model(spec), text, this.now, topic, bareLook ? basis?.user : undefined, AbortSignal.timeout(10_000));
     } catch { /* The existing lookup rules remain the fallback. */ }
-    if (!url && !selection?.look) return undefined;
-    const reason = privateMessageReason(withoutLink) ?? (url ? privateLinkReason(url) : undefined);
-    if (reason) return { text: `Your message has ${reason} in it, so I did not send it to a search.` };
-    const proposed = selection?.look && selection.words ? chosenQuery(selection.words) : legacy && !url ? publicQuery(text, topic && isFollowUp(text) ? [topic] : []) : undefined;
-    if (proposed && "refused" in proposed && !url) return { text: proposed.refused };
-    const query = proposed && "query" in proposed ? proposed.query : undefined;
-    if (!url && !query) return undefined;
-    const request: BrowseRequest = { question: withoutLink, ...(url ? { url } : {}), ...(query ? { query } : {}), ...(topic && (bareLook || isFollowUp(text)) ? { subject: topic } : {}) };
+    if (!url && selection && !selection.look) return { chatReason: "" };
+    if (!url && !selection) return undefined;
+    const question = bareLook && basis?.user ? basis.user : withoutLink;
+    const reason = privateMessageReason(question);
+    const proposed = !reason && selection?.look && selection.words ? chosenQuery(selection.words) : undefined;
+    if (!url && (reason || (proposed && "refused" in proposed))) return { chatReason: reason ? `Your message has ${reason} in it, so I did not send it to a search.` : proposed && "refused" in proposed ? proposed.refused : "" };
+    const query = !reason && proposed && "query" in proposed ? proposed.query : undefined;
+    if (!url && !query) return { chatReason: "I could not make a public search for that." };
+    const request: BrowseRequest = { question, ...(url ? { url } : {}), ...(query ? { query } : {}), ...(topic && (bareLook || isFollowUp(text)) ? { subject: topic } : {}) };
     return {
       text: url ? "Reading that public page." : `Looking up “${query}”.`,
-      after: () => this.beginBrowse(message, text, spec, guard, request),
+      after: () => this.beginLookup(message, text, spec, guard, undefined, undefined, request),
     };
   }
 
@@ -728,65 +736,13 @@ export class Bot {
     void done.finally(() => this.running.delete(done));
   }
 
-  private beginBrowse(message: TelegramMessage, text: string, spec: ModelSpec, guard: Guard, request: BrowseRequest): void {
-    const { config, ledger, web } = this.deps;
-    const controller = new AbortController();
-    this.lookup = { controller };
-    const deadline = new AbortController();
-    const duration = this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs;
-    const deadlineTimer = setTimeout(() => deadline.abort(), duration);
-    const signal = AbortSignal.any([controller.signal, deadline.signal, ...(this.stopping ? [this.stopping] : [])]);
-    const chatId = message.chat.id;
-    const trace = currentTrace();
-    const release = trace?.hold() ?? (() => {});
-    const notice = setTimeout(() => {
-      if (!signal.aborted && this.holds(guard, chatId)) void this.deps.chat.sendMessage(chatId, "I am reading further.", { plain: true, replyTo: message.message_id }).catch(() => {});
-    }, 30_000);
-    const done = (async () => {
-      let ended: Ended = { result: "unanswered", opened: 0, failed: 0, slow: 0 };
-      try {
-        const out = await browse({
-          search: web?.search ?? braveSearch(config.braveKey!),
-          page: web?.researchPage ?? browserFetch(config.browserPublicSocket),
-          resolve: web?.resolve ?? resolveAll,
-          reserve: () => (ledger.reserveSearch(this.now, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.windowMs) ? { ok: true } : { ok: false, freeAt: ledger.nextSearchFree(this.now, RESEARCH_LIMITS.windowMs) }),
-          read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec)) : undefined,
-          now: () => this.now,
-          ...(this.deps.pageMs === undefined ? {} : { pageMs: this.deps.pageMs }),
-          deadlineMs: duration,
-        }, { ...request, progress: async (query: string, searchNumber: number) => {
-          if ((request.url || searchNumber > 1) && this.holds(guard, chatId) && !signal.aborted) await this.deps.chat.sendMessage(chatId, `Looking up “${query}”.`, { plain: true, replyTo: message.message_id });
-        } }, signal);
-        ended = out.ended;
-        if (!this.holds(guard, chatId) || controller.signal.aborted) {
-          if (trace) receipt("lookup", trace.update, { result: "dropped", opened: ended.opened, failed: ended.failed, slow: ended.slow });
-          return;
-        }
-        if (trace) receipt("lookup", trace.update, { result: ended.result, opened: ended.opened, failed: ended.failed, slow: ended.slow });
-        const sent = await this.deps.chat.sendMessage(chatId, out.text, { plain: true, replyTo: message.message_id });
-        if (out.facts.length) this.memory.record(chatId, { snapshot: null, userMessage: message.message_id, replyMessage: sent, user: text, reply: factsReply(out.facts), at: this.now, subject: out.subject ?? null }, guard);
-      } catch (error) {
-        const dropped = controller.signal.aborted || !this.holds(guard, chatId);
-        if (trace) receipt("lookup", trace.update, { result: dropped ? "dropped" : deadline.signal.aborted ? "deadline" : "unanswered", opened: ended.opened, failed: ended.failed, slow: ended.slow });
-        if (!dropped) await this.deps.chat.sendMessage(chatId, deadline.signal.aborted ? "That lookup ran out of time." : `That lookup failed: ${errorText(error)}`, { plain: true, replyTo: message.message_id });
-      }
-    })().catch((error) => log(`lookup failed: ${errorText(error)}`)).finally(() => {
-      clearTimeout(notice);
-      clearTimeout(deadlineTimer);
-      if (this.lookup?.controller === controller) this.lookup = undefined;
-      release();
-    });
-    this.running.add(done);
-    void done.finally(() => this.running.delete(done));
-  }
-
   private stopLookup(): void {
     this.lookup?.controller.abort();
     this.lookup = undefined;
   }
 
   // Runs beside the queue: later messages are answered in their own order while this one waits for the web.
-  private beginLookup(message: TelegramMessage, text: string, spec: ModelSpec, guard: Guard, topic: string | undefined, failed: { label: string; url: string | undefined } | undefined): void {
+  private beginLookup(message: TelegramMessage, text: string, spec: ModelSpec, guard: Guard, topic: string | undefined, failed: { label: string; url: string | undefined } | undefined, browse?: BrowseRequest): void {
     const { config, ledger, web } = this.deps;
     const controller = new AbortController();
     this.lookup = { controller };
@@ -825,12 +781,12 @@ export class Bot {
             read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec)) : undefined,
             now: () => this.now,
             progress: async (query, searchNumber) => {
-              if (searchNumber > 1 && this.holds(guard, chatId) && !signal.aborted) await this.deps.chat.sendMessage(chatId, `Looking up “${query}”.`, { plain: true, replyTo: message.message_id });
+              if ((searchNumber > 1 || browse?.url) && this.holds(guard, chatId) && !signal.aborted) await this.deps.chat.sendMessage(chatId, `Looking up “${query}”.`, { plain: true, replyTo: message.message_id });
             },
             ...(this.deps.pageMs === undefined ? {} : { pageMs: this.deps.pageMs }),
             deadlineMs: this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs,
           },
-          { text, topic, failed },
+          { text, topic, failed, ...(browse ? { question: browse.question, ...(browse.url ? { url: browse.url } : {}), ...(browse.query ? { query: browse.query } : {}), ...(browse.subject ? { subject: browse.subject } : {}) } : {}) },
           signal,
         );
         reply = out.text;

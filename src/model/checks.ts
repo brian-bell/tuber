@@ -409,7 +409,7 @@ async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<Ca
 export const readerOn = (config: Config): boolean => config.search && config.searchEvidence === "excerpts";
 
 export function checkKey(config: Config, spec: ModelSpec): string {
-  const version = `${suiteVersion()}${readerOn(config) ? "+reader" : ""}`;
+  const version = `${suiteVersion()}${config.search && !config.trial ? "+search" : ""}${readerOn(config) ? "+reader" : ""}`;
   if (spec.provider !== "compatible") return version;
   const server = createHash("sha256")
     .update(`${config.compatibleBaseUrl}\n${config.keys.compatible ?? ""}`)

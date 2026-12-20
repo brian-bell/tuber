@@ -207,6 +207,106 @@ test("a private-bearing or forwarded question does not reach search", async () =
   assert.deepEqual(w.searched, []);
 });
 
+test("a reply to a delivered briefing stays with briefing context", async () => {
+  const w = world();
+  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  w.store.addSnapshot({ chatId: OWNER, messageId: 80, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: new Date(NOW).toISOString(), claims: [{ text: "Announcing rustup 1.29.4", from: [] }], sources: [] });
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "Rust release" });
+  await say(w, "tell me more about the second item", 80);
+  await w.bot.idle();
+  assert.deepEqual(w.searched, []);
+  assert.equal(w.chooser.seen.length, 0);
+  assert.equal(w.chat.texts.at(-1), "Chat reply.");
+  assert.match(JSON.stringify(toolFree(w).at(-1)?.prompt), /Announcing rustup 1\.29\.4/);
+});
+
+test("a briefing choice answers its pending question without the chooser", async () => {
+  const w = world();
+  const provider = chatScope(w.settings, w.store, OWNER, "anthropic");
+  for (const [messageId, name, title] of [[80, "rust", "Rust blog"], [81, "language", "Language news"]] as const) {
+    w.store.addSnapshot({ chatId: OWNER, messageId, provider, name, title, kind: "briefing", sentAt: new Date(NOW).toISOString(), claims: [{ text: "Announcing rustup 1.29.4", from: [] }], sources: [] });
+  }
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "Rust release" });
+  await say(w, "what was in that digest?");
+  assert.match(w.chat.texts.at(-1)!, /Which briefing do you mean/);
+  await say(w, "Rust");
+  await w.bot.idle();
+  assert.deepEqual(w.searched, []);
+  assert.equal(w.chooser.seen.length, 0);
+  assert.equal(w.chat.texts.at(-1), "Chat reply.");
+  assert.match(JSON.stringify(toolFree(w).at(-1)?.prompt), /Announcing rustup 1\.29\.4/);
+});
+
+test("a private-word question gets a chat answer without a search", async () => {
+  const w = world();
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "password manager" });
+  await say(w, "what is a good password manager?");
+  await w.bot.idle();
+  assert.deepEqual(w.searched, []);
+  assert.match(w.chat.texts.at(-1)!, /did not send it to a search/);
+  assert.match(w.chat.texts.at(-1)!, /Chat reply/);
+});
+
+test("a chooser's no stays in chat when old search rules refuse", async () => {
+  const w = world();
+  w.chooser.answer = () => JSON.stringify({ look: false, words: "" });
+  await say(w, "what is a good dinner tonight for two?");
+  await w.bot.idle();
+  assert.deepEqual(w.searched, []);
+  assert.equal(w.chat.texts.at(-1), "Chat reply.");
+});
+
+test("an ordinary long-title article link opens even when it resembles a key", async () => {
+  const w = world();
+  const article = "https://en.wikipedia.org/wiki/James_Webb_Space_Telescope";
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "James Webb Space Telescope" });
+  w.pages.set(article, pageAt(article, fixture("research/jwst-excerpt.html")));
+  w.reader.answer = (evidence) => answers(claim("It is a space telescope.", idOf(evidence, "James Webb Space Telescope")));
+  await say(w, `what is ${article} about?`);
+  await w.bot.idle();
+  assert.deepEqual(w.opened, [article]);
+  assert.deepEqual(w.searched, []);
+  assert.match(w.chat.texts.at(-1)!, /https:\/\/en\.wikipedia\.org\/wiki\/James_Webb_Space_Telescope/);
+});
+
+test("look it up uses the owner's previous question for the reader", async () => {
+  const w = world();
+  w.chooser.answer = () => JSON.stringify({ look: false, words: "" });
+  await say(w, "what does the GitHub status site say?");
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  w.reader.answer = (evidence) => answers(claim("All Systems Operational", idOf(evidence, "All Systems Operational")));
+  await say(w, "can you look it up?");
+  await w.bot.idle();
+  assert.deepEqual(w.searched, ["GitHub status"]);
+  assert.match(w.readers.at(-1)!, /^Question: what does the GitHub status site say\?/);
+  assert.match(w.chat.texts.at(-1)!, /All Systems Operational \[1\]/);
+});
+
+test("look it up after a lookup still reads the previous question", async () => {
+  const w = world();
+  w.reader.answer = (evidence) => answers(claim("Boston Logan is Fair at 44°F.", idOf(evidence, "44°F"), idOf(evidence, "Last update")));
+  await say(w, "what's the weather in Boston right now?");
+  await w.bot.idle();
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "Boston weather" });
+  await say(w, "look it up");
+  await w.bot.idle();
+  assert.match(w.readers.at(-1)!, /^Question: what's the weather in Boston right now\?/);
+  assert.deepEqual(w.searched, ["weather boston right", "Boston weather"]);
+});
+
+test("look it up does not search a previous private-bearing question", async () => {
+  const w = world();
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  await say(w, "what does GitHub status say for ada@example.com?");
+  await say(w, "look it up please");
+  await w.bot.idle();
+  assert.deepEqual(w.searched, []);
+  assert.match(w.chat.texts.at(-1)!, /email address/);
+  assert.match(w.chat.texts.at(-1)!, /Chat reply/);
+});
+
 test("an existing current-question route follows a numbered link to answer", async () => {
   const w = world();
   w.results.next = () => [result(GITHUB_STATUS)];
@@ -511,7 +611,7 @@ test("a stalled optional step still returns the pages already checked, with a no
   assert.doesNotMatch(stalledReader.chat.texts.at(-1)!, /took longer than/);
 });
 
-test("a turn makes two searches and opens three pages at most, whatever the search finds", async () => {
+test("a turn makes two searches and opens eight pages at most, whatever the search finds", async () => {
   const w = world();
   const urls = Array.from({ length: 8 }, (_, i) => `https://news${i}.example.com/story`);
   for (const url of urls) w.pages.set(url, pageAt(url, html("Story", "Boston weather today is a long enough sentence to be kept as a passage.")));
@@ -522,8 +622,8 @@ test("a turn makes two searches and opens three pages at most, whatever the sear
 
   assert.equal(w.searched.length, 2);
   assert.deepEqual(w.searched, ["search web boston weather", "search web boston weather official"]);
-  assert.equal(w.opened.length, 3);
-  assert.equal(new Set(w.opened).size, 3);
+  assert.equal(w.opened.length, 8);
+  assert.equal(new Set(w.opened).size, 8);
 });
 
 test("one search is enough when a result is already from the source itself", async () => {
@@ -1584,7 +1684,7 @@ test("each message that reaches the model is receipted as chat, tools or lookup,
   assert.deepEqual(await scenario((w) => w.pages.delete(NWS), ask), lookup("result=no_pages opened=0 failed=1 slow=0"));
   assert.deepEqual(await scenario((w) => w.pages.set(NWS, () => new Promise<Page>(() => {})), ask, { pageMs: 50 }), lookup("result=no_pages opened=0 failed=1 slow=1"));
   assert.deepEqual(await scenario((w) => (w.results.next = () => []), ask), lookup("result=no_results opened=0 failed=0 slow=0"));
-  assert.deepEqual(await scenario(() => {}, "what's the weather in Boston for ada@example.com right now?"), lookup("result=refused opened=0 failed=0 slow=0"));
+  assert.deepEqual(await scenario(() => {}, "what's the weather in Boston for ada@example.com right now?"), ["event=answer route=chat"]);
   assert.deepEqual(await scenario((w) => (w.results.next = () => new SearchError("the search provider says its limit is used up")), ask), lookup("result=search_failed opened=0 failed=0 slow=0"));
   assert.deepEqual(
     await scenario((w) => {
