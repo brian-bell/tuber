@@ -307,6 +307,23 @@ test("a public answer that must fit one message leaves out whole statements from
   assert.doesNotMatch(trimmed.text, /Pressure|\[2\]/);
   assert.deepEqual(await ask(checked, 60).then((out) => [out.fit, out.text]), [false, NO_FIT]);
 
+  // One statement, and a second page it does not cite whose long address alone makes the whole too long: the statement and its own link stay.
+  const lone = world();
+  const loneBase = lone.deps.web!.lookup!;
+  const LONG = `https://site1.example.org/${"p".repeat(900)}`;
+  lone.deps.web!.lookup = {
+    ...loneBase,
+    search: async () => [{ url: NWS }, { url: LONG }],
+    page: async (url) => (url === NWS ? loneBase.page(url, AbortSignal.timeout(1000)) : { url, body: "<html><head><title>Other</title></head><body><p>Boston weather page with nothing the answer uses today.</p></body></html>", contentType: "text/html", status: 200 }),
+  };
+  lone.reader.answer = (evidence) => JSON.stringify({ claims: [{ text: "Boston Logan is Fair at 44°F.", spans: [idOf(evidence, "44°F"), idOf(evidence, "Last update")] }], conflicts: [] });
+  const loneWhole = (await ask(lone, undefined)).text;
+  assert.match(loneWhole, /\[2\] Other/);
+  const loneFit = await ask(lone, loneWhole.length - 400);
+  assert.equal(loneFit.fit, true);
+  assert.match(loneFit.text, /Boston Logan is Fair at 44°F\. \[1\]/);
+  assert.doesNotMatch(loneFit.text, /Other|site1\.example\.org/);
+
   const metadata = world({ TUBER_SEARCH_EVIDENCE: "metadata" });
   const lookup = metadata.deps.web!.lookup!;
   const urls = [NWS, "https://site1.example.org/forecast", "https://site2.example.org/forecast"];
@@ -418,17 +435,17 @@ test("a 30-day answer that must fit one message leaves out whole bullets and lis
   assert.deepEqual(fitList("home assistant", found, notes, "Nothing held up.", 40), { text: NO_FIT, fit: false });
 });
 
-test("a public lookup with eight long source entries is delivered as one message in checked mode and in metadata mode, with every source it lists, never cut", async () => {
-  const urls = Array.from({ length: 8 }, (_, i) => (i === 0 ? NWS : `https://site${i}.example.org/forecast`));
+test("a delivered public lookup whose opened pages overflow the real one-message room keeps its checked statement with its own link in checked mode, and whole page entries in metadata mode, never cut", async () => {
+  const urls = Array.from({ length: 8 }, (_, i) => (i === 0 ? NWS : `https://site${i}.example.org/forecast?${"q".repeat(2200)}`));
   const eight = (w: World) => {
     const lookup = w.deps.web!.lookup!;
     w.deps.web!.lookup = {
       ...lookup,
       search: async (query) => (w.searched.push(query), urls.map((url) => ({ url }))),
-      page: async (url) => (w.opened.push(url), { url, body: url === NWS ? NWS_HTML : `<html><head><title>${"long title ".repeat(60)}</title></head><body><p>${"The forecast for Boston today is fair with light winds and no rain expected. ".repeat(8)}</p></body></html>`, contentType: "text/html", status: 200 }),
+      page: async (url) => (w.opened.push(url), { url, body: url === NWS ? NWS_HTML : `<html><head><title>Boston forecast</title></head><body><p>${"The forecast for Boston today is fair with light winds and no rain expected. ".repeat(8)}</p></body></html>`, contentType: "text/html", status: 200 }),
     };
   };
-  // Checked mode: only the page the statement cites is listed, so the answer fits whole.
+  // Checked mode: the statement cites only the first page; the uncited long addresses alone pass the room, and cost it its answer.
   const checked = world();
   eight(checked);
   await runIt(checked);
@@ -437,17 +454,53 @@ test("a public lookup with eight long source entries is delivered as one message
   assert.ok(text.length <= 4096, String(text.length));
   assert.match(text, /Boston Logan is Fair at 44°F\. \[1\]/);
   assert.match(text, /\[1\] .*forecast\.weather\.gov/);
+  assert.doesNotMatch(text, /site1\.example\.org|not enough room/);
 
-  // Metadata mode lists every page opened with its title, which research shortens, so what real pages give always fits and loses no entry.
+  // Metadata mode: every opened page is a link-only entry; whole entries are kept from the front and the rest are counted.
   const metadata = world({ TUBER_SEARCH_EVIDENCE: "metadata" });
   eight(metadata);
   await runIt(metadata);
   assert.equal(metadata.chat.sent.length, 1);
   const listed = metadata.chat.sent[0]!.text;
   assert.ok(listed.length <= 4096, String(listed.length));
-  assert.deepEqual([...listed.matchAll(/^\[(\d+)\] /gm)].map((one) => one[1]), ["1", "2", "3"]);
-  assert.match(listed, /https:\/\/site2\.example\.org\/forecast$/);
+  const numbers = [...listed.matchAll(/^\[(\d+)\] /gm)].map((one) => Number(one[1]));
+  assert.ok(numbers.length >= 2 && numbers.length < metadata.opened.length, String(numbers));
+  assert.deepEqual(numbers, numbers.map((_, at) => at + 1));
+  assert.match(listed, new RegExp(`${metadata.opened.length - numbers.length} more pages? (?:was|were) left out to fit one message\\.`));
   assert.equal(metadata.store.slot("weather", "2026-12-18")?.state, "sent");
+});
+
+test("a failure to take the routine's service hold is retried like any failed send and is not recorded as a sent failure line", async () => {
+  const w = world();
+  const original = w.store.holdWeb.bind(w.store);
+  let failing = true;
+  (w.store as { holdWeb: unknown }).holdWeb = (...args: Parameters<typeof original>) => {
+    if (failing) throw new Error("database is locked");
+    return original(...args);
+  };
+  await runIt(w).catch(() => undefined);
+  assert.deepEqual([w.chat.sent.length, w.searched], [0, []]);
+  assert.notEqual(w.store.slot("weather", "2026-12-18")?.state, "sent");
+  failing = false;
+  await runIt(w);
+  assert.equal(w.chat.sent.length, 1);
+  assert.match(w.chat.sent[0]!.text, /\[1\]/);
+  assert.equal(w.store.slot("weather", "2026-12-18")?.state, "sent");
+});
+
+test("a hold that cannot be let go after the lookup finished does not replace the checked answer, in the public lookup or the 30-day answer", async () => {
+  for (const prompt of [WEATHER, THIRTY]) {
+    const w = world({}, prompt);
+    const release = w.store.releaseWeb.bind(w.store);
+    (w.store as { releaseWeb: unknown }).releaseWeb = (...args: Parameters<typeof release>) => {
+      if ((args[1] as string) === "routine") throw new Error("database is locked");
+      return release(...args);
+    };
+    await runIt(w);
+    assert.equal(w.chat.sent.length, 1, prompt);
+    assert.doesNotMatch(w.chat.sent[0]!.text, /failed|database is locked/, prompt);
+    assert.equal(w.store.slot("weather", "2026-12-18")?.state, "sent", prompt);
+  }
 });
 
 test("a one-off routine replaced while its run is in progress is neither marked sent nor switched off by the run it replaced", async () => {
@@ -469,6 +522,34 @@ test("a one-off routine replaced while its run is in progress is neither marked 
   assert.equal(replacement.enabled, true);
   assert.notEqual(w.store.slot("weather", "2026-12-18")?.state, "sent");
   assert.equal(w.store.briefingLog("weather", "2026-12-01T00:00:00Z").length, 0);
+});
+
+test("a one-off routine deleted and saved again unchanged, or edited and changed back, while its run is in progress is not marked sent or switched off by that run; a row saved before revisions still completes", async () => {
+  for (const change of ["recreate", "edit-and-back"] as const) {
+    const w = world();
+    w.store.saveBriefing({ ...w.store.briefings().find((def) => def.name === "weather")!, date: "2026-12-18" });
+    const saved = w.store.briefings().find((def) => def.name === "weather")!;
+    const original = w.deps.web!.lookup!;
+    w.deps.web!.lookup = {
+      ...original,
+      search: async (query, signal) => {
+        if (change === "recreate") w.store.deleteBriefing("weather");
+        else w.store.saveBriefing({ ...saved, title: "Weather changed" });
+        w.store.saveBriefing({ ...saved });
+        return original.search(query, signal);
+      },
+    };
+    await runIt(w);
+    assert.notEqual(w.store.slot("weather", "2026-12-18")?.state, "sent", change);
+    assert.equal(w.store.briefings().find((def) => def.name === "weather")!.enabled, true, change);
+    assert.equal(w.store.briefingLog("weather", "2026-12-01T00:00:00Z").length, 0, change);
+  }
+  const legacy = world();
+  legacy.store.saveBriefing({ ...legacy.store.briefings().find((def) => def.name === "weather")!, date: "2026-12-18" });
+  legacy.store.database.prepare("UPDATE briefings SET definition = json_remove(definition, '$.rev') WHERE name = 'weather'").run();
+  await runIt(legacy);
+  assert.equal(legacy.store.slot("weather", "2026-12-18")?.state, "sent");
+  assert.equal(legacy.store.briefings().find((def) => def.name === "weather")!.enabled, false);
 });
 
 test("the live clock stamps the search, and the page's retrieval time in the answer is the moment it was opened", async () => {

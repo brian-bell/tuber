@@ -584,25 +584,49 @@ test("a question whose hold cannot be written at all is not looked up beside a r
   assert.doesNotMatch(w.chat.texts.at(-1)!, /already|in progress|could not reserve/i);
 });
 
-test("when only the renewal of a question's hold fails, the hold it owns stays valid through the lookup and is released at its end", async () => {
+test("when the hold for the lookup's whole window cannot be written after a wait, the lookup does not start on the shorter hold it still owns, and that hold is released", async () => {
   const w = world();
+  const routine = w.store.holdWeb("browser", "routine", NOW, 240_000);
   const original = w.store.holdWeb.bind(w.store);
   let calls = 0;
   (w.store as { holdWeb: unknown }).holdWeb = (...args: Parameters<typeof original>) => {
-    if ((args[1] as string) === "chat" && ++calls === 2) throw new Error("database is locked");
+    if ((args[1] as string) === "chat" && ++calls >= 2) throw new Error("database is locked");
     return original(...args);
   };
   w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
   w.results.next = () => [result(GITHUB_STATUS)];
   w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
-  w.reader.hold = true;
+  await say(w, "what does the GitHub status site say?");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  w.store.releaseWeb("browser", "routine", "token" in routine ? routine.token : "");
+  await w.bot.idle();
+  assert.deepEqual([w.searched, w.opened], [[], []]);
+  assert.match(w.chat.texts.at(-1)!, /could not reserve the browser just now.*Ask again/);
+  assert.equal(w.store.setting("web_browser_chat_until"), "0", "the hold it owned was let go");
+});
+
+test("a routine that takes the browser on another connection after a question's first hold failed is waited out, not run beside", async () => {
+  const w = world();
+  const original = w.store.holdWeb.bind(w.store);
+  let routine: ReturnType<typeof original> | undefined;
+  let calls = 0;
+  (w.store as { holdWeb: unknown }).holdWeb = (...args: Parameters<typeof original>) => {
+    if ((args[1] as string) === "chat" && ++calls === 1) {
+      routine = original("browser", "routine", NOW, 240_000);
+      throw new Error("database is locked");
+    }
+    return original(...args);
+  };
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
   await say(w, "what does the GitHub status site say?");
   await new Promise((resolve) => setTimeout(resolve, 600));
-  assert.equal(calls, 2, "the renewal was tried");
-  assert.deepEqual(original("browser", "routine", NOW + 1, 240_000), { blocker: "chat" }, "the first hold still protects the running lookup");
-  await say(w, "/new");
+  assert.ok(routine && "token" in routine, "the routine took the browser");
+  assert.deepEqual(w.searched, [], "no search while the routine runs");
+  w.store.releaseWeb("browser", "routine", routine && "token" in routine ? routine.token : "");
   await w.bot.idle();
-  assert.equal(w.store.setting("web_browser_chat_until"), "0");
+  assert.deepEqual(w.searched.length, 1);
 });
 
 test("a question about the weather is searched with its own public words, the page is read, and the answer links its source with when it was fetched", async () => {

@@ -165,7 +165,8 @@ function render(opened: OpenedPage[], failures: string[], read: Read | undefined
   if (room === undefined || whole.length <= room) return { text: whole, fit: true };
   // Whole statements from the end, then the pages only they cited; or, with no statements, whole page entries from the end. Never a cut word.
   if (statements.length > 0) {
-    for (let kept = statements.length - 1; kept >= 1; kept--) {
+    // All checked statements are tried first with only the pages they cite, since an uncited link may be what made the whole too long.
+    for (let kept = statements.length; kept >= 1; kept--) {
       const text = build(kept, all.filter((n) => statements.slice(0, kept).some((one) => one.pages.includes(n))));
       if (text.length <= room) return { text, fit: true };
     }

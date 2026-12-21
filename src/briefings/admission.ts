@@ -27,23 +27,31 @@ export class QuestionHold {
   ) {}
 
   // Takes the hold, or renews the one already owned (a renewal is a new token for a new length). A failed write is logged and keeps
-  // whatever hold is owned already; false means the question holds nothing, so it must not start beside a routine.
+  // whatever hold is owned already, which still stops a routine from starting but may not last as long as asked; true means this
+  // write succeeded.
   take(ttlMs: number): boolean {
     try {
       const next = this.ledger.holdWeb(this.service, "chat", this.clock(), ttlMs).token;
       this.drop();
       this.token = next;
+      return true;
     } catch (err) {
       log(`could not hold the ${this.service} for a question: ${errorText(err)}`);
+      return false;
     }
-    return this.token !== undefined;
   }
 
-  // Waits, beside the command queue, while a routine's run holds the service. False when the question was cancelled meanwhile: the
-  // caller then reserves and requests nothing. A routine's own hold lapses by itself if its process died.
-  async waitForRoutine(cancel: AbortSignal): Promise<boolean> {
-    while (this.ledger.routineHolding(this.service, this.clock()) && !cancel.aborted) await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-    return !cancel.aborted;
+  // The move from waiting to using the service, beside the command queue: the hold is written for the whole active window and only
+  // then is a routine's run looked for, so a routine that took the service before the write is waited out and one that tries after it
+  // is refused. "unreserved" means no write for that window succeeded, so nothing may start; "cancelled" means the question ended
+  // meanwhile. A routine's own hold lapses by itself if its process died.
+  async activate(ttlMs: number, cancel: AbortSignal): Promise<"ready" | "unreserved" | "cancelled"> {
+    for (;;) {
+      if (cancel.aborted) return "cancelled";
+      if (!this.take(ttlMs)) return "unreserved";
+      if (!this.ledger.routineHolding(this.service, this.clock())) return "ready";
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
   }
 
   // Lets go of the hold this question owns, and only that one: a newer question's hold is never cleared by an older one ending.
@@ -66,6 +74,11 @@ export async function holdingService<T>(ledger: Ledger, service: WebService, clo
   try {
     return await run();
   } finally {
-    ledger.releaseWeb(service, "routine", held.token);
+    // A hold that cannot be let go lapses by itself; it must not replace the answer the run finished.
+    try {
+      ledger.releaseWeb(service, "routine", held.token);
+    } catch (err) {
+      log(`could not let go of the ${service} hold of a routine: ${errorText(err)}`);
+    }
   }
 }

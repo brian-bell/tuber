@@ -12,7 +12,7 @@ import type { Choice } from "../research/chooser.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
 import { research, type ResearchDeps } from "../research/run.js";
 import type { Ledger } from "../ledger.js";
-import { Deferred, holdingService } from "./admission.js";
+import { holdingService } from "./admission.js";
 import { roomFor } from "./render.js";
 import type { BriefingDef } from "./types.js";
 
@@ -84,15 +84,15 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     if (web.last30Blocked || !web.last30) return line(`The ${name} routine asks for the last 30 days, which I did not look up: ${web.last30Blocked ?? "the 30-day engine is not set up"}.`);
     const asked = publicTopic(topic30);
     if ("refused" in asked) return line(`The ${name} routine was not looked up: ${asked.refused}`);
-    try {
-      return await holdingService(ledger, "engine", live, async (): Promise<WebResult> => {
+    // Only the lookup's own failure becomes a line; a failure to take the service propagates and is retried like any failed send.
+    return holdingService(ledger, "engine", live, async (): Promise<WebResult> => {
+      try {
         const out = await lastThirtyDays({ ...web.last30!, now: live, totalMs: LAST30_LIMITS.totalMs, room }, asked.query, AbortSignal.timeout(LAST30_LIMITS.totalMs));
         return { text: out.text, line: false, note: out.answered ? NOTE_CHECKED : NOTE_UNCHECKED, facts: out.facts, fit: out.fit !== false };
-      });
-    } catch (err) {
-      if (err instanceof Deferred) throw err;
-      return line(`The ${name} routine's 30-day look-up failed: ${errorText(err)}.`);
-    }
+      } catch (err) {
+        return line(`The ${name} routine's 30-day look-up failed: ${errorText(err)}.`)!;
+      }
+    });
   }
   // An instruction not to open the link also keeps a search from opening it as a result: nothing is looked up.
   if (extractUrls(prompt).length > 0 && NOT_OPEN.test(prompt)) return cannot("the prompt says not to open its link");
@@ -122,8 +122,8 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     if (!proposed || "refused" in proposed) return line(`The ${name} routine was not looked up: ${proposed && "refused" in proposed ? proposed.refused : "I could not make a public search for it."}`);
     request = { text: prompt, question: prompt, query: proposed.query };
   }
-  try {
-    return await holdingService(ledger, "browser", live, async (): Promise<WebResult> => {
+  return holdingService(ledger, "browser", live, async (): Promise<WebResult> => {
+    try {
       const out = await research(
         {
           ...web.lookup!,
@@ -141,9 +141,8 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
       );
       const note = out.ended.result === "answered" ? NOTE_CHECKED : out.ended.opened > 0 ? NOTE_UNCHECKED : NOTE_NONE;
       return { text: out.text, line: false, note, facts: out.facts, fit: out.fit !== false };
-    });
-  } catch (err) {
-    if (err instanceof Deferred) throw err;
-    return line(`The ${name} routine's look-up failed: ${errorText(err)}.`);
-  }
+    } catch (err) {
+      return line(`The ${name} routine's look-up failed: ${errorText(err)}.`)!;
+    }
+  });
 }

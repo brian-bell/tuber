@@ -751,10 +751,11 @@ export class Bot {
       let reply: string;
       let facts: string[] = [];
       try {
-        if (!(await hold.waitForRoutine(AbortSignal.any([controller.signal, ...(this.stopping ? [this.stopping] : [])])))) return;
-        // Held for the whole run, not only the wait, so no routine starts while this question is using the engine.
-        // A failed renewal keeps the hold already owned; with none at all the question does not start beside a routine's run.
-        if (!hold.take(totalMs + HOLD_MARGIN_MS)) throw new Error("I could not reserve the 30-day engine just now, so I did not start. Ask again in a moment");
+        // Held for the whole run, not only the wait, so no routine starts while this question is using the engine; a hold that cannot be
+        // written for that whole window means the question does not start.
+        const ready = await hold.activate(totalMs + HOLD_MARGIN_MS, AbortSignal.any([controller.signal, ...(this.stopping ? [this.stopping] : [])]));
+        if (ready === "cancelled") return;
+        if (ready === "unreserved") throw new Error("I could not reserve the 30-day engine just now, so I did not start. Ask again in a moment");
         startDeadline();
         const out = await lastThirtyDays(
           {
@@ -848,9 +849,10 @@ export class Bot {
         receipt("lookup", trace.update, { result, opened: counts.opened, failed: counts.failed, slow: counts.slow, plain: counts.plain, browser: counts.opened - counts.plain });
       };
       try {
-        if (!(await hold.waitForRoutine(AbortSignal.any([controller.signal, ...(this.stopping ? [this.stopping] : [])])))) return;
-        // A failed renewal keeps the hold already owned; with none at all the question does not start beside a routine's run.
-        if (!hold.take((this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs) + HOLD_MARGIN_MS)) throw new Error("I could not reserve the browser just now, so I did not look it up. Ask again in a moment");
+        // A hold written for the whole lookup, or no lookup beside a routine's run.
+        const ready = await hold.activate((this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs) + HOLD_MARGIN_MS, AbortSignal.any([controller.signal, ...(this.stopping ? [this.stopping] : [])]));
+        if (ready === "cancelled") return;
+        if (ready === "unreserved") throw new Error("I could not reserve the browser just now, so I did not look it up. Ask again in a moment");
         startDeadline();
         const out = await research(
           {
