@@ -167,8 +167,20 @@ export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Compos
 function finishOnce(ledger: Ledger, def: BriefingDef): void {
   if (def.date) ledger.whileUnchanged(def, () => ledger.saveBriefing({ ...def, enabled: false }));
 }
-function mark(ledger: Ledger, def: BriefingDef, day: string, state: Parameters<Ledger["setSlot"]>[2], attempts: number, at: string): void {
-  ledger.whileUnchanged(def, () => ledger.setSlot(def.name, day, state, attempts, at));
+// False when the routine was edited, replaced or removed since the run's plan was made, and nothing was written.
+function mark(ledger: Ledger, def: BriefingDef, day: string, state: Parameters<Ledger["setSlot"]>[2], attempts: number, at: string): boolean {
+  return ledger.whileUnchanged(def, () => ledger.setSlot(def.name, day, state, attempts, at));
+}
+
+// The admission of a planned run, made in the same transaction as the routine check: the slot must not have been served meanwhile either.
+function admit(ledger: Ledger, def: BriefingDef, day: string, attempts: number, at: string): boolean {
+  let admitted = false;
+  ledger.whileUnchanged(def, () => {
+    if (ledger.slot(def.name, day)?.state === "sent") return;
+    ledger.setSlot(def.name, day, "trying", attempts, at);
+    admitted = true;
+  });
+  return admitted;
 }
 
 async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Tally): Promise<void> {
@@ -218,7 +230,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
   const now = deps.now();
   tally.slots = slotsOf(deps.ledger);
   for (const { def, day } of work.missed) {
-    mark(deps.ledger, def, day, "failed", deps.ledger.slot(def.name, day)?.attempts ?? 0, now.toISOString());
+    if (!mark(deps.ledger, def, day, "failed", deps.ledger.slot(def.name, day)?.attempts ?? 0, now.toISOString())) continue;
     tally.add("missed", `The ${def.title} briefing for ${etShort(day)} was not sent`);
     finishOnce(deps.ledger, def);
   }
@@ -226,7 +238,8 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
   let tried = 0;
   for (const { def, day } of work.due) {
     const attempts = (deps.ledger.slot(def.name, day)?.attempts ?? 0) + 1;
-    mark(deps.ledger, def, day, "trying", attempts, now.toISOString());
+    // A routine the owner changed or removed since the plan was made, or one already sent, is not started.
+    if (!admit(deps.ledger, def, day, attempts, now.toISOString())) continue;
     tried++;
     try {
       await deliver(deps, def, day, tally);
@@ -245,7 +258,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
       log(`the ${def.name} briefing failed: ${errorText(err)}`);
       tally.add("problem", `The ${def.title} briefing could not be sent: ${reasonOf(err)}`);
       if (attempts >= MAX_ATTEMPTS) {
-        mark(deps.ledger, def, day, "failed", attempts, deps.now().toISOString());
+        if (!mark(deps.ledger, def, day, "failed", attempts, deps.now().toISOString())) continue;
         finishOnce(deps.ledger, def);
         await deps.chat?.sendMessage(deps.ownerId!, `The ${def.title} briefing for ${etLong(day)} was not sent: ${errorText(err)}`, { plain: true }).catch(() => undefined);
       }

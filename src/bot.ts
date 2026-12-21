@@ -737,7 +737,7 @@ export class Bot {
     const deadlineController = new AbortController();
     const deadline = deadlineController.signal;
     const totalMs = this.deps.last30?.totalMs ?? LAST30_LIMITS.totalMs;
-    // The deadline starts when the browser and engine are free: time spent behind a routine's run is not the question's own.
+    // The deadline starts when the engine is free: time spent behind a routine's run is not the question's own.
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const startDeadline = () => {
       deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The 30-day question passed its deadline", "TimeoutError")), totalMs);
@@ -751,7 +751,9 @@ export class Bot {
       try {
         if (!(await this.routineDone("engine", controller.signal))) return;
         // Held for the whole run, not only the wait, so no routine starts while this question is using the engine.
-        held = this.takeHold("engine", totalMs + HOLD_MARGIN_MS);
+        // A failed renewal keeps the hold already owned; with none at all the question does not start beside a routine's run.
+        held = this.takeHold("engine", totalMs + HOLD_MARGIN_MS) ?? held;
+        if (held === undefined) throw new Error("I could not reserve the 30-day engine just now, so I did not start. Ask again in a moment");
         startDeadline();
         const out = await lastThirtyDays(
           {
@@ -809,7 +811,7 @@ export class Bot {
     this.lookup = undefined;
   }
 
-  // A failed write of the hold must not leave a question that cannot run: it goes on without the hold, which only lets a routine start sooner.
+  // A failed write of the hold is logged and returns no token; the caller then keeps any hold it already owns or does not start.
   private takeHold(service: WebService, ttlMs: number): string | undefined {
     try {
       return this.deps.ledger.holdWeb(service, "chat", this.now, ttlMs).token;
@@ -828,7 +830,7 @@ export class Bot {
     }
   }
 
-  // A routine that began its web run first has the browser and the one engine connection; a question typed meanwhile waits for it
+  // A routine that began its web run first holds the service it uses, the browser or the one engine connection; a question typed meanwhile that needs the same one waits for it
   // here, beside the queue, so no ordinary command waits. A routine's hold lapses by itself if its process died.
   // False when the question was cancelled while it waited (the caller then reserves and requests nothing), whose time budget has not started.
   private async routineDone(service: WebService, cancel: AbortSignal): Promise<boolean> {
@@ -873,7 +875,9 @@ export class Bot {
       };
       try {
         if (!(await this.routineDone("browser", controller.signal))) return;
-        held = this.takeHold("browser", (this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs) + HOLD_MARGIN_MS);
+        // A failed renewal keeps the hold already owned; with none at all the question does not start beside a routine's run.
+        held = this.takeHold("browser", (this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs) + HOLD_MARGIN_MS) ?? held;
+        if (held === undefined) throw new Error("I could not reserve the browser just now, so I did not look it up. Ask again in a moment");
         startDeadline();
         const out = await research(
           {

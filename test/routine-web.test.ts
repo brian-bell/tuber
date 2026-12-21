@@ -310,6 +310,34 @@ test("a run that began before the owner deleted or edited its routine does not b
   }
 });
 
+test("a routine the owner deleted, edited or already had sent while an earlier one was running is not started from the stale plan", async () => {
+  for (const change of ["delete", "edit", "served"] as const) {
+    const w = world();
+    const first = w.store.briefings().find((def) => def.name === "weather")!;
+    w.store.saveBriefing({ ...first, name: "second", title: "Second" });
+    const original = w.deps.web!.lookup!;
+    let calls = 0;
+    w.deps.web!.lookup = {
+      ...original,
+      search: async (query, signal) => {
+        if (++calls === 1) {
+          if (change === "delete") w.store.deleteBriefing("second");
+          else if (change === "edit") w.store.saveBriefing({ ...w.store.briefings().find((def) => def.name === "second")!, prompt: "Remind me to bring an umbrella", scope: "Remind me to bring an umbrella" });
+          else w.store.setSlot("second", "2026-12-18", "sent", 1, FRIDAY.toISOString());
+        }
+        return original.search(query, signal);
+      },
+    };
+    const tally = new Tally();
+    await runDue(w.deps, plan(w.store, FRIDAY), tally);
+    assert.equal(w.chat.sent.length, 1, change);
+    assert.deepEqual([calls, w.searched.length, w.written], [1, 1, []], change);
+    assert.equal(w.store.slot("weather", "2026-12-18")?.state, "sent", change);
+    assert.equal(w.store.slot("second", "2026-12-18")?.state, change === "served" ? "sent" : undefined, change);
+    assert.equal(w.store.slot("second", "2026-12-18")?.attempts, change === "served" ? 1 : undefined, change);
+  }
+});
+
 test("a write for a routine is made only while the routine is the one the run began with, even when another connection replaced it", () => {
   // The bot and the timer are separate processes: the check and the write are one transaction on the shared file.
   const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
@@ -347,6 +375,38 @@ test("a public overflow whose statements carry no numbers keeps every source, on
   const rendered = renderLookup(newBriefing({ name: "w", days: [5], time: "15:00", prompt: WEATHER, sources: [], today: "2026-12-17" }), `Claim [1]. ${"x".repeat(5000)}\n\nSources:\n[1] Page — https://example.org/p1`, FRIDAY, ["Public search: \"x\""], false);
   assert.equal(rendered.fit, false);
   assert.doesNotMatch(rendered.entry.lead, /Claim/);
+});
+
+test("a public lookup with eight long source entries is delivered as one message in checked mode and in metadata mode, with every source it lists, never cut", async () => {
+  const urls = Array.from({ length: 8 }, (_, i) => (i === 0 ? NWS : `https://site${i}.example.org/forecast`));
+  const eight = (w: World) => {
+    const lookup = w.deps.web!.lookup!;
+    w.deps.web!.lookup = {
+      ...lookup,
+      search: async (query) => (w.searched.push(query), urls.map((url) => ({ url }))),
+      page: async (url) => (w.opened.push(url), { url, body: url === NWS ? NWS_HTML : `<html><head><title>${"long title ".repeat(60)}</title></head><body><p>${"The forecast for Boston today is fair with light winds and no rain expected. ".repeat(8)}</p></body></html>`, contentType: "text/html", status: 200 }),
+    };
+  };
+  // Checked mode: only the page the statement cites is listed, so the answer fits whole.
+  const checked = world();
+  eight(checked);
+  await runIt(checked);
+  assert.equal(checked.chat.sent.length, 1);
+  const text = checked.chat.sent[0]!.text;
+  assert.ok(text.length <= 4096, String(text.length));
+  assert.match(text, /Boston Logan is Fair at 44°F\. \[1\]/);
+  assert.match(text, /\[1\] .*forecast\.weather\.gov/);
+
+  // Metadata mode lists every page opened with its title, which research shortens, so what real pages give always fits and loses no entry.
+  const metadata = world({ TUBER_SEARCH_EVIDENCE: "metadata" });
+  eight(metadata);
+  await runIt(metadata);
+  assert.equal(metadata.chat.sent.length, 1);
+  const listed = metadata.chat.sent[0]!.text;
+  assert.ok(listed.length <= 4096, String(listed.length));
+  assert.deepEqual([...listed.matchAll(/^\[(\d+)\] /gm)].map((one) => one[1]), ["1", "2", "3"]);
+  assert.match(listed, /https:\/\/site2\.example\.org\/forecast$/);
+  assert.equal(metadata.store.slot("weather", "2026-12-18")?.state, "sent");
 });
 
 test("a one-off routine replaced while its run is in progress is neither marked sent nor switched off by the run it replaced", async () => {
@@ -389,8 +449,16 @@ test("only what code wrote from the run is kept for later questions: no sentence
   assert.doesNotMatch(lead, /Fair at 44/);
 });
 
+test("a prompt that says not to open its link is not looked up at all, even when the chooser would search and a result could be that page", async () => {
+  const w = world({}, "Look up the opening hours of the Louvre. Do not open https://example.org/guide.");
+  w.deps.web!.choose = async () => ({ look: true, words: "Louvre opening hours" });
+  await runIt(w);
+  assert.deepEqual([w.opened, w.searched], [[], []]);
+  assert.match(w.chat.sent[0]!.text, /did not do: the prompt says not to open its link/);
+});
+
 test("a link mentioned in a reminder, or one the prompt says not to open, is not opened", async () => {
-  for (const prompt of ["Remind me to read https://example.org/long-article this weekend", "Remind me about https://example.org/x but do not open it", "Can you remind me to read https://example.org/guide this weekend?", "What is on my list? Remind me to read https://example.org/guide this weekend", "What time does the Louvre open today? My notes are at https://example.org/guide", "What time does the Louvre open today (my notes are at https://example.org/guide)?", "What does https://example.org/guide say about the Louvre? Do not open it."]) {
+  for (const prompt of ["Remind me to read https://example.org/long-article this weekend", "Remind me about https://example.org/x but do not open it", "Can you remind me to read https://example.org/guide this weekend?", "What is on my list? Remind me to read https://example.org/guide this weekend", "What time does the Louvre open today? My notes are at https://example.org/guide", "What time does the Louvre open today (my notes are at https://example.org/guide)?", "What does https://example.org/guide say about the Louvre? Do not open it.", "What time does the Louvre open today — unrelated notes: https://example.org/guide?"]) {
     const w = world({}, prompt);
     w.deps.web!.choose = async () => ({ look: false, words: "" });
     await runIt(w);

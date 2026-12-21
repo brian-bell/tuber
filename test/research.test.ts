@@ -511,9 +511,9 @@ test("a typed lookup does not wait for a routine that holds only the 30-day engi
   await say(w, "what does the GitHub status site say?");
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.deepEqual(w.searched.length, 1, "the lookup went ahead while the engine was held");
-  assert.ok("token" in w.store.holdWeb("engine", "routine", NOW + 400_000, 240_000), "the question holds the browser, not the engine");
-  assert.deepEqual(w.store.holdWeb("browser", "routine", NOW, 240_000), { blocker: "chat" });
   w.store.releaseWeb("engine", "routine", "token" in routine ? routine.token : "");
+  assert.ok("token" in w.store.holdWeb("engine", "routine", NOW + 1, 240_000), "the question holds the browser, not the engine");
+  assert.deepEqual(w.store.holdWeb("browser", "routine", NOW, 240_000), { blocker: "chat" });
   await say(w, "/new");
   await w.bot.idle();
 });
@@ -563,7 +563,7 @@ test("once a lookup is past its wait its hold is renewed to cover the lookup and
   await w.bot.idle();
 });
 
-test("a failed write of the hold does not leave a lookup that cannot run: the question is still answered and later ones are not refused", async () => {
+test("a question whose hold cannot be written at all is not looked up beside a routine, says so, and does not wedge later ones", async () => {
   const w = world();
   const original = w.store.holdWeb.bind(w.store);
   let failing = true;
@@ -574,13 +574,35 @@ test("a failed write of the hold does not leave a lookup that cannot run: the qu
   w.chooser.answer = () => JSON.stringify({ look: true, words: "Boston weather" });
   await say(w, "what is the weather in Boston right now?");
   await w.bot.idle();
-  assert.ok(w.chat.sent.some((message) => /\[1\]|retrieved/.test(message.text)), w.chat.texts.at(-1));
+  assert.deepEqual(w.searched, []);
+  assert.match(w.chat.texts.at(-1)!, /could not reserve the browser just now.*Ask again/);
   failing = false;
   const sent = w.chat.sent.length;
   await say(w, "what is the weather in Boston right now?");
   await w.bot.idle();
   assert.ok(w.chat.sent.length > sent);
-  assert.doesNotMatch(w.chat.texts.at(-1)!, /already|in progress/i);
+  assert.doesNotMatch(w.chat.texts.at(-1)!, /already|in progress|could not reserve/i);
+});
+
+test("when only the renewal of a question's hold fails, the hold it owns stays valid through the lookup and is released at its end", async () => {
+  const w = world();
+  const original = w.store.holdWeb.bind(w.store);
+  let calls = 0;
+  (w.store as { holdWeb: unknown }).holdWeb = (...args: Parameters<typeof original>) => {
+    if ((args[1] as string) === "chat" && ++calls === 2) throw new Error("database is locked");
+    return original(...args);
+  };
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  w.reader.hold = true;
+  await say(w, "what does the GitHub status site say?");
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(calls, 2, "the renewal was tried");
+  assert.deepEqual(original("browser", "routine", NOW + 1, 240_000), { blocker: "chat" }, "the first hold still protects the running lookup");
+  await say(w, "/new");
+  await w.bot.idle();
+  assert.equal(w.store.setting("web_browser_chat_until"), "0");
 });
 
 test("a question about the weather is searched with its own public words, the page is read, and the answer links its source with when it was fetched", async () => {

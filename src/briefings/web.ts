@@ -65,7 +65,10 @@ export function pageAsked(prompt: string): string | undefined {
   if (!link) return undefined;
   // Only the sentence that holds the link can ask about it: another sentence's question is about something else.
   const sentence = prompt.split(/(?<=[.?!])\s+/).find((one) => one.includes(link)) ?? prompt;
-  const beside = sentence.replace(link, " ").replace(/\s+/g, " ").trim();
+  // Within it, the clause (cut at a dash, semicolon or comma) that holds the link must itself ask about it: a question before an aside
+  // such as "— my notes: <link>" is about something else.
+  const clause = sentence.split(/\s[—–-]\s|[;,—–]\s*/).find((one) => one.includes(link)) ?? sentence;
+  const beside = clause.replace(link, " ").replace(/\s+/g, " ").trim();
   // A link in brackets is an aside, and an instruction not to open it holds wherever in the prompt it stands.
   const at = sentence.indexOf(link);
   const aside = sentence.lastIndexOf("(", at) > sentence.lastIndexOf(")", at);
@@ -98,6 +101,8 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
       ledger.releaseWeb("engine", "routine", held.token);
     }
   }
+  // An instruction not to open the link also keeps a search from opening it as a result: nothing is looked up.
+  if (extractUrls(prompt).length > 0 && NOT_OPEN.test(prompt)) return cannot("the prompt says not to open its link");
   if (web.searchBlocked || !web.choose || !web.lookup) return cannot(web.searchBlocked ?? "search is not set up");
 
   const url = pageAsked(prompt);

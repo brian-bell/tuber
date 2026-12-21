@@ -15,6 +15,9 @@ import { readJob } from "../src/record.js";
 import { FakeChat, config, ledger, Library, OWNER } from "./fakes.js";
 import { calls, says } from "./models.js";
 import { fixture } from "./sources.js";
+import { fixture as recorded } from "./recorded.js";
+import type { Search } from "../src/research/brave.js";
+import type { Page } from "../src/repair/browser.js";
 
 // Intent: the approved plan for tuber's scheduled technical briefings, piece 2
 // (run, look up and change the briefings from Telegram), as the routines plan (TUBE-123)
@@ -56,7 +59,7 @@ const ROUTES: [string, (init?: RequestInit) => Response][] = [
 ];
 const addresses: Record<string, string[]> = { "feeds.example.org": ["93.184.216.34"], "intranet.example.org": ["10.0.0.5"] };
 
-function setup(model: MockLanguageModelV4 = new MockLanguageModelV4()) {
+function setup(model: MockLanguageModelV4 = new MockLanguageModelV4(), extra: { env?: NodeJS.ProcessEnv; search?: Search; researchPage?: (url: string) => Promise<Page> } = {}) {
   const requested: string[] = [];
   const web: typeof fetch = async (input, init) => {
     const url = String(input);
@@ -66,8 +69,8 @@ function setup(model: MockLanguageModelV4 = new MockLanguageModelV4()) {
   };
   const chat = new FakeChat();
   const store = ledger();
-  store.recordCheck("anthropic/claude-opus-5.5", checkKey(config(), parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
-  const settings = config();
+  store.recordCheck("anthropic/claude-opus-5.5", checkKey(config(extra.env), parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
+  const settings = config(extra.env);
   const library = new Library();
   const bot = new Bot({
     config: settings,
@@ -78,7 +81,7 @@ function setup(model: MockLanguageModelV4 = new MockLanguageModelV4()) {
     ledger: store,
     ownerId: OWNER,
     modelFor: () => ({ model, reasoning: "low" }),
-    web: { fetch: web, resolve: async (host) => addresses[host] ?? ["93.184.216.34"] },
+    web: { fetch: web, resolve: async (host) => addresses[host] ?? ["93.184.216.34"], ...(extra.search ? { search: extra.search } : {}), ...(extra.researchPage ? { researchPage: extra.researchPage } : {}) },
     now: () => WEDNESDAY,
   });
   const say = async (text: string) => {
@@ -537,4 +540,34 @@ test("the same /routine run typed by the owner is the owner's word: it reaches t
   await say("/routine run stretch");
   await bot.idle();
   assert.ok(chat.sent.some((message) => /asks for something to be looked up, which I did not do/.test(message.text)), chat.texts.join("\n"));
+});
+
+test("with search on, the owner's typed /routine run makes the routine's lookup and spends from the routines' share, and the same command forwarded makes none", async () => {
+  const NWS = "https://forecast.weather.gov/MapClick.php?lat=42.36&lon=-71.06";
+  const model = () =>
+    new MockLanguageModelV4({
+      doGenerate: async ({ prompt }) => (JSON.stringify(prompt[0]).includes("Decide whether a public web page") ? says(JSON.stringify({ look: true, words: "Boston weather" })) : says("Stretch.")),
+    });
+  const setupWith = () => {
+    const searched: string[] = [];
+    const opened: string[] = [];
+    const world = setup(model(), {
+      env: { TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000", TUBER_SEARCH_EVIDENCE: "metadata" },
+      search: async (query) => (searched.push(query), [{ url: NWS }]),
+      researchPage: async (url) => (opened.push(url), { url, body: recorded("research/nws-boston.html"), contentType: "text/html", status: 200 }),
+    });
+    world.store.saveBriefing({ name: "stretch", title: "Stretch", days: [3], time: "07:00", enabled: true, prompt: "What is the weather in Boston today?", scope: "weather", created: "2026-12-01", sources: [] });
+    return { ...world, searched, opened };
+  };
+  const typed = setupWith();
+  await typed.say("/routine run stretch");
+  await typed.bot.idle();
+  assert.deepEqual([typed.searched, typed.opened], [["Boston weather"], [NWS]], typed.chat.texts.join(" | "));
+  assert.equal(typed.store.routineSearchesUsed(WEDNESDAY, 30 * 24 * 3_600_000), 1);
+  assert.ok(typed.chat.sent.some((message) => /forecast\.weather\.gov/.test(message.text)), typed.chat.texts.join("\n"));
+
+  const forwarded = setupWith();
+  await forwarded.forwarded("/routine run stretch");
+  await forwarded.bot.idle();
+  assert.deepEqual([forwarded.searched, forwarded.opened, forwarded.store.routineSearchesUsed(WEDNESDAY, 30 * 24 * 3_600_000)], [[], [], 0]);
 });

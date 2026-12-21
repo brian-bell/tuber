@@ -145,16 +145,15 @@ export function renderPlain(def: BriefingDef, text: string, now: Date): Rendered
   };
 }
 
-// A web run's words, sent whole as plain text: Telegram's own line splitting keeps its sources and every link, which a cut to one
-// message would remove. What is kept for later questions is only what code wrote from the run (`facts`: query, titles, dates, links);
-// the model's own sentences are never kept, and a one-line refusal, which code wrote, is.
+// A web run's words, as plain text. What is kept for later questions is only what code wrote from the run (`facts`: query, titles,
+// dates, links); the model's own sentences are never kept, and a one-line refusal, which code wrote, is.
 const ONE_MESSAGE = 4096;
 export const NO_FIT = "The checked answer was too long to send in one message, so I sent none of it.";
 
-// A web answer goes out as one message that stands alone, so a failed send cannot leave the owner with a heading and no answer, and a
-// retry cannot repeat the research. When it would pass the limit, whole statements (each with its link lines) are left out from the end
-// with a line saying so, and a numbered source is dropped only when no kept statement cites it. A first statement that cannot fit
-// alone is never cut at a word, which could change what a checked claim says: no answer is sent, and the notice says so.
+// A web answer goes out as one message that stands alone, so no part of it can arrive without its sources and a send that fails leaves
+// nothing half delivered (a later poll runs the research again). When it would pass the limit, whole statements (each with its link
+// lines) are left out from the end with a line saying so, and a numbered source is dropped only when no kept statement cites it. A first
+// statement that cannot fit alone is never cut at a word, which could change what a checked claim says: the notice says none was sent.
 export function fitOneMessage(head: string, text: string, limit = ONE_MESSAGE): string {
   const whole = `${head}\n\n${text}`;
   if (whole.length <= limit) return whole;
