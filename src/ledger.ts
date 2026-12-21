@@ -45,7 +45,7 @@ export interface SourceStatus {
 export interface BriefingSnapshot {
   chatId: number;
   messageId: number;
-  // The bot, chat, provider and settings epoch the briefing was made under (chat/scope.ts).
+  // The bot, chat, gateway and settings epoch the briefing was made under (chat/scope.ts).
   provider: string;
   name: string;
   title: string;
@@ -239,7 +239,7 @@ export class Ledger {
   // One delivery is one row, keyed by the first message it was sent as; the snapshot lists every
   // message of it, which is how a reply to any of them finds it. Keeps the newest
   // SNAPSHOT_KEEP deliveries, none older than SNAPSHOT_DAYS. The key holds the
-  // scope, so another bot's or provider's entry with the same number is never replaced.
+  // scope, so another bot's or gateway's entry with the same number is never replaced.
   addSnapshot(snapshot: BriefingSnapshot): void {
     this.db
       .prepare("INSERT OR REPLACE INTO briefing_snapshots (chat_id, message_id, provider, name, sent_at, snapshot) VALUES (?, ?, ?, ?, ?, ?)")
@@ -263,13 +263,27 @@ export class Ledger {
       .map((row) => JSON.parse(String(row.snapshot)) as BriefingSnapshot);
   }
 
-  // The conversation is kept for one provider identity: the provider, and for an owner's
-  // own server which server. When it changes (by the chat, by setup, or in the
+  // The conversation is kept for one gateway identity. When it changes (by the chat, by setup, or in the
   // configuration between runs) what was kept goes and the epoch moves, in one step, so
   // switching back never brings it back.
   reconcileChat(identity: string): void {
     const held = this.setting("chat_identity");
     if (held === identity) return;
+    // Before company isolation was dropped the identity was company@gateway. The same gateway under
+    // that form is the same conversation, so its turns and briefing index move to the new key.
+    if (held?.replace(/^[a-z0-9-]+@/, "") === identity && held !== identity) {
+      this.db.exec("BEGIN");
+      try {
+        this.db.prepare("UPDATE chat_scope SET provider = REPLACE(provider, ?, ?)").run(held, identity);
+        this.db.prepare("UPDATE briefing_snapshots SET provider = REPLACE(provider, ?, ?)").run(held, identity);
+        this.db.prepare("UPDATE settings SET value = ? WHERE name = 'chat_identity'").run(identity);
+        this.db.exec("COMMIT");
+      } catch (err) {
+        this.db.exec("ROLLBACK");
+        throw err;
+      }
+      return;
+    }
     this.db.exec("BEGIN");
     try {
       if (held !== undefined) {

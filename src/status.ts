@@ -24,6 +24,7 @@ export function modelLine(config: Config, ledger: Ledger): string {
   const spec = parseSpec(id);
   if (!spec) return `${id} (not a model setting)`;
   if (!hasKey(config)) return `${spec.id} (no gateway token)`;
+  if (spec.auto && config.trial) return `${spec.id} (not used in a paid trial)`;
   const passed = checkResult(config, ledger, spec);
   const state = passed === undefined ? "not checked" : passed ? "checked" : "failed its check";
   if (!spec.auto) return `${spec.id} (${state})`;

@@ -15,7 +15,7 @@ const NEEDS_CHOICE = 3;
 
 function usable(config: Config, wanted: string): ModelSpec | null {
   const spec = parseSpec(wanted);
-  return spec && hasKey(config) ? spec : null;
+  return spec && hasKey(config) && !(spec.auto && config.trial) ? spec : null;
 }
 
 // The configured default, then each company's own default, in the order status lists them.

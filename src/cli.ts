@@ -242,7 +242,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       if (!spec) throw new Error(`not a company/model setting: ${argument}`);
       if (spec.auto && config.trial) throw new Error("Auto Router is not used in a paid trial");
       const { passed, results, usage } = spec.auto
-        ? await runPoolChecks(config, ledger, spec, (member) => makeModel(config, ledger, member), true)
+        ? await runPoolChecks(config, ledger, spec, (member) => runChecks(config, makeModel(config, ledger, member), member, ledger), true)
         : await runChecks(config, makeModel(config, ledger, spec), spec, ledger);
       for (const result of results) console.log(`${result.passed ? "pass" : "FAIL"}  ${result.message}  ->  ${result.detail}`);
       console.log(`${spec.id}: ${passed ? "passed" : "failed"} (${usage.input} tokens in, ${usage.output} out)`);

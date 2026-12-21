@@ -1,7 +1,7 @@
 // What the chat remembers between messages: the exchanges (what was said, word for word),
 // each marked with the briefing it replied to or named, if any, so "the digest" keeps
-// meaning the one the conversation last picked. Scoped to one bot, chat and provider
-// identity, and nothing is read across a provider change. On disk they live in the
+// meaning the one the conversation last picked. Scoped to one bot, chat and gateway
+// identity, and nothing is read across a change of gateway; a change of model, even of company, keeps it. On disk they live in the
 // ledger's file; in RAM mode they live in a database that goes with the process.
 import { DatabaseSync } from "node:sqlite";
 
@@ -34,7 +34,7 @@ export interface Turn {
   subject: string | null;
 }
 
-// What a slow answer must still match when it is written: nothing may be kept after /new or a provider change.
+// What a slow answer must still match when it is written: nothing may be kept after /new or a change of gateway.
 export interface Guard {
   epoch: number;
   scope: string;
@@ -60,7 +60,7 @@ export class ChatMemory {
     return this.cleared;
   }
 
-  // Everything kept belongs to one bot, chat and provider, named by `key`. Asked
+  // Everything kept belongs to one bot, chat and gateway, named by `key`. Asked
   // for another, the old one's turns are gone for good: switching back does not
   // bring them back.
   scope(key: string): void {
@@ -70,7 +70,7 @@ export class ChatMemory {
     this.db.prepare("INSERT INTO chat_scope (id, provider) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET provider = excluded.provider").run(key);
   }
 
-  // /new, and a provider change: no turn survives.
+  // /new, and a change of gateway: no turn survives.
   clear(): void {
     this.cleared++;
     this.db.exec("DELETE FROM chat_turns;");
@@ -102,7 +102,7 @@ export class ChatMemory {
   }
 
   // A completed exchange: written only once the reply is sent, so its number is known. With a guard,
-  // it is dropped when /new or a provider change came while it was being answered.
+  // it is dropped when /new or a change of gateway came while it was being answered.
   record(chatId: number, turn: Omit<Turn, "id" | "subject"> & { subject?: string | null }, guard?: Guard): void {
     if (guard) {
       const held = this.db.prepare("SELECT provider FROM chat_scope WHERE id = 1").get();

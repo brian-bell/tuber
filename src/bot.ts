@@ -60,7 +60,7 @@ status: how I am doing
 sweep: take the newsletters out of your Gmail inbox now
 skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
 keep: whose mail is always imported; keep add <sender>, keep remove <sender>
-model: which model reads your messages; model <company/model> changes it
+model: which model reads your messages; model <company/model> changes it; model auto, or model <company>/auto, lets Cloudflare's Auto Router pick among the models that passed their check
 /last30days <topic>: what happened with a topic in the last 30 days, from Reddit, Hacker News, GitHub, Polymarket, news and YouTube, with a link for each point; or ask in words, like "what happened with Home Assistant in the last 30 days?"
 /skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
 /build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>, /build diff <id>; where publishing is on, /build publish <id> <start of its digest> opens one draft pull request
@@ -137,7 +137,7 @@ export class Bot {
   // Recent exchanges; see chat/memory.ts.
   private readonly memory: ChatMemory;
   // The question back "Which briefing do you mean?" waits here for the very next message, which takes it.
-  // Its scope is the conversation it was put in, so a provider change in between leaves it unanswered.
+  // Its scope is the conversation it was put in, so a change of gateway in between leaves it unanswered.
   private waiting: Waiting | undefined;
   // The ledger's own conversation store, which expiry and /new reach whatever the memory setting is.
   private readonly disk: ChatMemory;
@@ -189,9 +189,10 @@ export class Bot {
     return (this.deps.now ?? Date.now)();
   }
 
-  private model(spec: ModelSpec): Model {
+  // A call made for the conversation held now uses its session id; any other job gets one of its own.
+  private model(spec: ModelSpec, conversation = false): Model {
     if (this.deps.modelFor) return this.deps.modelFor(spec);
-    return makeModel(this.deps.config, this.deps.ledger, spec);
+    return makeModel(this.deps.config, this.deps.ledger, spec, conversation ? this.deps.ledger.chatSession() : undefined);
   }
 
   private agentDeps(typed: boolean): AgentDeps {
@@ -426,6 +427,8 @@ export class Bot {
     if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel" || command.action === "publish")) command = { kind: "build", action: "forwarded" };
     if (!typed && command.kind === "brief" && !["list", "show", "log", "usage"].includes(command.brief.action)) command = { kind: "brief", brief: { action: "forwarded" } };
     if (!typed && command.kind === "delete") command = { kind: "delete", id: command.id, typed: false };
+    // A change of model can widen who reads the conversation so far, so only the owner's own typed words make one.
+    if (!typed && command.kind === "model" && command.spec) command = { kind: "free", text: textOf(message), typed: false };
     if (!typed && command.kind === "new") command = { kind: "free", text: textOf(message), typed: false };
     if (!typed && command.kind === "last30") command = { kind: "last30", text: command.text, typed: false };
     if (!typed && command.kind === "free") command = { kind: "free", text: command.text, typed: false };
@@ -559,7 +562,7 @@ export class Bot {
     if (pageQuestion && this.lookup) return routed("lookup", { text: "I am still looking something up for you. Ask again once it answers." });
     if (!pageQuestion && isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
       const facts: string[] = [];
-      const done = await runTurn(this.model(spec), this.agentDeps(typed), text, facts, !mayAct(text, this.briefings.defs().map((def) => def.name)));
+      const done = await runTurn(this.model(spec, true), this.agentDeps(typed), text, facts, !mayAct(text, this.briefings.defs().map((def) => def.name)));
       if (done !== undefined) return routed("tools", { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) });
     }
     if (BROWSE_CAPABILITY.test(text)) return routed("chat", await this.converse(message, text, spec, scope, typed, waiting, guard));
@@ -620,7 +623,7 @@ export class Bot {
     }
     let selection: Awaited<ReturnType<typeof choose>> | undefined;
     try {
-      selection = await choose(this.model(spec), text, this.now, topic, bareLook ? basis?.user : undefined, AbortSignal.timeout(10_000));
+      selection = await choose(this.model(spec, true), text, this.now, topic, bareLook ? basis?.user : undefined, AbortSignal.timeout(10_000));
     } catch { /* The existing lookup rules remain the fallback. */ }
     if (!url && selection && !selection.look) return { chatReason: "" };
     if (!url && !selection) return undefined;
@@ -714,7 +717,7 @@ export class Bot {
         const out = await lastThirtyDays(
           {
             engine: this.deps.last30?.engine ?? engineClient(config.last30Socket, () => this.now),
-            ask: modelAsk(this.model(spec)),
+            ask: modelAsk(this.model(spec, true)),
             fetch: this.deps.last30?.fetch ?? this.deps.web?.fetch ?? fetch,
             google: this.deps.last30?.google ?? googleAuth(config),
             now: () => this.now,
@@ -726,7 +729,7 @@ export class Bot {
         reply = out.text;
         facts = out.facts;
       } catch (err) {
-        // Stopped by /new, a provider change or the service stopping: nothing is said.
+        // Stopped by /new, a change of gateway or the service stopping: nothing is said.
         if (!deadline.aborted && signal.aborted) return;
         reply = deadline.aborted ? "That took longer than 3 minutes, so I stopped it and have no answer." : `That failed: ${errorText(err)}`;
       }
@@ -793,7 +796,7 @@ export class Bot {
             page: web?.researchPage ?? browserFetch(config.browserPublicSocket),
             resolve: web?.resolve ?? resolveAll,
             reserve: () => (ledger.reserveSearch(this.now, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.windowMs) ? { ok: true } : { ok: false, freeAt: ledger.nextSearchFree(this.now, RESEARCH_LIMITS.windowMs) }),
-            read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec)) : undefined,
+            read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec, true)) : undefined,
             now: () => this.now,
             progress: async (query, searchNumber) => {
               if ((searchNumber > 1 || browse?.url) && this.holds(guard, chatId) && !signal.aborted) await this.deps.chat.sendMessage(chatId, `Looking up “${query}”.`, { plain: true, replyTo: message.message_id });
@@ -809,13 +812,13 @@ export class Bot {
         subject = out.subject;
         ended = out.ended;
       } catch (err) {
-        // Stopped by /new, a provider change or the service stopping: nothing is said.
+        // Stopped by /new, a change of gateway or the service stopping: nothing is said.
         if (!deadline.aborted && signal.aborted) return ending("dropped");
         if (deadline.aborted) ending("deadline");
         else ending("unanswered");
         reply = deadline.aborted ? "That lookup took longer than 90 seconds, so I stopped it and have no answer." : `That lookup failed: ${errorText(err)}`;
       }
-      // The conversation it began in is still the one: after /new or a provider change nothing is sent or kept.
+      // The conversation it began in is still the one: after /new or a change of gateway nothing is sent or kept.
       if (!this.holds(guard, chatId)) return ending("dropped");
       ending(ended.result);
       const sent = await this.deps.chat.sendMessage(chatId, reply, { plain: true, replyTo: message.message_id });
@@ -838,7 +841,7 @@ export class Bot {
     void done.finally(() => this.running.delete(done));
   }
 
-  // Whether the conversation a slow answer began in is still the one held: no /new since, and the same provider identity.
+  // Whether the conversation a slow answer began in is still the one held: no /new since, and the same gateway.
   private holds(guard: Guard, chatId: number): boolean {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
@@ -879,9 +882,9 @@ export class Bot {
     const web = !this.searching ? "off" : refused || !typed || privateMessageReason(said) ? "refused" : "offered";
     let reply: string;
     try {
-      reply = await chatTurn(this.model(spec), render(chosen), said, now, web);
+      reply = await chatTurn(this.model(spec, true), render(chosen), said, now, web);
     } catch (err) {
-      // No other provider is tried: which company sees the conversation is the owner's choice.
+      // Tuber tries no other model: the setting the owner chose is the only one asked (Auto Router picks inside its checked pool, by Cloudflare).
       return { text: `Model unavailable: ${errorText(err)}` };
     }
     if (!reply) return { text: "I have no answer for that." };
@@ -916,6 +919,7 @@ export class Bot {
     const spec = parseSpec(wanted);
     if (!spec) return `${wanted} is not a company/model setting.`;
     if (!hasKey(config)) return `There is no Cloudflare gateway token, so ${spec.id} is not offered.`;
+    if (spec.auto && config.trial) return `Auto Router is not used in a paid trial, so the model stays ${activeModel(config, ledger)}.`;
     if (!checkResult(config, ledger, spec)) {
       const { passed, results } = await this.qualify(spec);
       if (!passed) {
@@ -934,7 +938,8 @@ export class Bot {
     let running = this.qualifying.get(spec.id);
     if (!running) {
       const { config, ledger } = this.deps;
-      running = (async () => (spec.auto ? runPoolChecks(config, ledger, spec, (member) => this.model(member), false) : runChecks(config, this.model(spec), spec, ledger)))().finally(() =>
+      // A pool member is qualified as its own setting, so a member two settings share is paid for once.
+      running = (async () => (spec.auto ? runPoolChecks(config, ledger, spec, (member) => this.qualify(member), false) : runChecks(config, this.model(spec), spec, ledger)))().finally(() =>
         this.qualifying.delete(spec.id),
       );
       this.qualifying.set(spec.id, running);

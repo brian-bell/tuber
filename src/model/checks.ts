@@ -461,10 +461,12 @@ export async function runChecks(
   return { passed, results, usage };
 }
 
-// The recorded result for this model as it is set up now, if there is one. An Auto Router
-// setting has passed when any member of its pool has, and failed only when every member has.
+// The recorded result for this model as it is set up now, if there is one. An Auto Router setting
+// has passed when any member of its pool has, and failed only when every member has. A paid trial
+// never uses it, so there it has failed without a member being asked.
 export function checkResult(config: Config, ledger: Ledger, spec: ModelSpec): boolean | undefined {
   if (spec.auto) {
+    if (config.trial) return false;
     const results = poolOf(spec).map((member) => checkResult(config, ledger, member));
     if (results.includes(true)) return true;
     return results.every((result) => result === false) ? false : undefined;
@@ -475,14 +477,15 @@ export function checkResult(config: Config, ledger: Ledger, spec: ModelSpec): bo
 
 // The pool members of an Auto Router setting that passed their check: the only models it may use.
 export function checkedPool(config: Config, ledger: Ledger, spec: ModelSpec): ModelSpec[] {
-  return poolOf(spec).filter((member) => checkResult(config, ledger, member) === true);
+  return config.trial ? [] : poolOf(spec).filter((member) => checkResult(config, ledger, member) === true);
 }
 
 export interface PoolResult {
-  // Whether at least one pool member passed, which is what lets the setting be used.
+  // Whether a member passed: in this run for the members it checked, by its recorded result for the rest.
   passed: boolean;
   results: CaseResult[];
   usage: Usage;
+  // Each member the run checked, with that run's own verdict.
   members: { id: string; passed: boolean }[];
 }
 
@@ -492,19 +495,22 @@ export async function runPoolChecks(
   config: Config,
   ledger: Ledger,
   spec: ModelSpec,
-  modelOf: (member: ModelSpec) => Model,
+  qualify: (member: ModelSpec) => Promise<{ passed: boolean; results: CaseResult[]; usage: Usage }>,
   all: boolean,
-  now?: () => Date,
 ): Promise<PoolResult> {
   const out: PoolResult = { passed: false, results: [], usage: { input: 0, output: 0 }, members: [] };
   for (const member of poolOf(spec)) {
-    if (!all && checkResult(config, ledger, member) !== undefined) continue;
-    const run = await runChecks(config, modelOf(member), member, ledger, now);
+    const recorded = checkResult(config, ledger, member);
+    if (!all && recorded !== undefined) {
+      out.passed ||= recorded;
+      continue;
+    }
+    const run = await qualify(member);
     out.results.push(...run.results.map((result) => ({ ...result, message: `${member.id}: ${result.message}` })));
     out.usage.input += run.usage.input;
     out.usage.output += run.usage.output;
     out.members.push({ id: member.id, passed: run.passed });
+    out.passed ||= run.passed;
   }
-  out.passed = checkResult(config, ledger, spec) === true;
   return out;
 }

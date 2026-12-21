@@ -183,7 +183,7 @@ export async function runTurn(model: Model, deps: AgentDeps, text: string, facts
     if (outputs.length === 0) return said || "I have no tool for that.";
     return failures.length > 0 && said ? [...outputs, said].join("\n\n") : outputs.join("\n\n");
   } catch (err) {
-    // No other provider is tried: which company sees the titles is the owner's choice.
+    // Tuber tries no other model: the setting the owner chose is the only one asked.
     return [...outputs, `Model unavailable: ${errorText(err)}`].join("\n\n");
   }
 }

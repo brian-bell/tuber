@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { generateText } from "ai";
 import { parseCommand } from "../src/command.js";
-import { checkKey, checkResult, checkedPool, runPoolChecks } from "../src/model/checks.js";
+import { checkKey, checkResult, checkedPool, runChecks, runPoolChecks } from "../src/model/checks.js";
 import { makeModel } from "../src/model/make.js";
-import { AUTO_POOL, parseSpec, poolOf } from "../src/model/providers.js";
-import { modelLine } from "../src/status.js";
+import { parseSpec, poolOf } from "../src/model/providers.js";
+import { modelLine, usableModel } from "../src/status.js";
+import { captionModel } from "../src/sources/model.js";
 import { config, ledger } from "./fakes.js";
 import { MockLanguageModelV4 } from "ai/test";
 import { says } from "./models.js";
@@ -50,8 +51,12 @@ test("a setting is auto or company/auto, and a company outside Auto Router's lis
   assert.deepEqual(parseSpec("auto"), { provider: "any", model: "auto", id: "auto", auto: true });
   assert.deepEqual(parseSpec("anthropic/auto"), { provider: "anthropic", model: "auto", id: "anthropic/auto", auto: true });
   assert.equal(parseSpec("acme/auto"), null);
+  for (const inherited of ["constructor/auto", "toString/auto", "__proto__/auto", "constructor", "hasOwnProperty"]) assert.equal(parseSpec(inherited), null, inherited);
   assert.deepEqual(poolOf(parseSpec("anthropic/auto")!).map((spec) => spec.id), ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5"]);
-  assert.equal(poolOf(parseSpec("auto")!).length, Object.values(AUTO_POOL).flat().length);
+  assert.deepEqual(poolOf(parseSpec("auto")!).map((spec) => spec.id).sort(), [
+    "anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "deepseek-ai/deepseek-v4.1-flash-1017",
+    "google/gemini-4-neon", "openai/gpt-6-luna", "openai/gpt-6.2-sol", "xai/grok-4.7",
+  ]);
 });
 
 test("a request names cloudflare/auto, only the pool models that passed, their company, and a session id", async () => {
@@ -123,7 +128,7 @@ test("a session id stays through a conversation, differs between conversations, 
   assert.equal(store.chatSession(), first);
   assert.notEqual(store.renewChatSession(), first);
   assert.notEqual(store.chatSession(), first);
-  assert.doesNotMatch(store.chatSession(), /1001|\b\d{6,}\b/);
+  assert.match(store.chatSession(), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 });
 
 test("a paid trial refuses Auto Router before any request", async () => {
@@ -140,14 +145,77 @@ test("checking a setting checks each pool model alone and records each result", 
   const asked: string[] = [];
   const down = new MockLanguageModelV4({ doGenerate: async () => says("I cannot help.") });
 
-  const result = await runPoolChecks(settings, store, spec, (member) => (asked.push(member.id), { model: down, reasoning: "low" }), true);
+  const result = await runPoolChecks(settings, store, spec, (member) => (asked.push(member.id), runChecks(settings, { model: down, reasoning: "low" }, member, store)), true);
 
   assert.deepEqual(asked, ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5"]);
-  assert.deepEqual(result.members.map((member) => member.id), asked);
   assert.equal(result.passed, false);
-  for (const member of poolOf(spec)) assert.equal(checkResult(settings, store, member), false);
-  assert.equal(checkResult(settings, store, spec), false);
+  assert.deepEqual([...new Set(result.results.map((item) => item.message.split(": ")[0]))], asked);
+  assert.equal(result.results.filter((item) => item.message.startsWith("anthropic/claude-opus-5.5: ")).length > 0, true);
+  for (const id of asked) assert.equal(checkResult(settings, store, parseSpec(id)!), false);
   assert.deepEqual(checkedPool(settings, store, spec), []);
+});
+
+// Intent: a forced check reports what that run saw, so a transport failure is no pass because an older pass is recorded.
+test("a forced pool check does not pass on an earlier recorded pass when this run's request failed", async () => {
+  const store = ledger();
+  const settings = config();
+  const spec = parseSpec("anthropic/auto")!;
+  PASSED(store, "anthropic/claude-haiku-5.5", true);
+  const unreachable = new MockLanguageModelV4({ doGenerate: async () => { throw new Error("connection refused"); } });
+
+  const forced = await runPoolChecks(settings, store, spec, (member) => runChecks(settings, { model: unreachable, reasoning: "low" }, member, store), true);
+
+  assert.equal(forced.passed, false);
+  // The recorded pass still serves chat: a transient outage does not erase it.
+  assert.equal(checkResult(settings, store, parseSpec("anthropic/claude-haiku-5.5")!), true);
+});
+
+// Intent: a paid trial refuses Auto Router, before any qualification is paid for.
+test("in a paid trial an Auto Router setting is never ready, even with recorded passes", () => {
+  const store = ledger();
+  const trial = config({ TUBER_TRIAL: "on" });
+  PASSED(store, "anthropic/claude-haiku-5.5", true);
+  store.setSetting("model", "anthropic/auto");
+
+  assert.equal(checkResult(trial, store, parseSpec("anthropic/auto")!), false);
+  assert.deepEqual(checkedPool(trial, store, parseSpec("anthropic/auto")!), []);
+  assert.equal(usableModel(trial, store), null);
+  assert.equal(modelLine(trial, store), "anthropic/auto (not used in a paid trial)");
+  assert.notEqual(typeof captionModel(config(), store), "string");
+  assert.equal(typeof captionModel(trial, store), "string");
+});
+
+// Intent: one model setting serves every model call, captions included, and Auto Router's refusal of unchecked replies reaches them.
+test("the caption model of an Auto Router setting names the pool and refuses an unchecked reply", async () => {
+  const store = ledger();
+  PASSED(store, "anthropic/claude-haiku-5.5", true);
+  store.setSetting("model", "anthropic/auto");
+  const requests = gateway("anthropic/claude-opus-5.5");
+  const made = captionModel(config(), store);
+  assert.notEqual(typeof made, "string");
+  const { model, reasoning } = made as Exclude<typeof made, string>;
+
+  await assert.rejects(generateText({ model, prompt: "frames", maxOutputTokens: 100, reasoning, maxRetries: 0 }), /claude-opus-5\.5 answered/);
+
+  assert.equal(requests[0]!.headers.get("cf-aig-allowed-models"), "anthropic/claude-haiku-5.5");
+});
+
+// Intent: restarting after the upgrade keeps what was said and the briefings sent, as every restart does.
+test("an identity from before company isolation was dropped moves to the gateway's, keeping turns and briefing index", () => {
+  const store = ledger();
+  const gatewayKey = "0123456789abcdef0123456789abcdef/tuber";
+  store.reconcileChat(`anthropic@${gatewayKey}`);
+  store.database.prepare("INSERT INTO chat_scope (id, provider) VALUES (1, ?)").run(`bot/1/anthropic@${gatewayKey}/3`);
+  store.database.prepare("INSERT INTO chat_turns (chat_id, snapshot, user_message, reply_message, user_text, reply_text, at) VALUES (1, NULL, 1, 2, 'hi', 'hello', 5)").run();
+  store.addSnapshot({ chatId: 1, messageId: 9, provider: `bot/1/anthropic@${gatewayKey}/3`, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [], sources: [] });
+
+  store.reconcileChat(gatewayKey);
+
+  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 1);
+  assert.equal(store.database.prepare("SELECT provider FROM chat_scope").get()!.provider, `bot/1/${gatewayKey}/3`);
+  assert.equal(store.snapshots(1, `bot/1/${gatewayKey}/3`, "2000-01-01T00:00:00Z").length, 1);
+  store.reconcileChat("another/gateway");
+  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
 });
 
 test("a setting is unchecked until a pool model has a result, usable when one passed, failed when all failed", () => {

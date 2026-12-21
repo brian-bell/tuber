@@ -22,7 +22,7 @@ export const PROVIDERS = Object.keys(DEFAULT_MODELS);
 // How the gateway names a company in cf-aig-allowed-providers when it differs from the
 // company in the catalog id.
 const GATEWAY_PROVIDER: Record<string, string> = { google: "google-ai-studio", "deepseek-ai": "workers-ai" };
-const gatewayProvider = (company: string): string => GATEWAY_PROVIDER[company] ?? company;
+const gatewayProvider = (company: string): string => (Object.hasOwn(GATEWAY_PROVIDER, company) ? GATEWAY_PROVIDER[company]! : company);
 
 // The models Cloudflare's Auto Router picks from, as its docs list them (read 2026-12-20), by company.
 // Auto Router may change its own pool; Tuber sends only the members that passed its check, so a new
@@ -51,7 +51,7 @@ export interface ModelSpec {
 // The pool a setting names, each member a spec of its own to be checked alone.
 export function poolOf(spec: ModelSpec): ModelSpec[] {
   const companies = spec.provider === ANY_COMPANY ? Object.keys(AUTO_POOL) : [spec.provider];
-  return companies.flatMap((company) => (AUTO_POOL[company] ?? []).map((model) => ({ provider: company, model, id: `${company}/${model}` })));
+  return companies.flatMap((company) => (Object.hasOwn(AUTO_POOL, company) ? AUTO_POOL[company]! : []).map((model) => ({ provider: company, model, id: `${company}/${model}` })));
 }
 
 // A catalog id is company/model. An older setting, company:model with the model's version
@@ -65,10 +65,10 @@ export function parseSpec(spec: string): ModelSpec | null {
   const cut = legacy ? colon : slash;
   const provider = (cut < 0 ? trimmed : trimmed.slice(0, cut)).toLowerCase();
   if (!COMPANY.test(provider)) return null;
-  let model = cut < 0 ? DEFAULT_MODELS[provider] : trimmed.slice(cut + 1);
+  let model = cut < 0 ? (Object.hasOwn(DEFAULT_MODELS, provider) ? DEFAULT_MODELS[provider] : undefined) : trimmed.slice(cut + 1);
   if (legacy && model) model = model.replace(/(?<=\d)-(?=\d)/g, ".");
   if (!model || !MODEL.test(model)) return null;
-  if (model === "auto") return provider in AUTO_POOL ? { provider, model, id: `${provider}/auto`, auto: true } : null;
+  if (model === "auto") return Object.hasOwn(AUTO_POOL, provider) ? { provider, model, id: `${provider}/auto`, auto: true } : null;
   return { provider, model, id: `${provider}/${model}` };
 }
 

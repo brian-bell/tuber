@@ -502,7 +502,7 @@ credits, which carry a 5 percent fee.
 
 Each request goes to `https://api.cloudflare.com/client/v4/accounts/<account>/ai/v1/chat/completions`
 with `cf-aig-gateway-id` naming the gateway, `cf-aig-allowed-providers` naming the
-model's own company so no other company's host answers, `cf-aig-max-attempts: 1` so the
+model's own company (for Auto Router, every checked pool company) so no other company's host answers, `cf-aig-max-attempts: 1` so the
 gateway never retries on another host, and `cf-aig-collect-log-payload: false` so the gateway
 logs the model, tokens, cost and time but not your words. Cloudflare sees every message
 sent to a model. A model is offered only when the gateway's account ID and token are set
@@ -526,7 +526,7 @@ the bot says so, and links still import.
 models, and `model auto` among every company's. Cloudflare's classifier reads each
 conversation, briefing excerpts included, to choose a model, so it is one more reader
 of every message, and Cloudflare, not Tuber, decides which pool member answers and may
-fall back to another inside the pool. The pool is written in `src/model/providers.ts`
+fall back to another inside the pool. A model Cloudflare picks that is outside the checked pool, such as a retired model's successor, has then received the request before Tuber refuses its reply. The pool is written in `src/model/providers.ts`
 from Cloudflare's Auto Router list (for Anthropic: `claude-haiku-5.5`, `claude-sonnet-5.5`
 and `claude-opus-5.5`). `tuber-run check anthropic/auto` checks each pool model alone
 and records each result; a request names only the ones that passed in

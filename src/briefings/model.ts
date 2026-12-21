@@ -1,5 +1,5 @@
 // Which model writes a briefing: the active one, only when it has passed its check,
-// and never in a trial; the dated list goes out instead. No other provider is tried.
+// and never in a trial; the dated list goes out instead. Tuber tries no other model.
 import type { Config } from "../config.js";
 import type { Ledger } from "../ledger.js";
 import type { Model, ModelSpec } from "../model/providers.js";
@@ -16,7 +16,7 @@ export function briefingWriter(config: Config, ledger: Ledger, make: (spec: Mode
   return { write: modelWriter(make(spec)) };
 }
 
-// The key a briefing sent to this chat is kept under: the provider the chat talks to now,
+// The key a briefing sent to this chat is kept under: the gateway the chat talks to now,
 // whether or not a model is usable, so a list sent while none was still answers a question later.
 export function briefingScope(config: Config, ledger: Ledger, chatId: number): string {
   return chatScope(config, ledger, chatId);
