@@ -268,16 +268,28 @@ export class BriefingChat {
   // minutes, so it goes on beside the command queue and says so; a run that finds a question of the owner's in progress is not made.
   async run(name: string): Promise<string> {
     const def = this.def(name);
-    const job = recordRun(this.deps.statusDir, "briefings", (tally) => runNow(this.briefDeps(), def, tally));
+    // A run that waits for the browser is recorded as waiting, not as a failure.
+    let waited: Deferred | undefined;
+    const job = recordRun(this.deps.statusDir, "briefings", async (tally) => {
+      try {
+        return await runNow(this.briefDeps(), def, tally);
+      } catch (err) {
+        if (!(err instanceof Deferred)) throw err;
+        waited = err;
+        tally.add("waiting", `The ${def.title} routine is waiting: ${err.message}`);
+        return { lines: [...tally.status], counts: tally.counts, status: tally.status };
+      }
+    });
+    const said = (text: string) => this.deps.chat.sendMessage(this.deps.ownerId, text, { plain: true }).catch(() => undefined);
+    const wait = (err: Deferred) => `The ${def.title} routine was not run: ${err.blocker === "chat" ? "a lookup of yours is in progress" : "another routine's lookup is in progress"}. Ask again once it is done.`;
     if (def.sources.length > 0 || !this.deps.background) {
       await job;
-      return `Ran the ${def.title} routine.`;
+      return waited ? wait(waited) : `Ran the ${def.title} routine.`;
     }
     this.deps.background(
-      job.catch((err) =>
-        this.deps.chat
-          .sendMessage(this.deps.ownerId, err instanceof Deferred ? `The ${def.title} routine was not run: a lookup of yours is in progress. Ask again once it answers.` : `The ${def.title} routine could not be run: ${errorText(err)}`, { plain: true })
-          .catch(() => undefined),
+      job.then(
+        () => (waited ? said(wait(waited)) : undefined),
+        (err) => said(`The ${def.title} routine could not be run: ${errorText(err)}`),
       ),
     );
     return `Running the ${def.title} routine; it arrives here when it is done.`;

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Ledger } from "../src/ledger.js";
 import { stamp } from "../src/chat/context.js";
-import { splitMessage } from "../src/telegram.js";
+import { fitOneMessage } from "../src/briefings/render.js";
 import { MockLanguageModelV4 } from "ai/test";
 import { briefingWeb } from "../src/briefings/model.js";
 import { newBriefing } from "../src/briefings/edit.js";
@@ -255,51 +255,54 @@ test("a lookup that was refused or found nothing is recorded as not checked, and
   assert.match(good.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.note ?? "", /every statement checked/);
 });
 
-test("an answer longer than one Telegram message goes out in parts, each indexed, with its sources and every link whole", async () => {
-  // A 30-day answer whose written lead runs past one message; the engine's items give it links.
+test("an answer longer than one Telegram message is cut to one that stands alone: its cited link and sources stay, and the one sent id is the one indexed", async () => {
+  // Decision of the captain on the multipart card: the first message is a complete reply, so a failed later part cannot leave only headings.
   const w = world({}, THIRTY);
   longLead.text = "Home Assistant keeps shipping careful fixes for the people who run it at home. ".repeat(70);
-  // Telegram's own rule, at the boundary the real client has.
-  const send = w.chat.sendMessage.bind(w.chat);
-  w.chat.sendMessage = async (chatId, text, options = {}) => {
-    let last = 0;
-    for (const part of splitMessage(text)) {
-      assert.ok(part.length <= 4096);
-      last = await send(chatId, part, { ...options, ids: undefined });
-      options.ids?.push(last);
-    }
-    return last;
-  };
-  await runIt(w);
-  assert.ok(w.chat.sent.length >= 2, `${w.chat.sent.length} parts`);
-  assert.ok(w.chat.sent.every((part) => part.plain));
-  longLead.text = "";
-  const whole = w.chat.sent.map((part) => part.text).join("\n");
-  assert.ok(whole.includes("critical-security-update-in-home-assistant-2026-12-2"), "the cited link is kept");
-  assert.ok(whole.length > 4096);
-  assert.deepEqual(w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.ids, w.chat.sent.map((part) => part.messageId));
-});
-
-test("an answer whose later part fails to send is not sent again: the first part is the reply and the searches are not repeated", async () => {
-  // Decision of the captain on the multipart card: the first message is a complete reply.
-  const w = world({}, THIRTY);
-  longLead.text = "Home Assistant keeps shipping careful fixes for the people who run it at home. ".repeat(70);
-  const send = w.chat.sendMessage.bind(w.chat);
-  w.chat.sendMessage = async (chatId, text, options = {}) => {
-    const parts = splitMessage(text);
-    for (const [i, part] of parts.entries()) {
-      if (i === 1) throw new Error("Telegram refused the second part");
-      options.ids?.push(await send(chatId, part, { ...options, ids: undefined }));
-    }
-    return 0;
-  };
   await runIt(w);
   longLead.text = "";
   assert.equal(w.chat.sent.length, 1);
-  assert.equal(w.store.briefingLog("weather", "2026-12-01T00:00:00Z").length, 1);
-  assert.equal(w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.ids?.length, 1);
-  await runIt(w);
-  assert.equal(w.chat.sent.length, 1, "the slot is done; nothing is sent again");
+  const message = w.chat.sent[0]!;
+  assert.ok(message.text.length <= 4096, `${message.text.length} characters`);
+  assert.match(message.text, /^Weather — /);
+  assert.match(message.text, /Home Assistant 2026\.12\.2, a critical security update, came out in December\./);
+  assert.ok(message.text.includes("critical-security-update-in-home-assistant-2026-12-2"), message.text.slice(-700));
+  assert.match(message.text, /Read 12 Reddit, 12 Hacker News, 10 GitHub, 10 news, 10 YouTube items\.\s*Polymarket had nothing\.$/);
+  assert.deepEqual(w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.ids, [message.messageId]);
+});
+
+test("a shorter answer is sent as written, and statements are left out whole, from the end, with a line saying so", () => {
+  const head = "Weather — Fri, Dec 18";
+  const text = ["Lead sentence.", "  https://example.org/lead", "", `• one ${"a".repeat(80)}`, "  https://example.org/1", `• two ${"b".repeat(80)}`, "  https://example.org/2", "", "Sources: three pages"].join("\n");
+  assert.equal(fitOneMessage(head, text, 4096), `${head}\n\n${text}`);
+  const cut = fitOneMessage(head, text, 260);
+  assert.ok(cut.length <= 260, cut);
+  assert.match(cut, /Lead sentence\.\n  https:\/\/example\.org\/lead/);
+  assert.doesNotMatch(cut, /bbbb|example\.org\/2/);
+  assert.match(cut, /one a+\n  https:\/\/example\.org\/1/);
+  assert.match(cut, /1 more statement was left out to fit one message\./);
+  assert.match(cut, /Sources: three pages$/);
+});
+
+test("a run that began before the owner deleted or edited its routine does not bring back its history or undo the edit", async () => {
+  for (const change of ["delete", "edit"] as const) {
+    const w = world();
+    const original = w.deps.web!.lookup!;
+    w.deps.web!.lookup = {
+      ...original,
+      search: async (query, signal) => {
+        if (change === "delete") w.store.deleteBriefing("weather");
+        else w.store.saveBriefing({ ...w.store.briefings().find((def) => def.name === "weather")!, title: "Edited" });
+        return original.search(query, signal);
+      },
+    };
+    await runIt(w);
+    assert.equal(w.chat.sent.length, 1, change);
+    const log = w.store.briefingLog("weather", "2026-12-01T00:00:00Z");
+    const held = w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z");
+    if (change === "delete") assert.deepEqual([log.length, held.length, w.store.briefings().some((def) => def.name === "weather")], [0, 0, false]);
+    else assert.deepEqual([log.length, w.store.briefings().find((def) => def.name === "weather")!.title], [1, "Edited"]);
+  }
 });
 
 test("the live clock stamps the search, and the page's retrieval time in the answer is the moment it was opened", async () => {
@@ -322,7 +325,7 @@ test("only what code wrote from the run is kept for later questions: no sentence
 });
 
 test("a link mentioned in a reminder, or one the prompt says not to open, is not opened", async () => {
-  for (const prompt of ["Remind me to read https://example.org/long-article this weekend", "Remind me about https://example.org/x but do not open it"]) {
+  for (const prompt of ["Remind me to read https://example.org/long-article this weekend", "Remind me about https://example.org/x but do not open it", "Can you remind me to read https://example.org/guide this weekend?", "What is on my list? Remind me to read https://example.org/guide this weekend"]) {
     const w = world({}, prompt);
     w.deps.web!.choose = async () => ({ look: false, words: "" });
     await runIt(w);
@@ -336,29 +339,37 @@ test("a link mentioned in a reminder, or one the prompt says not to open, is not
 
 test("chat comes first: a routine's web run waits while a question is being looked up, keeps its attempts, and runs when it ends", async () => {
   const w = world();
-  w.store.holdWeb("chat", FRIDAY.getTime(), 3_600_000);
+  const chatHold = w.store.holdWeb("chat", FRIDAY.getTime(), 3_600_000);
   for (let poll = 0; poll < 5; poll++) await runIt(w).catch(() => undefined);
   assert.deepEqual([w.chat.sent.length, w.searched], [0, []]);
   assert.equal(w.store.slot("weather", "2026-12-18")?.attempts, 0);
   assert.equal(w.store.slot("weather", "2026-12-18")?.state, "trying");
-  w.store.releaseWeb("chat");
+  w.store.releaseWeb("chat", chatHold);
   await runIt(w);
   assert.equal(w.chat.sent.length, 1);
   assert.equal(w.store.slot("weather", "2026-12-18")?.state, "sent");
   // The routine's own hold is let go when it ends, so the next run is not kept waiting.
-  assert.equal(w.store.holdWeb("routine", FRIDAY.getTime(), 1000), true);
+  assert.ok(w.store.holdWeb("routine", FRIDAY.getTime(), 1000));
 });
 
-test("a question typed in chat is never kept waiting by a routine's hold, and a second routine waits for the first", () => {
+test("a second routine waits for the first, a question typed in chat takes the place, and a hold is let go only by the run that took it", () => {
   const store = ledger();
   const at = FRIDAY.getTime();
-  assert.equal(store.holdWeb("routine", at, 240_000), true);
-  assert.equal(store.holdWeb("routine", at + 1, 240_000), false);
-  assert.equal(store.holdWeb("chat", at + 1, 240_000), true);
-  store.releaseWeb("routine");
-  assert.equal(store.holdWeb("routine", at + 2, 240_000), false);
+  const first = store.holdWeb("routine", at, 240_000);
+  assert.ok(first);
+  assert.equal(store.holdWeb("routine", at + 1, 240_000), undefined);
+  assert.equal(store.webHolder(at + 1), "routine");
+  store.releaseWeb("routine", first);
+  const older = store.holdWeb("chat", at + 1, 240_000);
+  assert.equal(store.webHolder(at + 2), "chat");
+  // A newer question's hold, made while the older one was still ending, is not cleared by the older one's release.
+  const newer = store.holdWeb("chat", at + 2, 240_000);
+  store.releaseWeb("chat", older);
+  assert.equal(store.holdWeb("routine", at + 3, 240_000), undefined);
+  store.releaseWeb("chat", newer);
+  assert.ok(store.holdWeb("routine", at + 4, 240_000));
   // A hold whose process died lapses.
-  assert.equal(store.holdWeb("routine", at + 241_000, 240_000), true);
+  assert.ok(store.holdWeb("routine", at + 241_000, 240_000));
 });
 
 test("a run asked for in chat goes on beside the queue, and one that meets a question in progress says so and sends nothing", async () => {
@@ -377,6 +388,17 @@ test("a run asked for in chat goes on beside the queue, and one that meets a que
   await Promise.all(jobs);
   assert.deepEqual(free.w.searched, ["Boston weather"]);
   assert.match(free.w.chat.sent[0]!.text, /Boston Logan is Fair at 44°F/);
+
+  // Another routine, not a question, is the blocker: the run says so, and the status record shows a wait, not a failure.
+  const other = chatWorld(false, (job) => jobs.push(job));
+  other.w.store.holdWeb("routine", FRIDAY.getTime(), 3_600_000);
+  await other.routines.run("weather");
+  await Promise.all(jobs);
+  assert.match(other.w.chat.sent[0]!.text, /another routine's lookup is in progress/);
+  assert.doesNotMatch(other.w.chat.sent[0]!.text, /of yours/);
+  const recorded = JSON.parse(readFileSync(join(other.statusDir, "briefings.json"), "utf8")) as { last: { outcome: string; error?: string } };
+  assert.notEqual(recorded.last.outcome, "failed");
+  assert.equal(recorded.last.error, undefined);
 });
 
 test("a link in the prompt is opened as a typed link is, with no search and no chooser", async () => {
@@ -468,13 +490,14 @@ test("a ledger from the previous release, whose search log has no routine column
 // What reaches the web: only a source-less routine, and only through the owner's own typed yes.
 function chatWorld(sources: boolean, background?: (job: Promise<unknown>) => void) {
   const w = world();
+  const statusDir = mkdtempSync(join(tmpdir(), "tuber-status-"));
   if (sources) w.store.saveBriefing({ ...w.store.briefings()[0]!, name: "feed", title: "Feed", sources: [{ id: "f", label: "Feed", kind: "feed", url: "https://feeds.example.org/rust.xml", official: true }] });
   const gate = new ChangeGate(() => FRIDAY.getTime());
   const routines = new BriefingChat({
     ledger: w.store,
     chat: w.chat,
     ownerId: OWNER,
-    statusDir: mkdtempSync(join(tmpdir(), "tuber-status-")),
+    statusDir,
     read: { fetch: async () => new Response("<rss><channel></channel></rss>"), page: undefined },
     writer: () => w.deps.writer,
     web: () => w.deps.web!,
@@ -484,7 +507,7 @@ function chatWorld(sources: boolean, background?: (job: Promise<unknown>) => voi
     gate,
     scope: () => "",
   });
-  return { w, gate, routines };
+  return { w, gate, routines, statusDir };
 }
 
 test("a routine run from chat reaches the web only after the owner's typed yes, and a forwarded run or yes reaches nothing", async () => {

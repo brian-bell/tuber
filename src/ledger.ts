@@ -179,25 +179,44 @@ export class Ledger {
   // Who is using the browser and the 30-day engine, shared by the bot and the timer through this file. A question typed in chat always
   // takes its place; a routine's web run takes it only when neither a question nor another routine holds it, and otherwise waits. A hold
   // lapses after `ttlMs`, so a process that died holding one blocks nothing for long.
-  holdWeb(who: "chat" | "routine", now: number, ttlMs: number): boolean {
+  // Returns the hold's token, which only its own release clears (a later question's hold is never cleared by an earlier one ending), or
+  // undefined when a routine was refused.
+  holdWeb(who: "chat" | "routine", now: number, ttlMs: number): string | undefined {
+    const token = randomUUID();
+    const value = `${now + ttlMs}|${token}`;
     if (who === "chat") {
-      this.setSetting("web_chat_until", String(now + ttlMs));
-      return true;
+      this.setSetting("web_chat_until", value);
+      return token;
     }
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const busy = ["web_chat_until", "web_routine_until"].some((name) => Number(this.setting(name) ?? 0) > now);
-      if (!busy) this.setSetting("web_routine_until", String(now + ttlMs));
+      const busy = ["web_chat_until", "web_routine_until"].some((name) => this.holdUntil(name) > now);
+      if (!busy) this.setSetting("web_routine_until", value);
       this.db.exec("COMMIT");
-      return !busy;
+      return busy ? undefined : token;
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
     }
   }
 
-  releaseWeb(who: "chat" | "routine"): void {
-    this.setSetting(who === "chat" ? "web_chat_until" : "web_routine_until", "0");
+  private holdUntil(name: string): number {
+    return Number((this.setting(name) ?? "0").split("|")[0]);
+  }
+
+  // Whether a routine's web run holds the browser and engine now: a question typed in chat waits for it to end.
+  routineHolding(now: number): boolean {
+    return this.holdUntil("web_routine_until") > now;
+  }
+
+  // Who holds the browser and engine now, so a routine that waited can say whose lookup it waited for.
+  webHolder(now: number): "chat" | "routine" {
+    return this.holdUntil("web_chat_until") > now ? "chat" : "routine";
+  }
+
+  releaseWeb(who: "chat" | "routine", token: string | undefined): void {
+    const name = who === "chat" ? "web_chat_until" : "web_routine_until";
+    if (token !== undefined && (this.setting(name) ?? "").split("|")[1] === token) this.setSetting(name, "0");
   }
 
   // A routine's search is taken only when the routines together have spent less than `routineLimit` and every search less than `limit`

@@ -148,12 +148,46 @@ export function renderPlain(def: BriefingDef, text: string, now: Date): Rendered
 // A web run's words, sent whole as plain text: Telegram's own line splitting keeps its sources and every link, which a cut to one
 // message would remove. What is kept for later questions is only what code wrote from the run (`facts`: query, titles, dates, links);
 // the model's own sentences are never kept, and a one-line refusal, which code wrote, is.
+const ONE_MESSAGE = 4096;
+
+// A web answer goes out as one message that stands alone, so a failed later send cannot leave the owner with a heading and no
+// answer, and a retry cannot repeat the research. Whole statements, each with its link lines, are left out from the end until the
+// answer and its closing sources paragraph fit; a first statement too long alone is cut at a word.
+export function fitOneMessage(head: string, text: string, limit = ONE_MESSAGE): string {
+  const whole = `${head}\n\n${text}`;
+  if (whole.length <= limit) return whole;
+  const split = text.lastIndexOf("\n\n");
+  const tail = split > 0 ? text.slice(split + 2) : "";
+  const groups: string[][] = [];
+  for (const row of (split > 0 ? text.slice(0, split) : text).split("\n")) {
+    if (row.trim() === "") continue;
+    if ((/^\s/.test(row) || /^[^•].*: https?:\/\/\S+$/.test(row)) && groups.length > 0) groups.at(-1)!.push(row);
+    else groups.push([row]);
+  }
+  // A 30-day answer's title line is kept whatever else is left out.
+  const title = groups.length > 1 && /^Last 30 days: /.test(groups[0]![0]!) ? groups.shift()! : [];
+  const make = (kept: string[][], left: number, cut?: string): string => {
+    const note = left > 0 ? `${left} more statement${left === 1 ? " was" : "s were"} left out to fit one message.` : "";
+    return [head, "", ...title, "", ...(cut === undefined ? kept.flat() : [cut]), "", ...(note ? [note] : []), tail].join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  };
+  const kept = [...groups];
+  while (kept.length > 1 && make(kept, groups.length - kept.length).length > limit) kept.pop();
+  const left = groups.length - kept.length;
+  if (make(kept, left).length <= limit) return make(kept, left);
+  // The first statement alone does not fit: its words are cut at the last space, and its link lines and sources paragraph stay.
+  const [words = "", ...links] = kept[0]!;
+  const room = limit - make([], left, ["…", ...links].join("\n")).length;
+  const first = words.slice(0, Math.max(0, room));
+  return make([], left, [`${first.slice(0, Math.max(first.lastIndexOf(" "), 0))}…`, ...links].join("\n"));
+}
+
 export function renderLookup(def: BriefingDef, text: string, now: Date, facts: string[], line: boolean): Rendered & { plain: string } {
   const head = `${def.title} — ${etLong(etParts(now).date)}`;
+  const plain = fitOneMessage(head, text);
   const kept = line ? [text] : facts;
   return {
-    plain: `${head}\n\n${text}`,
-    html: escapeHtml(`${head}\n\n${text}`),
+    plain,
+    html: escapeHtml(plain),
     entry: entryOf(kept[0] ?? "", kept.join("\n").match(/https:\/\/[^\s<>"']+/g) ?? [], kept.join("\n"), { versions: [], notReached: [] }),
     claims: kept.map((part) => ({ text: part, from: [] as string[] })),
   };

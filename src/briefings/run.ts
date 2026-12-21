@@ -161,7 +161,17 @@ export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Compos
 
 // A routine with a date goes out once: after its day's run, or when that day is recorded missed, it is off.
 function finishOnce(ledger: Ledger, def: BriefingDef): void {
-  if (def.date) ledger.saveBriefing({ ...def, enabled: false });
+  if (def.date && unchanged(ledger, def)) ledger.saveBriefing({ ...def, enabled: false });
+}
+
+// A run that began before the owner confirmed an edit or a removal must not undo it: its definition is written back, and its
+// history and reply index made, only while the routine is still the one the run began with.
+function current(ledger: Ledger, def: BriefingDef): BriefingDef | undefined {
+  return ledger.briefings().find((one) => one.name === def.name);
+}
+function unchanged(ledger: Ledger, def: BriefingDef): boolean {
+  const now = current(ledger, def);
+  return now !== undefined && JSON.stringify(now) === JSON.stringify(def);
 }
 
 async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Tally): Promise<void> {
@@ -169,18 +179,11 @@ async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Ta
   const composed = await compose(deps, def);
   const ids: number[] = [];
   const scope = deps.scope ?? "";
-  let messageId: number;
-  try {
-    messageId = await deps.chat.sendMessage(deps.ownerId, composed.plain ?? composed.html, composed.plain === undefined ? { html: true, ids } : { plain: true, ids });
-  } catch (err) {
-    // A web answer opens with its whole reply, so once its first part is out the later parts are extras: sending again would repeat
-    // the searches and the part the owner already has.
-    if (composed.plain === undefined || ids.length === 0) throw err;
-    log(`the ${def.name} answer went out in part; a later part was not sent: ${errorText(err)}`);
-    messageId = ids.at(-1)!;
-  }
+  const messageId = await deps.chat.sendMessage(deps.ownerId, composed.plain ?? composed.html, composed.plain === undefined ? { html: true, ids } : { plain: true, ids });
   // Saved only after the send: a briefing that did not go out is not one to dedupe against.
   const sentAt = deps.now().toISOString();
+  // The message is out; a routine the owner removed meanwhile gets no history or reply index back.
+  if (!current(deps.ledger, def)) return;
   deps.ledger.addBriefingLog({ name: def.name, day, sentAt, kind: composed.kind, entry: composed.entry });
   // Indexed by every number Telegram gave the message, so a reply to any part finds it.
   // The message is already out: a failure to index it is logged, never a reason to send it again.
@@ -237,6 +240,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
         deps.ledger.setSlot(def.name, day, "trying", attempts - 1, now.toISOString());
         tried--;
         log(`the ${def.name} routine waits: ${err.message}`);
+        tally.add("waiting", `The ${def.title} routine is waiting: ${err.message}`);
         continue;
       }
       log(`the ${def.name} briefing failed: ${errorText(err)}`);

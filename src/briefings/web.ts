@@ -41,8 +41,11 @@ const line = (text: string): WebResult => ({ text, line: true, note: "not looked
 // A routine's web run waits when a question typed in chat holds the browser and engine, or another routine does: chat comes first
 // and a scheduled start can wait for the next poll.
 export class Deferred extends Error {
-  constructor() {
-    super("a lookup of the owner's is in progress");
+  readonly blocker: "chat" | "routine";
+  constructor(ledger: Ledger, now: number) {
+    const blocker = ledger.webHolder(now);
+    super(blocker === "chat" ? "a lookup of the owner's is in progress" : "another routine's lookup is in progress");
+    this.blocker = blocker;
   }
 }
 const HOLD_MS = 4 * 60_000;
@@ -53,15 +56,16 @@ const NOTE_NONE = "not looked up: no search or page answered";
 
 // A prompt that asks in words for a lookup, which a run that cannot search must say it did not do, not answer from memory.
 const EXPLICIT = /^\s*(?:please\s+)?(?:look\s*up|search(?:\s+the\s+web)?\s+for|google|find\s+out)\b/i;
-// A link counts only when the prompt asks about the page: a question or a request to read or summarize it, not a reminder that mentions
-// one, and never one that says not to open it.
-const PAGE_ASK = /^\s*(?:please\s+)?(?:what|who|when|where|why|how|is|are|does|do|did|has|have|can|will|summari[sz]e|read|check|tell|show|give)\b|\?\s*$/i;
+// A link counts only when the prompt begins by asking about the page or to read or summarize it; a reminder or a question that only
+// mentions one, or says not to open it, does not.
+const PAGE_ASK = /^\s*(?:please\s+)?(?:what|who|when|where|why|how|is|are|does|did|has|have|summari[sz]e|read|check|tell|show|give)\b/i;
+const REMINDER = /\b(?:remind|reminder|remember)\b/i;
 const NOT_OPEN = /\b(?:don'?t|do not|never|without|no need to)\b[^.?!]*\b(?:open|read|visit|fetch|follow|click|look)/i;
 export function pageAsked(prompt: string): string | undefined {
   const link = extractUrls(prompt)[0];
   if (!link) return undefined;
   const beside = prompt.replace(link, " ").replace(/\s+/g, " ").trim();
-  return PAGE_ASK.test(beside) && !NOT_OPEN.test(beside) ? link : undefined;
+  return PAGE_ASK.test(beside) && !REMINDER.test(beside) && !NOT_OPEN.test(beside) ? link : undefined;
 }
 const asksToLook = (prompt: string): boolean => asksForCurrent(prompt) || EXPLICIT.test(prompt) || pageAsked(prompt) !== undefined;
 
@@ -79,14 +83,15 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     if (web.last30Blocked || !web.last30) return line(`The ${name} routine asks for the last 30 days, which I did not look up: ${web.last30Blocked ?? "the 30-day engine is not set up"}.`);
     const asked = publicTopic(topic30);
     if ("refused" in asked) return line(`The ${name} routine was not looked up: ${asked.refused}`);
-    if (!ledger.holdWeb("routine", live(), HOLD_MS)) throw new Deferred();
+    const held = ledger.holdWeb("routine", live(), HOLD_MS);
+    if (!held) throw new Deferred(ledger, live());
     try {
       const out = await lastThirtyDays({ ...web.last30, now: live, totalMs: LAST30_LIMITS.totalMs }, asked.query, AbortSignal.timeout(LAST30_LIMITS.totalMs));
       return { text: out.text, line: false, note: out.answered ? NOTE_CHECKED : NOTE_UNCHECKED, facts: out.facts };
     } catch (err) {
       return line(`The ${name} routine's 30-day look-up failed: ${errorText(err)}.`);
     } finally {
-      ledger.releaseWeb("routine");
+      ledger.releaseWeb("routine", held);
     }
   }
   if (web.searchBlocked || !web.choose || !web.lookup) return cannot(web.searchBlocked ?? "search is not set up");
@@ -115,7 +120,8 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     if (!proposed || "refused" in proposed) return line(`The ${name} routine was not looked up: ${proposed && "refused" in proposed ? proposed.refused : "I could not make a public search for it."}`);
     request = { text: prompt, question: prompt, query: proposed.query };
   }
-  if (!ledger.holdWeb("routine", live(), HOLD_MS)) throw new Deferred();
+  const held = ledger.holdWeb("routine", live(), HOLD_MS);
+  if (!held) throw new Deferred(ledger, live());
   try {
     const out = await research(
       {
@@ -136,6 +142,6 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
   } catch (err) {
     return line(`The ${name} routine's look-up failed: ${errorText(err)}.`);
   } finally {
-    ledger.releaseWeb("routine");
+    ledger.releaseWeb("routine", held);
   }
 }

@@ -472,21 +472,34 @@ test("another message is answered while the chosen lookup waits, and new drops i
   assert.equal(w.chat.sent.length, sent, w.chat.texts.at(-1));
 });
 
-test("a typed lookup holds the browser against routines while it runs and lets go when it ends, and a routine's hold never stops it", async () => {
+test("a typed lookup holds the browser against routines while it runs and lets go when it ends", async () => {
   const w = world();
-  w.store.holdWeb("routine", NOW, 240_000);
   w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
   w.results.next = () => [result(GITHUB_STATUS)];
   w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
   w.reader.hold = true;
   await say(w, "what does the GitHub status site say?");
-  assert.equal(w.store.holdWeb("routine", NOW, 240_000), false);
-  assert.equal(w.store.setting("web_chat_until") !== "0", true);
+  assert.equal(w.store.holdWeb("routine", NOW, 240_000), undefined);
+  assert.equal(w.store.webHolder(NOW), "chat");
   await say(w, "/new");
   await w.bot.idle();
-  assert.equal(w.store.setting("web_chat_until"), "0");
-  w.store.releaseWeb("routine");
-  assert.equal(w.store.holdWeb("routine", NOW, 240_000), true);
+  assert.ok(w.store.holdWeb("routine", NOW, 240_000));
+});
+
+test("a typed lookup that arrives while a routine's web run holds the browser waits for it, beside the queue, and then runs", async () => {
+  const w = world();
+  const routine = w.store.holdWeb("routine", NOW, 240_000);
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  await say(w, "what does the GitHub status site say?");
+  // Ordinary commands are not kept waiting behind it.
+  await say(w, "/status");
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(w.chat.sent.some((message) => /\[1\]/.test(message.text)), false, "no answer while the routine holds the browser");
+  w.store.releaseWeb("routine", routine);
+  await w.bot.idle();
+  assert.ok(w.chat.sent.some((message) => /\[1\]|retrieved/.test(message.text)), w.chat.texts.at(-1));
 });
 
 test("a question about the weather is searched with its own public words, the page is read, and the answer links its source with when it was fetched", async () => {

@@ -731,7 +731,7 @@ export class Bot {
     const controller = new AbortController();
     this.lookup = { controller };
     // A routine's web run waits while this one runs (chat first).
-    this.deps.ledger.holdWeb("chat", this.now, WEB_HOLD_MS);
+    const held = this.deps.ledger.holdWeb("chat", this.now, WEB_HOLD_MS);
     const deadlineController = new AbortController();
     const deadline = deadlineController.signal;
     const totalMs = this.deps.last30?.totalMs ?? LAST30_LIMITS.totalMs;
@@ -743,6 +743,7 @@ export class Bot {
       let reply: string;
       let facts: string[] = [];
       try {
+        await this.routineDone(signal);
         const out = await lastThirtyDays(
           {
             engine: this.deps.last30?.engine ?? engineClient(config.last30Socket, () => this.now),
@@ -776,7 +777,7 @@ export class Bot {
       .finally(() => {
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
-        this.deps.ledger.releaseWeb("chat");
+        this.deps.ledger.releaseWeb("chat", held);
         release();
       });
     this.running.add(done);
@@ -799,12 +800,18 @@ export class Bot {
     this.lookup = undefined;
   }
 
+  // A routine that began its web run first has the browser and the one engine connection; a question typed meanwhile waits for it
+  // here, beside the queue, so no ordinary command waits. A routine's hold lapses by itself if its process died.
+  private async routineDone(signal: AbortSignal): Promise<void> {
+    while (this.deps.ledger.routineHolding(this.now) && !signal.aborted) await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+
   // Runs beside the queue: later messages are answered in their own order while this one waits for the web.
   private beginLookup(message: TelegramMessage, text: string, spec: ModelSpec, guard: Guard, topic: string | undefined, failed: { label: string; url: string | undefined } | undefined, browse?: BrowseRequest): void {
     const { config, ledger, web } = this.deps;
     const controller = new AbortController();
     this.lookup = { controller };
-    ledger.holdWeb("chat", this.now, WEB_HOLD_MS);
+    const held = ledger.holdWeb("chat", this.now, WEB_HOLD_MS);
     // A held timer, not AbortSignal.timeout: that one never keeps the process alive, so a lookup waiting on a page that
     // never answers could be left pending with nothing else running to end it.
     const deadlineController = new AbortController();
@@ -831,6 +838,7 @@ export class Bot {
         receipt("lookup", trace.update, { result, opened: counts.opened, failed: counts.failed, slow: counts.slow, plain: counts.plain, browser: counts.opened - counts.plain });
       };
       try {
+        await this.routineDone(signal);
         const out = await research(
           {
             search: web?.search ?? braveSearch(config.braveKey!),
@@ -876,7 +884,7 @@ export class Bot {
         clearTimeout(notice);
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
-        this.deps.ledger.releaseWeb("chat");
+        this.deps.ledger.releaseWeb("chat", held);
         release();
       });
     this.running.add(done);
