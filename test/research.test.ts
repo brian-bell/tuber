@@ -526,6 +526,46 @@ test("a lookup cancelled while it waits for a routine reserves no search and ope
   assert.ok(waited.chat.sent.some((message) => /\[1\]|retrieved/.test(message.text)), waited.chat.texts.at(-1));
 });
 
+test("once a lookup is past its wait its hold is renewed to cover the lookup and its answer, so no routine starts in the middle of it", async () => {
+  const w = world();
+  const routine = w.store.holdWeb("routine", NOW, 240_000);
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  w.reader.hold = true;
+  await say(w, "what does the GitHub status site say?");
+  const before = w.store.setting("web_chat_until")!;
+  w.store.releaseWeb("routine", "token" in routine ? routine.token : "");
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const after = w.store.setting("web_chat_until")!;
+  // 90 seconds of lookup and a minute for its answer, from the moment the browser was free.
+  assert.equal(after.split("|")[0], String(NOW + 150_000));
+  assert.notEqual(after.split("|")[1], before.split("|")[1]);
+  assert.deepEqual(w.store.holdWeb("routine", NOW + 1, 240_000), { blocker: "chat" });
+  await say(w, "/new");
+  await w.bot.idle();
+});
+
+test("a failed write of the hold does not leave a lookup that cannot run: the question is still answered and later ones are not refused", async () => {
+  const w = world();
+  const original = w.store.holdWeb.bind(w.store);
+  let failing = true;
+  (w.store as { holdWeb: unknown }).holdWeb = (...args: Parameters<typeof original>) => {
+    if (failing) throw new Error("database is locked");
+    return original(...args);
+  };
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "Boston weather" });
+  await say(w, "what is the weather in Boston right now?");
+  await w.bot.idle();
+  assert.ok(w.chat.sent.some((message) => /\[1\]|retrieved/.test(message.text)), w.chat.texts.at(-1));
+  failing = false;
+  const sent = w.chat.sent.length;
+  await say(w, "what is the weather in Boston right now?");
+  await w.bot.idle();
+  assert.ok(w.chat.sent.length > sent);
+  assert.doesNotMatch(w.chat.texts.at(-1)!, /already|in progress/i);
+});
+
 test("a question about the weather is searched with its own public words, the page is read, and the answer links its source with when it was fetched", async () => {
   const w = world();
   w.reader.answer = (evidence) => answers(claim("The forecast for Saturday in Boston is increasing clouds with a high near 40.", idOf(evidence, "high near 40")));

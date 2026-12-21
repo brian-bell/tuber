@@ -107,7 +107,9 @@ async function composePlain(deps: BriefDeps, def: BriefingDef): Promise<Composed
   const looked = await webStep(deps.web, deps.ledger, def, deps.now);
   if (looked) {
     // A lookup's words are code's own, with links it wrote from pages it opened, and are sent whole. The record says only what the run showed.
-    return { ...renderLookup(def, looked.text, deps.now(), looked.facts, looked.line), kind: "briefing", notReached: [], failed: [], sources: [], note: looked.note };
+    const { fit, ...rendered } = renderLookup(def, looked.text, deps.now(), looked.facts, looked.line);
+    // A notice that nothing fit is not a delivered checked answer, and the record says so.
+    return { ...rendered, kind: "briefing", notReached: [], failed: [], sources: [], note: fit ? looked.note : "not looked up: the answer was too long to send in one message" };
   }
   if ("unavailable" in deps.writer) throw new Error(`the ${def.title} routine was not run: ${deps.writer.unavailable}`);
   const now = deps.now();
@@ -160,22 +162,13 @@ export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Compos
 }
 
 // A routine with a date goes out once: after its day's run, or when that day is recorded missed, it is off.
+// Every write a run makes about its routine goes through whileUnchanged: a run that began before the owner confirmed an edit, a
+// removal or a replacement must not undo it, mark the replacement sent or give it the old one's history.
 function finishOnce(ledger: Ledger, def: BriefingDef): void {
-  if (def.date && unchanged(ledger, def)) ledger.saveBriefing({ ...def, enabled: false });
+  if (def.date) ledger.whileUnchanged(def, () => ledger.saveBriefing({ ...def, enabled: false }));
 }
-
-// A run that began before the owner confirmed an edit or a removal must not undo it: its definition is written back, and its
-// history and reply index made, only while the routine is still the one the run began with.
-function current(ledger: Ledger, def: BriefingDef): BriefingDef | undefined {
-  return ledger.briefings().find((one) => one.name === def.name);
-}
-// A slot is marked only for the routine the run began with: a deleted one's replacement of the same name has its own day to send.
 function mark(ledger: Ledger, def: BriefingDef, day: string, state: Parameters<Ledger["setSlot"]>[2], attempts: number, at: string): void {
-  if (unchanged(ledger, def)) ledger.setSlot(def.name, day, state, attempts, at);
-}
-function unchanged(ledger: Ledger, def: BriefingDef): boolean {
-  const now = current(ledger, def);
-  return now !== undefined && JSON.stringify(now) === JSON.stringify(def);
+  ledger.whileUnchanged(def, () => ledger.setSlot(def.name, day, state, attempts, at));
 }
 
 async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Tally): Promise<void> {
@@ -187,30 +180,32 @@ async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Ta
   // Saved only after the send: a briefing that did not go out is not one to dedupe against.
   const sentAt = deps.now().toISOString();
   // The message is out; a routine the owner removed, replaced or edited meanwhile gets no history or reply index from it.
-  if (!unchanged(deps.ledger, def)) return;
-  deps.ledger.addBriefingLog({ name: def.name, day, sentAt, kind: composed.kind, entry: composed.entry });
-  // Indexed by every number Telegram gave the message, so a reply to any part finds it.
-  // The message is already out: a failure to index it is logged, never a reason to send it again.
-  try {
-    const sent = (ids.length ? ids : [messageId]).filter((id) => id > 0);
-    if (sent.length > 0) {
-      deps.ledger.addSnapshot({
-        chatId: deps.ownerId,
-        messageId: sent[0]!,
-        ids: sent,
-        provider: scope,
-        name: def.name,
-        title: def.title,
-        kind: composed.kind,
-        sentAt,
-        claims: composed.claims,
-        sources: composed.sources,
-        ...(composed.note ? { note: composed.note } : {}),
-      });
+  const written = deps.ledger.whileUnchanged(def, () => {
+    deps.ledger.addBriefingLog({ name: def.name, day, sentAt, kind: composed.kind, entry: composed.entry });
+    // Indexed by every number Telegram gave the message, so a reply to any part finds it.
+    // The message is already out: a failure to index it is logged, never a reason to send it again.
+    try {
+      const sent = (ids.length ? ids : [messageId]).filter((id) => id > 0);
+      if (sent.length > 0) {
+        deps.ledger.addSnapshot({
+          chatId: deps.ownerId!,
+          messageId: sent[0]!,
+          ids: sent,
+          provider: scope,
+          name: def.name,
+          title: def.title,
+          kind: composed.kind,
+          sentAt,
+          claims: composed.claims,
+          sources: composed.sources,
+          ...(composed.note ? { note: composed.note } : {}),
+        });
+      }
+    } catch (err) {
+      log(`could not index the ${def.name} briefing for questions about it: ${errorText(err)}`);
     }
-  } catch (err) {
-    log(`could not index the ${def.name} briefing for questions about it: ${errorText(err)}`);
-  }
+  });
+  if (!written) return;
   const quiet = composed.entry.links.length === 0 && composed.kind === "briefing" && def.sources.length > 0;
   tally.add(composed.kind === "list" ? "list-sent" : quiet ? "quiet-sent" : "sent", `Sent the ${def.title} briefing for ${etShort(day)}${composed.kind === "list" ? " as a list" : ""}`);
   for (let i = 0; i < composed.notReached.length; i++) tally.count("not-reached");
@@ -223,7 +218,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
   const now = deps.now();
   tally.slots = slotsOf(deps.ledger);
   for (const { def, day } of work.missed) {
-    deps.ledger.setSlot(def.name, day, "failed", deps.ledger.slot(def.name, day)?.attempts ?? 0, now.toISOString());
+    mark(deps.ledger, def, day, "failed", deps.ledger.slot(def.name, day)?.attempts ?? 0, now.toISOString());
     tally.add("missed", `The ${def.title} briefing for ${etShort(day)} was not sent`);
     finishOnce(deps.ledger, def);
   }
@@ -231,7 +226,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
   let tried = 0;
   for (const { def, day } of work.due) {
     const attempts = (deps.ledger.slot(def.name, day)?.attempts ?? 0) + 1;
-    deps.ledger.setSlot(def.name, day, "trying", attempts, now.toISOString());
+    mark(deps.ledger, def, day, "trying", attempts, now.toISOString());
     tried++;
     try {
       await deliver(deps, def, day, tally);

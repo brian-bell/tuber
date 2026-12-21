@@ -530,3 +530,11 @@ test("a forwarded /routine run of a routine with no sources runs nothing and rea
   await bot.idle();
   assert.deepEqual([prompts.length, chat.sent.filter((message) => /Stretch —/.test(message.text)).length, requested.length], [0, 0, 0]);
 });
+
+test("the same /routine run typed by the owner is the owner's word: it reaches the lookup step and says why it cannot search, while the forwarded one above does nothing", async () => {
+  const { say, chat, store, bot } = setup(modelThat(null, undefined, () => "Stretch."));
+  store.saveBriefing({ name: "stretch", title: "Stretch", days: [3], time: "07:00", enabled: true, prompt: "What is the weather in Boston today?", scope: "weather", created: "2026-12-01", sources: [] });
+  await say("/routine run stretch");
+  await bot.idle();
+  assert.ok(chat.sent.some((message) => /asks for something to be looked up, which I did not do/.test(message.text)), chat.texts.join("\n"));
+});

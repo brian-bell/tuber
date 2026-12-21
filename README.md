@@ -136,7 +136,7 @@ Claude Code's briefing reads its GitHub releases, which carry the same text as
 
 ### From Telegram
 
-Fixed `/routine` commands (`/brief` is the same command) use no model:
+Fixed `/routine` commands (`/brief` is the same command) are recognized without a model; only `/routine run` can then use one, as the row below says:
 
 | Command | Does |
 | --- | --- |

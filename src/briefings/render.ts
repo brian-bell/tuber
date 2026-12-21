@@ -149,7 +149,7 @@ export function renderPlain(def: BriefingDef, text: string, now: Date): Rendered
 // message would remove. What is kept for later questions is only what code wrote from the run (`facts`: query, titles, dates, links);
 // the model's own sentences are never kept, and a one-line refusal, which code wrote, is.
 const ONE_MESSAGE = 4096;
-const NO_FIT = "The checked answer was too long to send in one message, so I sent none of it.";
+export const NO_FIT = "The checked answer was too long to send in one message, so I sent none of it.";
 
 // A web answer goes out as one message that stands alone, so a failed send cannot leave the owner with a heading and no answer, and a
 // retry cannot repeat the research. When it would pass the limit, whole statements (each with its link lines) are left out from the end
@@ -171,10 +171,12 @@ export function fitOneMessage(head: string, text: string, limit = ONE_MESSAGE): 
   const title = groups.length > 1 && /^Last 30 days: /.test(groups[0]![0]!) ? groups.shift()! : [];
   const make = (kept: string[][], left: number): string => {
     const cited = new Set([...kept.flat().join("\n").matchAll(/\[(\d+)\]/g)].map((one) => one[1]));
+    // An answer whose statements carry no numbers (page metadata, an unchecked reply) lists its sources whole.
+    const numbered = [...groups.flat().join("\n").matchAll(/\[(\d+)\]/g)].length > 0;
     let keep = true;
     const sources = tail.filter((row) => {
       const number = /^\[(\d+)\]/.exec(row)?.[1];
-      if (number !== undefined) keep = cited.has(number);
+      if (number !== undefined) keep = !numbered || cited.has(number);
       return keep;
     });
     const note = left > 0 ? `${left} more statement${left === 1 ? " was" : "s were"} left out to fit one message.` : "";
@@ -183,14 +185,19 @@ export function fitOneMessage(head: string, text: string, limit = ONE_MESSAGE): 
   const kept = [...groups];
   while (kept.length > 1 && make(kept, groups.length - kept.length).length > limit) kept.pop();
   const fitted = make(kept, groups.length - kept.length);
-  return fitted.length <= limit ? fitted : `${head}\n\n${NO_FIT}`;
+  // A list introduction with none of its items, or an answer with no statement left that carries a link or a number, says nothing.
+  const informs = kept.flat().some((row) => /https?:\/\/|\[\d+\]/.test(row));
+  return fitted.length <= limit && informs ? fitted : `${head}\n\n${NO_FIT}`;
 }
 
-export function renderLookup(def: BriefingDef, text: string, now: Date, facts: string[], line: boolean): Rendered & { plain: string } {
+export function renderLookup(def: BriefingDef, text: string, now: Date, facts: string[], line: boolean): Rendered & { plain: string; fit: boolean } {
   const head = `${def.title} — ${etLong(etParts(now).date)}`;
-  const plain = fitOneMessage(head, text);
-  const kept = line ? [text] : facts;
+  const fitted = fitOneMessage(head, text);
+  const fit = !fitted.endsWith(NO_FIT) || text.endsWith(NO_FIT);
+  const plain = fitted;
+  const kept = line ? [text] : fit ? facts : [NO_FIT];
   return {
+    fit,
     plain,
     html: escapeHtml(plain),
     entry: entryOf(kept[0] ?? "", kept.join("\n").match(/https:\/\/[^\s<>"']+/g) ?? [], kept.join("\n"), { versions: [], notReached: [] }),

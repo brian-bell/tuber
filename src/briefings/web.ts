@@ -66,7 +66,10 @@ export function pageAsked(prompt: string): string | undefined {
   // Only the sentence that holds the link can ask about it: another sentence's question is about something else.
   const sentence = prompt.split(/(?<=[.?!])\s+/).find((one) => one.includes(link)) ?? prompt;
   const beside = sentence.replace(link, " ").replace(/\s+/g, " ").trim();
-  return PAGE_ASK.test(beside) && !REMINDER.test(beside) && !NOT_OPEN.test(beside) ? link : undefined;
+  // A link in brackets is an aside, and an instruction not to open it holds wherever in the prompt it stands.
+  const at = sentence.indexOf(link);
+  const aside = sentence.lastIndexOf("(", at) > sentence.lastIndexOf(")", at);
+  return PAGE_ASK.test(beside) && !aside && !REMINDER.test(beside) && !NOT_OPEN.test(prompt) ? link : undefined;
 }
 const asksToLook = (prompt: string): boolean => asksForCurrent(prompt) || EXPLICIT.test(prompt) || pageAsked(prompt) !== undefined;
 

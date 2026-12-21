@@ -265,6 +265,7 @@ test("an answer whose first statement alone is longer than one Telegram message 
   const message = w.chat.sent[0]!;
   assert.match(message.text, /^Weather — [^\n]+\n\nThe checked answer was too long to send in one message, so I sent none of it\.$/);
   assert.doesNotMatch(message.text, /…|keeps shipping/);
+  assert.match(w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.note ?? "", /^not looked up/);
   assert.deepEqual(w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.ids, [message.messageId]);
 });
 
@@ -309,6 +310,45 @@ test("a run that began before the owner deleted or edited its routine does not b
   }
 });
 
+test("a write for a routine is made only while the routine is the one the run began with, even when another connection replaced it", () => {
+  // The bot and the timer are separate processes: the check and the write are one transaction on the shared file.
+  const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
+  const mine = new Ledger(join(dir, "ledger.db"));
+  const theirs = new Ledger(join(dir, "ledger.db"));
+  const def = newBriefing({ name: "once", days: [5], time: "15:00", date: "2026-12-18", prompt: "Remind me to bring an umbrella", sources: [], today: "2026-12-17" });
+  mine.saveBriefing(def);
+  let written = 0;
+  assert.equal(mine.whileUnchanged(def, () => written++), true);
+  theirs.deleteBriefing("once");
+  theirs.saveBriefing({ ...def });
+  // An identical recreation cannot be told apart; an edit or a different replacement can.
+  theirs.saveBriefing({ ...def, prompt: "Remind me to bring a coat", scope: "Remind me to bring a coat" });
+  assert.equal(mine.whileUnchanged(def, () => written++), false);
+  theirs.deleteBriefing("once");
+  assert.equal(mine.whileUnchanged(def, () => written++), false);
+  assert.equal(written, 1);
+});
+
+test("a public overflow whose statements carry no numbers keeps every source, one whose first statement cannot fit is recorded as not looked up, and a list introduction alone is never sent", () => {
+  const head = "Weather — Fri, Dec 18";
+  const pages = Array.from({ length: 4 }, (_, i) => `[${i + 1}] Page ${i + 1} — https://example.org/p${i + 1} (retrieved today) ${"t".repeat(60)}`);
+  const metadata = ["I opened these pages and cannot state what they say:", "", "Sources:", ...pages].join("\n");
+  assert.equal(fitOneMessage(head, metadata, 700), `${head}\n\n${metadata}`);
+  // Overflowing statements without numbers still leave every source listed with the statement kept.
+  const statements = ["Opened pages:", "", "Page one is at https://example.org/p1", `Page two says little ${"u".repeat(200)}`, "", ...metadata.split("\n\n").slice(1)].join("\n");
+  const trimmed = fitOneMessage(head, statements, 640);
+  assert.ok(trimmed.length <= 640, trimmed);
+  assert.doesNotMatch(trimmed, /Page two/);
+  for (const n of [1, 2, 3, 4]) assert.match(trimmed, new RegExp(`\\[${n}\\] Page ${n} — https://example.org/p${n}`));
+  const intro = ["Last 30 days: topic", "", "Nothing could be read, so these are the newest items I found:", "", `Dec 1 · News · ${"z".repeat(300)}`, "https://example.org/a", "", "Read 3 items."].join("\n");
+  // Room for the introduction alone is not an answer: nothing in it carries a link or a number.
+  assert.equal(fitOneMessage(head, intro, 260), `${head}\n\nThe checked answer was too long to send in one message, so I sent none of it.`);
+  assert.equal(fitOneMessage(head, intro, 120), `${head}\n\nThe checked answer was too long to send in one message, so I sent none of it.`);
+  const rendered = renderLookup(newBriefing({ name: "w", days: [5], time: "15:00", prompt: WEATHER, sources: [], today: "2026-12-17" }), `Claim [1]. ${"x".repeat(5000)}\n\nSources:\n[1] Page — https://example.org/p1`, FRIDAY, ["Public search: \"x\""], false);
+  assert.equal(rendered.fit, false);
+  assert.doesNotMatch(rendered.entry.lead, /Claim/);
+});
+
 test("a one-off routine replaced while its run is in progress is neither marked sent nor switched off by the run it replaced", async () => {
   const w = world();
   w.store.saveBriefing({ ...w.store.briefings().find((def) => def.name === "weather")!, date: "2026-12-18" });
@@ -350,7 +390,7 @@ test("only what code wrote from the run is kept for later questions: no sentence
 });
 
 test("a link mentioned in a reminder, or one the prompt says not to open, is not opened", async () => {
-  for (const prompt of ["Remind me to read https://example.org/long-article this weekend", "Remind me about https://example.org/x but do not open it", "Can you remind me to read https://example.org/guide this weekend?", "What is on my list? Remind me to read https://example.org/guide this weekend", "What time does the Louvre open today? My notes are at https://example.org/guide"]) {
+  for (const prompt of ["Remind me to read https://example.org/long-article this weekend", "Remind me about https://example.org/x but do not open it", "Can you remind me to read https://example.org/guide this weekend?", "What is on my list? Remind me to read https://example.org/guide this weekend", "What time does the Louvre open today? My notes are at https://example.org/guide", "What time does the Louvre open today (my notes are at https://example.org/guide)?", "What does https://example.org/guide say about the Louvre? Do not open it."]) {
     const w = world({}, prompt);
     w.deps.web!.choose = async () => ({ look: false, words: "" });
     await runIt(w);

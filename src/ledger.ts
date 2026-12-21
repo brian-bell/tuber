@@ -295,6 +295,22 @@ export class Ledger {
       .map((row) => readRoutine(String(row.definition)));
   }
 
+  // Runs `write` only while the routine is still exactly the one a run began with, and in the same write transaction as that check, so an
+  // edit, deletion or replacement made through another connection cannot fall between the check and the write.
+  whileUnchanged(def: BriefingDef, write: () => void): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const now = this.briefings().find((one) => one.name === def.name);
+      const same = now !== undefined && JSON.stringify(now) === JSON.stringify(def);
+      if (same) write();
+      this.db.exec("COMMIT");
+      return same;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   saveBriefing(def: BriefingDef): void {
     const next = Number(this.db.prepare("SELECT COALESCE(MAX(position), 0) + 1 AS n FROM briefings").get()!.n);
     this.db
