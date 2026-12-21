@@ -233,3 +233,23 @@ test("model auto and model company/auto are model commands", () => {
   assert.deepEqual(parseCommand("model auto"), { kind: "model", spec: "auto" });
   assert.deepEqual(parseCommand("model anthropic/auto"), { kind: "model", spec: "anthropic/auto" });
 });
+
+// Intent: Auto Router's session id is a random value per conversation; a job is no conversation, and a call that outlives /new keeps its id.
+test("a job gets a session id of its own and a conversation's model keeps the id it was built with", async () => {
+  const store = ledger();
+  PASSED(store, "anthropic/claude-haiku-5.5", true);
+  const requests = gateway("anthropic/claude-haiku-5.5");
+  const spec = parseSpec("anthropic/auto")!;
+  const conversation = store.chatSession();
+
+  const held = makeModel(config(), store, spec, conversation);
+  store.renewChatSession();
+  for (const model of [held, makeModel(config(), store, spec), makeModel(config(), store, spec)]) {
+    await generateText({ model: model.model, prompt: "hello", maxOutputTokens: 100, maxRetries: 0 });
+  }
+
+  const ids = requests.map((request) => request.headers.get("cf-aig-session-id"));
+  assert.equal(ids[0], conversation);
+  assert.equal(new Set(ids).size, 3);
+  assert.ok(!ids.includes(store.chatSession()));
+});

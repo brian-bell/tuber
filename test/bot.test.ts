@@ -475,6 +475,20 @@ test("under auto each routed company is sent the conversation, which survives le
   }
 });
 
+// Intent: a pool member two settings share is qualified, and paid for, once.
+test("startup checking an Auto Router setting and a chosen member together check that member once", async () => {
+  const unhelpful = new MockLanguageModelV4({ doGenerate: async () => (await new Promise((resolve) => setTimeout(resolve, 5)), says("I cannot help.")) });
+  const { bot, chat, asked, store } = setup({ model: unhelpful, checked: false });
+
+  store.setSetting("model", "anthropic/auto");
+
+  await Promise.all([bot.checkActiveModel(), bot.handle(chat.says("model anthropic/claude-haiku-5.5"))]);
+
+  for (const id of ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5"]) {
+    assert.equal(asked.filter((asking) => asking === id).length, 1, id);
+  }
+});
+
 // Intent: only the owner's own typed words can change the model, since a change can widen who reads the conversation so far.
 test("a forwarded model command changes nothing", async () => {
   const { bot, chat, store } = answering();
