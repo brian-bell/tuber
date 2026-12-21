@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bot } from "../src/bot.js";
+import { usableModel } from "../src/status.js";
 import { chatIdentity } from "../src/chat/scope.js";
 import { Ledger } from "../src/ledger.js";
 import { DeleteGate } from "../src/gate.js";
@@ -515,8 +516,10 @@ test("in a paid trial choosing Auto Router, or starting with it, sends no reques
 });
 
 test("in a paid trial startup and choosing Auto Router build no model for any member check", async () => {
-  const { bot, chat, store, asked } = setup({ env: { TUBER_TRIAL: "on" } });
+  const { bot, chat, store, asked, settings } = setup({ env: { TUBER_TRIAL: "on" } });
   store.setSetting("model", "auto");
+  // Claude Opus 5.5 has a recorded pass, yet the setting is not ready in a trial.
+  assert.equal(usableModel(settings, store), null);
 
   await bot.checkActiveModel();
   await bot.handle(chat.says("model auto"));
