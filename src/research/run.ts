@@ -47,6 +47,8 @@ export interface Ended {
   failed: number;
   // Pages that were still loading when their own time ran out.
   slow: number;
+  // Pages read by a plain request, and the rest of those opened, read by the browser.
+  plain: number;
 }
 
 export interface Outcome {
@@ -58,7 +60,7 @@ export interface Outcome {
   facts: string[];
 }
 
-const none = (result: Ended["result"]): Ended => ({ result, opened: 0, failed: 0, slow: 0 });
+const none = (result: Ended["result"]): Ended => ({ result, opened: 0, failed: 0, slow: 0, plain: 0 });
 
 const SECOND_LEVEL = /^(?:co|com|org|net|gov|ac|edu)$/;
 
@@ -302,6 +304,6 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   const facts = [...(searches && subject ? [`${TOPIC_MARK} "${subject}" (retrieved ${stamp(done)})`] : []), ...opened.map((page) => `"${page.title || new URL(page.url).hostname}" (${page.published ? `published ${dayOf(page.published)}` : "undated"}) ${page.url}`)];
   const mode = deps.read ? "excerpts" : "metadata";
   const answered = read !== undefined && read.claims.length + read.conflicts.length > 0;
-  const ended: Ended = { result: answered ? "answered" : opened.length > 0 ? "unanswered" : "no_pages", opened: opened.length, failed: failures.length, slow: slowPages };
+  const ended: Ended = { result: answered ? "answered" : opened.length > 0 ? "unanswered" : "no_pages", opened: opened.length, failed: failures.length, slow: slowPages, plain: opened.filter((page) => page.how === "plain").length };
   return { text: render(opened, failures, read, mode, note, done), ...(searches && subject ? { subject } : {}), facts, ended };
 }

@@ -14,6 +14,8 @@ export const RESEARCH_LIMITS = {
   // The public-only browser reads a page as it stands this long after it starts, so a page that never stops loading is
   // still read within pageMs; the rest of pageMs is for the browser's start and the answer's trip back.
   renderBudgetMs: 6_500,
+  // The plain request that comes first has this long; a page it cannot read goes on to the browser with what is left of renderBudgetMs.
+  plainMs: 3_000,
   // Everything a model may read in one reader call, headers included.
   evidenceBytes: 8 * 1024,
   // A page older than this, for a question about now, is said to be old.

@@ -778,13 +778,13 @@ export class Bot {
       let reply: string;
       let facts: string[] = [];
       let subject: string | undefined;
-      let ended: Ended = { result: "unanswered", opened: 0, failed: 0, slow: 0 };
+      let ended: Ended = { result: "unanswered", opened: 0, failed: 0, slow: 0, plain: 0 };
       // One receipt for the lookup, whichever way it ended first.
       let noted = false;
       const ending = (result: Ended["result"] | "deadline" | "dropped", counts: Ended = ended) => {
         if (noted || !trace) return;
         noted = true;
-        receipt("lookup", trace.update, { result, opened: counts.opened, failed: counts.failed, slow: counts.slow });
+        receipt("lookup", trace.update, { result, opened: counts.opened, failed: counts.failed, slow: counts.slow, plain: counts.plain, browser: counts.opened - counts.plain });
       };
       try {
         const out = await research(

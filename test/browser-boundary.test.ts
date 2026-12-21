@@ -247,6 +247,7 @@ test("a render whose signal ends while the browser is still starting closes its 
   const pending = render("https://page.example.com/", CHROMIUM, {
     publicOnly: true,
     signal: controller.signal,
+    plainMs: 0,
     resolve: async () => ["93.184.216.34"],
     launch: () => launching,
     startProxy: async (resolve) => {
@@ -312,6 +313,148 @@ test("a public-only render reads a page that never stops requesting from what ha
     assert.ok(site.pings() > 5, "the page really kept requesting");
     assert.ok(took < RESEARCH_LIMITS.pageMs, `read in ${took} ms, not inside ${RESEARCH_LIMITS.pageMs} ms`);
   } finally {
+    site.close();
+  }
+});
+
+// Intent: TUBE-111, from the captain's choice on TUBE-109's card: a public lookup reads a page with a plain request first and
+// starts Chromium only for a page that needs scripts. The pages are https servers of this machine behind the real proxy,
+// whose dial is pointed at them; the browser is a seam that records whether it was asked for, so these need no Chromium.
+async function plainSite(host: string, handler: Parameters<typeof https>[1]): Promise<{ port: number; cert: string; close: () => void }> {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-plain-"));
+  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", `/CN=${host}`, "-addext", `subjectAltName=DNS:${host}`, "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem")], { stdio: "ignore" });
+  const cert = readFileSync(join(dir, "cert.pem"), "utf8");
+  const server = https({ key: readFileSync(join(dir, "key.pem")), cert }, handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { port: (server.address() as AddressInfo).port, cert, close: () => (server.close(), server.closeAllConnections(), rmSync(dir, { recursive: true, force: true })) };
+}
+
+const ARTICLE = "<!doctype html><html><head><title>Harbour report</title></head><body><main><p>The harbour authority said on Tuesday that the ferry crossing will run every twenty minutes through the winter timetable.</p><p>Tickets bought before the change stay valid on every sailing until the end of March, the authority added.</p><p>Passengers who need help boarding can ask the crew at the gate, and a second terminal opens next month.</p></main></body></html>";
+
+function counting() {
+  const seen = { launched: 0, refused: [] as string[] };
+  return {
+    seen,
+    options: {
+      publicOnly: true as const,
+      launch: (async () => {
+        seen.launched++;
+        throw new Error("the browser was started");
+      }) as unknown as typeof chromium.launch,
+    },
+  };
+}
+
+test("a page whose text is in its first answer is read by a plain request and never starts Chromium", async () => {
+  const site = await plainSite("plain.example.com", (_req, res) => void res.setHeader("content-type", "text/html; charset=utf-8").end(ARTICLE));
+  try {
+    const { seen, options } = counting();
+    const page = await render("https://plain.example.com/", CHROMIUM, { ...options, plainCa: site.cert, resolve: async () => ["93.184.216.34"], startProxy: (resolve) => startPublicProxy(resolve, () => connect(site.port, "127.0.0.1")) });
+    assert.equal(page.how, "plain");
+    assert.equal(page.status, 200);
+    assert.match(page.body, /ferry crossing will run every twenty minutes/);
+    assert.equal(seen.launched, 0);
+  } finally {
+    site.close();
+  }
+});
+
+test("a page that only a script fills in goes on to Chromium", async () => {
+  const shell = "<!doctype html><title>App</title><div id=\"root\"></div><script src=\"/app.js\"></script><noscript>You need to enable JavaScript to run this app.</noscript>";
+  const site = await plainSite("shell.example.com", (_req, res) => void res.setHeader("content-type", "text/html").end(shell));
+  try {
+    const { seen, options } = counting();
+    await assert.rejects(render("https://shell.example.com/", CHROMIUM, { ...options, plainCa: site.cert, resolve: async () => ["93.184.216.34"], startProxy: (resolve) => startPublicProxy(resolve, () => connect(site.port, "127.0.0.1")) }), /browser was started/);
+    assert.equal(seen.launched, 1);
+  } finally {
+    site.close();
+  }
+});
+
+test("an error status, a document that is not text and a short page beside scripts all go on to Chromium", async () => {
+  const answers: Record<string, () => [number, string, string]> = {
+    "/gone": () => [403, "text/html", ARTICLE],
+    "/file": () => [200, "application/pdf", "%PDF-1.4 not text"],
+    "/short": () => [200, "text/html", "<title>t</title><p>Loading the scoreboard for you now, one moment please.</p><script>load()</script>"],
+  };
+  const site = await plainSite("mixed.example.com", (req, res) => {
+    const [status, type, body] = answers[req.url!]!();
+    res.writeHead(status, { "content-type": type }).end(body);
+  });
+  try {
+    for (const path of Object.keys(answers)) {
+      const { seen, options } = counting();
+      await assert.rejects(render(`https://mixed.example.com${path}`, CHROMIUM, { ...options, plainCa: site.cert, resolve: async () => ["93.184.216.34"], startProxy: (resolve) => startPublicProxy(resolve, () => connect(site.port, "127.0.0.1")) }), /browser was started/, path);
+      assert.equal(seen.launched, 1, path);
+    }
+  } finally {
+    site.close();
+  }
+});
+
+test("a plain request follows a public redirect but is refused at a redirect to a private address", async () => {
+  const site = await plainSite("hop.example.com", (req, res) => {
+    if (req.url === "/old") return void res.writeHead(301, { location: "/new" }).end();
+    if (req.url === "/inside") return void res.writeHead(302, { location: "https://inside.example.com/secret" }).end();
+    res.setHeader("content-type", "text/html").end(ARTICLE);
+  });
+  try {
+    const resolve = async (host: string) => (host === "inside.example.com" ? ["10.1.2.3"] : ["93.184.216.34"]);
+    const startProxy = (r: Parameters<typeof startPublicProxy>[0]) => startPublicProxy(r, () => connect(site.port, "127.0.0.1"));
+    const followed = await render("https://hop.example.com/old", CHROMIUM, { ...counting().options, plainCa: site.cert, resolve, startProxy });
+    assert.equal(followed.how, "plain");
+    assert.equal(followed.url, "https://hop.example.com/new");
+
+    const { seen, options } = counting();
+    const proxies: { refused: string[] }[] = [];
+    await assert.rejects(
+      render("https://hop.example.com/inside", CHROMIUM, {
+        ...options,
+        plainCa: site.cert,
+        resolve,
+        startProxy: async (r) => {
+          const proxy = await startPublicProxy(r, () => connect(site.port, "127.0.0.1"));
+          proxies.push(proxy);
+          return proxy;
+        },
+      }),
+      /browser was started/,
+    );
+    assert.deepEqual(proxies[0]!.refused, ["connect inside.example.com:443"]);
+    assert.equal(seen.launched, 1);
+  } finally {
+    site.close();
+  }
+});
+
+test("a plain request stops with the signal and starts no browser", async () => {
+  const held = new Set<() => void>();
+  const site = await plainSite("slow.example.com", (_req, res) => void held.add(() => res.end()));
+  try {
+    const controller = new AbortController();
+    const { seen, options } = counting();
+    const pending = render("https://slow.example.com/", CHROMIUM, { ...options, signal: controller.signal, plainCa: site.cert, resolve: async () => ["93.184.216.34"], startProxy: (resolve) => startPublicProxy(resolve, () => connect(site.port, "127.0.0.1")) });
+    await until("the request to arrive", () => held.size > 0);
+    const began = Date.now();
+    controller.abort(new Error("stopped"));
+    await assert.rejects(pending, /stopped/);
+    assert.ok(Date.now() - began < 1_000);
+    assert.equal(seen.launched, 0);
+  } finally {
+    for (const release of held) release();
+    site.close();
+  }
+});
+
+test("a plain request that outlasts its own limit gives up and the browser is asked", async () => {
+  const held = new Set<() => void>();
+  const site = await plainSite("stall.example.com", (_req, res) => void held.add(() => res.end()));
+  try {
+    const { seen, options } = counting();
+    await assert.rejects(render("https://stall.example.com/", CHROMIUM, { ...options, plainMs: 200, plainCa: site.cert, resolve: async () => ["93.184.216.34"], startProxy: (resolve) => startPublicProxy(resolve, () => connect(site.port, "127.0.0.1")) }), /browser was started/);
+    assert.equal(seen.launched, 1);
+  } finally {
+    for (const release of held) release();
     site.close();
   }
 });

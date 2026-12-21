@@ -6,6 +6,8 @@ export interface Page {
   url: string;
   contentType: string;
   body: string;
+  // Which way the page was read, set only by the public-only service.
+  how?: "plain" | "browser";
 }
 
 export type PageAnswer = Page | { error: string };
