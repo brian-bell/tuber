@@ -734,7 +734,7 @@ export class Bot {
         if (!deadline.aborted && signal.aborted) return;
         reply = deadline.aborted ? "That took longer than 3 minutes, so I stopped it and have no answer." : `That failed: ${errorText(err)}`;
       }
-      if (!this.holds(guard, chatId)) return;
+      if (controller.signal.aborted || !this.holds(guard, chatId)) return;
       const sent = await this.deps.chat.sendMessage(chatId, reply, { plain: true, replyTo: message.message_id });
       if (facts.length > 0) {
         try {
@@ -829,8 +829,8 @@ export class Bot {
         else ending("unanswered");
         reply = deadline.aborted ? "That lookup took longer than 90 seconds, so I stopped it and have no answer." : `That lookup failed: ${errorText(err)}`;
       }
-      // The conversation it began in is still the one: after /new or a change of gateway nothing is sent or kept.
-      if (!this.holds(guard, chatId)) return ending("dropped");
+      // A canceled job stays canceled even if the setting is switched back before its last source answers; the result can come from a path that never calls a model.
+      if (controller.signal.aborted || !this.holds(guard, chatId)) return ending("dropped");
       ending(ended.result);
       const sent = await this.deps.chat.sendMessage(chatId, reply, { plain: true, replyTo: message.message_id });
       if (facts.length > 0) {

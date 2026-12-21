@@ -36,7 +36,7 @@ interface World {
   store: ReturnType<typeof ledger>;
 }
 
-function world(env: NodeJS.ProcessEnv = {}): World {
+function world(env: NodeJS.ProcessEnv = {}, empty?: { youtube: Promise<void> }): World {
   const settings = config(env);
   const store = ledger();
   store.recordCheck(spec.id, checkKey(settings, spec), true, "2026-12-15T00:00:00Z");
@@ -60,16 +60,21 @@ function world(env: NodeJS.ProcessEnv = {}): World {
   const run: RunEngine = async (request) => {
     engine.asked.push(request);
     await engine.hold;
+    if (empty) throw new Error("the engine found nothing");
     return parseEngineOutput(fixture("last30/engine-home-assistant.json"), NOW);
   };
   const installed = { yes: true };
   const google: GoogleCalls = {
     call: async <T>(url: string) => {
+      if (empty) {
+        await empty.youtube;
+        return { items: [] } as T;
+      }
       const path = new URL(url).pathname;
       return (path.endsWith("/search") ? youtube.search : path.endsWith("/videos") ? youtube.videos : { items: [] }) as T;
     },
   };
-  const feed = (async (input: string | URL | Request) => new Response(String(input).startsWith("https://news.google.com/") ? fixture("last30/google-news-home-assistant.xml") : fixture("last30/bing-news-home-assistant.xml"))) as typeof fetch;
+  const feed = (async (input: string | URL | Request) => new Response(empty ? "<rss><channel></channel></rss>" : String(input).startsWith("https://news.google.com/") ? fixture("last30/google-news-home-assistant.xml") : fixture("last30/bing-news-home-assistant.xml"))) as typeof fetch;
   const bot = new Bot({
     config: settings,
     chat,
@@ -187,4 +192,26 @@ test("a model company change outside chat while the engine runs stops the 30-day
 
   assert.equal(w.prompts.some((prompt) => /^\[\d+\] /m.test(prompt)), false, "the writer was sent fetched items");
   assert.equal(w.chat.sent.length, before);
+});
+
+// Intent: a canceled 30-day job stays canceled when the setting is switched back before its last source answers and the
+// result needs no writer call; the completed turn from before is kept and nothing new is sent or stored.
+test("a 30-day job canceled by a model change stays canceled when the model is switched back before YouTube answers with nothing", async () => {
+  let release!: () => void;
+  const w = world({}, { youtube: new Promise<void>((resolve) => (release = resolve)) });
+  w.store.recordCheck("google/gemini-3.8-flash", checkKey(config({}), parseSpec("google/gemini-3.8-flash")!), true, "2026-12-15T00:00:00Z");
+  await w.bot.handle(w.chat.says("hello there"));
+  const turns = w.bot["memory"].turns(OWNER, NOW).length;
+  assert.ok(turns > 0, "no completed turn to keep");
+  await w.bot.handle(w.chat.says("/last30days home assistant"));
+  // The engine and news have answered; only YouTube is pending when the job is canceled.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await w.bot.handle(w.chat.says("model google/gemini-3.8-flash"));
+  await w.bot.handle(w.chat.says(`model ${spec.id}`));
+  const before = w.chat.sent.length;
+  release();
+  await w.bot.idle();
+
+  assert.equal(w.chat.sent.length, before, w.chat.texts.slice(before).join(" | "));
+  assert.equal(w.bot["memory"].turns(OWNER, NOW).length, turns);
 });
