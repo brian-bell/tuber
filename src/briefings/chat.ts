@@ -43,7 +43,8 @@ import { etLong, etParts, etShort } from "./time.js";
 import { slotView } from "./slots.js";
 import type { BriefingDef, Item, SourceDef } from "./types.js";
 import { verify } from "./verify.js";
-import { Deferred, type RoutineWeb } from "./web.js";
+import { Deferred } from "./admission.js";
+import type { RoutineWeb } from "./web.js";
 import { parseWriterOutput, writerPrompt } from "./writer.js";
 
 export interface ChatBriefingDeps {

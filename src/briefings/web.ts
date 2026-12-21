@@ -12,6 +12,8 @@ import type { Choice } from "../research/chooser.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
 import { research, type ResearchDeps } from "../research/run.js";
 import type { Ledger } from "../ledger.js";
+import { Deferred, holdingService } from "./admission.js";
+import { roomFor } from "./render.js";
 import type { BriefingDef } from "./types.js";
 
 export interface RoutineWeb {
@@ -34,20 +36,11 @@ export interface WebResult {
   note: string;
   // The titles, dates and links code wrote from what the run read: all that is kept of it for later questions. The answer's own words never are.
   facts: string[];
+  // False when the answer could not be fitted to one message and the text is the notice saying so.
+  fit: boolean;
 }
 
-const line = (text: string): WebResult => ({ text, line: true, note: "not looked up", facts: [] });
-
-// A routine's web run waits when a question typed in chat holds the browser and engine, or another routine does: chat comes first
-// and a scheduled start can wait for the next poll.
-export class Deferred extends Error {
-  readonly blocker: "chat" | "routine";
-  constructor(blocker: "chat" | "routine") {
-    super(blocker === "chat" ? "a lookup of the owner's is in progress" : "another routine's lookup is in progress");
-    this.blocker = blocker;
-  }
-}
-const HOLD_MS = 4 * 60_000;
+const line = (text: string): WebResult => ({ text, line: true, note: "not looked up", facts: [], fit: true });
 
 const NOTE_CHECKED = "looked up on the web; every statement checked against the pages or items it read";
 const NOTE_UNCHECKED = "looked up on the web; nothing was checked, so no answer is stated";
@@ -83,6 +76,7 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
   const began = clock().getTime();
   const live = () => clock().getTime();
   const name = def.title;
+  const room = roomFor(def, clock());
   const cannot = (why: string): WebResult | undefined => (asksToLook(prompt) ? line(`The ${name} routine asks for something to be looked up, which I did not do: ${why}.`) : undefined);
 
   const topic30 = last30Topic(prompt);
@@ -90,15 +84,14 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     if (web.last30Blocked || !web.last30) return line(`The ${name} routine asks for the last 30 days, which I did not look up: ${web.last30Blocked ?? "the 30-day engine is not set up"}.`);
     const asked = publicTopic(topic30);
     if ("refused" in asked) return line(`The ${name} routine was not looked up: ${asked.refused}`);
-    const held = ledger.holdWeb("engine", "routine", live(), HOLD_MS);
-    if ("blocker" in held) throw new Deferred(held.blocker);
     try {
-      const out = await lastThirtyDays({ ...web.last30, now: live, totalMs: LAST30_LIMITS.totalMs }, asked.query, AbortSignal.timeout(LAST30_LIMITS.totalMs));
-      return { text: out.text, line: false, note: out.answered ? NOTE_CHECKED : NOTE_UNCHECKED, facts: out.facts };
+      return await holdingService(ledger, "engine", live, async (): Promise<WebResult> => {
+        const out = await lastThirtyDays({ ...web.last30!, now: live, totalMs: LAST30_LIMITS.totalMs, room }, asked.query, AbortSignal.timeout(LAST30_LIMITS.totalMs));
+        return { text: out.text, line: false, note: out.answered ? NOTE_CHECKED : NOTE_UNCHECKED, facts: out.facts, fit: out.fit !== false };
+      });
     } catch (err) {
+      if (err instanceof Deferred) throw err;
       return line(`The ${name} routine's 30-day look-up failed: ${errorText(err)}.`);
-    } finally {
-      ledger.releaseWeb("engine", "routine", held.token);
     }
   }
   // An instruction not to open the link also keeps a search from opening it as a result: nothing is looked up.
@@ -129,28 +122,28 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     if (!proposed || "refused" in proposed) return line(`The ${name} routine was not looked up: ${proposed && "refused" in proposed ? proposed.refused : "I could not make a public search for it."}`);
     request = { text: prompt, question: prompt, query: proposed.query };
   }
-  const held = ledger.holdWeb("browser", "routine", live(), HOLD_MS);
-  if ("blocker" in held) throw new Deferred(held.blocker);
   try {
-    const out = await research(
-      {
-        ...web.lookup,
-        // No retry date: the oldest search in the month frees nothing of the routines' own share.
-        reserve: () =>
-          ledger.reserveRoutineSearch(live(), RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.routineSearchesPerWindow, RESEARCH_LIMITS.windowMs)
-            ? { ok: true }
-            : { ok: false, freeAt: undefined, why: "routines have used their share of this month's searches, or every search is used" },
-        now: live,
-        deadlineMs: RESEARCH_LIMITS.deadlineMs,
-      },
-      request,
-      AbortSignal.timeout(RESEARCH_LIMITS.deadlineMs),
-    );
-    const note = out.ended.result === "answered" ? NOTE_CHECKED : out.ended.opened > 0 ? NOTE_UNCHECKED : NOTE_NONE;
-    return { text: out.text, line: false, note, facts: out.facts };
+    return await holdingService(ledger, "browser", live, async (): Promise<WebResult> => {
+      const out = await research(
+        {
+          ...web.lookup!,
+          // No retry date: the oldest search in the month frees nothing of the routines' own share.
+          reserve: () =>
+            ledger.reserveRoutineSearch(live(), RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.routineSearchesPerWindow, RESEARCH_LIMITS.windowMs)
+              ? { ok: true }
+              : { ok: false, freeAt: undefined, why: "routines have used their share of this month's searches, or every search is used" },
+          now: live,
+          deadlineMs: RESEARCH_LIMITS.deadlineMs,
+          room,
+        },
+        request,
+        AbortSignal.timeout(RESEARCH_LIMITS.deadlineMs),
+      );
+      const note = out.ended.result === "answered" ? NOTE_CHECKED : out.ended.opened > 0 ? NOTE_UNCHECKED : NOTE_NONE;
+      return { text: out.text, line: false, note, facts: out.facts, fit: out.fit !== false };
+    });
   } catch (err) {
+    if (err instanceof Deferred) throw err;
     return line(`The ${name} routine's look-up failed: ${errorText(err)}.`);
-  } finally {
-    ledger.releaseWeb("browser", "routine", held.token);
   }
 }

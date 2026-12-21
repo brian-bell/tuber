@@ -4,7 +4,7 @@
 import { stamp } from "../chat/context.js";
 import { publicTopic } from "../research/query.js";
 import type { GoogleCalls } from "../videos.js";
-import { check, prepare, renderAnswer, renderList, type Reading } from "./answer.js";
+import { check, fitAnswer, fitList, prepare, type Reading } from "./answer.js";
 import { EngineNotInstalled, type RunEngine } from "./engine.js";
 import { LAST30_LIMITS } from "./limits.js";
 import { COMMUNITY_INSTRUCTIONS, COMMUNITY_TOKENS, communitiesFrom, WRITER_INSTRUCTIONS, WRITER_TOKENS, writtenFrom, type Ask } from "./model.js";
@@ -21,6 +21,8 @@ export interface Last30Deps {
   now: () => number;
   // Shorter limits, for tests.
   totalMs?: number;
+  // Characters the answer may take when it must go out as one message; absent, it is whole.
+  room?: number;
 }
 
 export interface Last30Outcome {
@@ -29,6 +31,8 @@ export interface Last30Outcome {
   facts: string[];
   // True only when the words are a written answer whose claims were checked against the items; a refusal or a bare list is not.
   answered: boolean;
+  // False only when the answer could not be made to fit its room and the text is the notice saying so.
+  fit?: boolean;
 }
 
 const message = (err: unknown) => (err instanceof Error ? err.message.split("\n")[0]!.slice(0, 120) : "it failed");
@@ -72,9 +76,9 @@ export async function lastThirtyDays(deps: Last30Deps, text: string, signal: Abo
   const head = `30-day research: "${topic}" (retrieved ${stamp(now)})`;
   const listed = (items: Found[]) => items.slice(0, 7).map((one) => `"${one.title.slice(0, 120)}" (${one.date.slice(0, 10)}) ${one.url}`);
 
-  if (found.length === 0) return { text: renderList(topic, found, notes, "Nothing came back for that topic."), facts: [head], answered: false };
+  if (found.length === 0) return { ...fitList(topic, found, notes, "Nothing came back for that topic.", deps.room), facts: [head], answered: false };
   const room = hardEnd - Date.now();
-  const failure = (why: string) => ({ answered: false, text: renderList(topic, found, notes, why), facts: [head, ...listed([...found].sort((a, b) => Date.parse(b.date) - Date.parse(a.date)))] });
+  const failure = (why: string) => ({ answered: false, ...fitList(topic, found, notes, why, deps.room), facts: [head, ...listed([...found].sort((a, b) => Date.parse(b.date) - Date.parse(a.date)))] });
   if (room < 3_000) return failure("I ran out of time before the summary could be written.");
 
   const prepared = prepare(topic, found, now);
@@ -88,5 +92,5 @@ export async function lastThirtyDays(deps: Last30Deps, text: string, signal: Abo
   }
   if (!reading.lead && reading.claims.length === 0) return failure("Nothing the writer said held up against the items.");
   const cited = [...(reading.lead ? [reading.lead] : []), ...reading.claims].flatMap((claim) => claim.cites.map((n) => prepared.items[n - 1]!));
-  return { answered: true, text: renderAnswer(topic, reading, notes), facts: [head, ...listed([...new Map(cited.map((one) => [one.url, one])).values()])] };
+  return { answered: true, ...fitAnswer(topic, reading, notes, deps.room), facts: [head, ...listed([...new Map(cited.map((one) => [one.url, one])).values()])] };
 }

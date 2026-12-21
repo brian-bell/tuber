@@ -6,7 +6,9 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Ledger } from "../src/ledger.js";
 import { stamp } from "../src/chat/context.js";
-import { fitOneMessage } from "../src/briefings/render.js";
+import { fitAnswer, fitList } from "../src/last30/answer.js";
+import { NO_FIT } from "../src/research/fit.js";
+import { research } from "../src/research/run.js";
 import { MockLanguageModelV4 } from "ai/test";
 import { briefingWeb } from "../src/briefings/model.js";
 import { newBriefing } from "../src/briefings/edit.js";
@@ -269,24 +271,47 @@ test("an answer whose first statement alone is longer than one Telegram message 
   assert.deepEqual(w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.ids, [message.messageId]);
 });
 
-test("a shorter answer is sent as written; a long public answer leaves out whole statements from the end, with only the sources the kept ones cite", () => {
-  const head = "Weather — Fri, Dec 18";
-  const claim = (n: number) => `Claim ${n} is stated here with its figure ${n}0 [${n}]. ${"x".repeat(90)}`;
-  const source = (n: number) => `[${n}] Page ${n} — https://example.org/page-${n}`;
-  const text = ["Last 30 days: topic", "", claim(1), claim(2), claim(3), "", "Sources:", source(1), source(2), source(3)].join("\n");
-  assert.equal(fitOneMessage(head, text, 4096), `${head}\n\n${text}`);
-  const cut = fitOneMessage(head, text, 330);
-  assert.ok(cut.length <= 330, cut);
-  assert.match(cut, /^Weather — Fri, Dec 18\n\nLast 30 days: topic\n\nClaim 1 is stated here with its figure 10 \[1\]\. x{90}\n/);
-  assert.doesNotMatch(cut, /Claim 3|page-3/);
-  assert.match(cut, /\d more statements? (?:was|were) left out to fit one message\./);
-  assert.match(cut, /\[1\] Page 1 — https:\/\/example\.org\/page-1/);
-  assert.equal(fitOneMessage(head, text, 120), `${head}\n\nThe checked answer was too long to send in one message, so I sent none of it.`);
-  // A list answer's bare address stays with its entry.
-  const list = ["Last 30 days: topic", "", "Why. Newest items:", "", "Dec 1 · News · Item A", "https://example.org/a", `Dec 2 · News · Item B ${"y".repeat(100)}`, "https://example.org/b", "", "Read 3 items."].join("\n");
-  const shorter = fitOneMessage(head, list, 200);
-  assert.doesNotMatch(shorter, /Item B|example\.org\/b/);
-  assert.match(shorter, /Item A\nhttps:\/\/example\.org\/a/);
+test("a public answer that must fit one message leaves out whole statements from the end with only the sources the kept ones cite, or whole page entries when none is stated, or sends a notice", async () => {
+  const ask = async (w: World, room: number | undefined) => {
+    const lookup = w.deps.web!.lookup!;
+    return research({ ...lookup, reserve: () => ({ ok: true }), now: () => FRIDAY.getTime(), ...(room === undefined ? {} : { room }) }, { text: WEATHER, query: "Boston weather" }, AbortSignal.timeout(5_000));
+  };
+  const checked = world();
+  checked.reader.answer = (evidence) =>
+    JSON.stringify({
+      claims: [
+        { text: "Boston Logan is Fair at 44°F.", spans: [idOf(evidence, "44°F")] },
+        { text: `The harbor station also reads 44°F with ${"clear skies and a light wind over the water ".repeat(8)}`, spans: [idOf(evidence, "44°F")] },
+        { text: `The airport station reads 44°F as well with ${"high thin cloud and no rain expected today ".repeat(8)}`, spans: [idOf(evidence, "44°F")] },
+      ],
+      conflicts: [],
+    });
+  const whole = (await ask(checked, undefined)).text;
+  assert.match(whole, /airport station/);
+  const trimmed = await ask(checked, whole.length - 100);
+  assert.equal(trimmed.fit, true);
+  assert.ok(trimmed.text.length <= whole.length - 100);
+  assert.match(trimmed.text, /Boston Logan is Fair at 44°F\. \[1\]/);
+  assert.match(trimmed.text, /harbor station/);
+  assert.doesNotMatch(trimmed.text, /airport station/);
+  assert.match(trimmed.text, /1 more statement was left out to fit one message\./);
+  assert.match(trimmed.text, /\[1\] National Weather Service/);
+  assert.deepEqual(await ask(checked, 60).then((out) => [out.fit, out.text]), [false, NO_FIT]);
+
+  const metadata = world({ TUBER_SEARCH_EVIDENCE: "metadata" });
+  const lookup = metadata.deps.web!.lookup!;
+  const urls = [NWS, "https://site1.example.org/forecast", "https://site2.example.org/forecast"];
+  metadata.deps.web!.lookup = {
+    ...lookup,
+    search: async () => urls.map((url) => ({ url })),
+    page: async (url) => ({ url, body: `<html><head><title>Boston forecast for ${url.length}</title></head><body><p>${"The forecast for Boston today is fair with light winds and no rain expected. ".repeat(8)}</p></body></html>`, contentType: "text/html", status: 200 }),
+  };
+  const listed = (await ask(metadata, undefined)).text;
+  assert.deepEqual([...listed.matchAll(/^\[(\d+)\] /gm)].map((one) => one[1]), ["1", "2", "3"]);
+  const fewer = await ask(metadata, listed.length - 60);
+  assert.deepEqual([...fewer.text.matchAll(/^\[(\d+)\] /gm)].map((one) => one[1]), ["1", "2"]);
+  assert.match(fewer.text, /1 more page was left out to fit one message\./);
+  assert.equal((await ask(metadata, 80)).fit, false);
 });
 
 test("a run that began before the owner deleted or edited its routine does not bring back its history or undo the edit", async () => {
@@ -345,36 +370,43 @@ test("a write for a routine is made only while the routine is the one the run be
   const theirs = new Ledger(join(dir, "ledger.db"));
   const def = newBriefing({ name: "once", days: [5], time: "15:00", date: "2026-12-18", prompt: "Remind me to bring an umbrella", sources: [], today: "2026-12-17" });
   mine.saveBriefing(def);
+  const began = mine.briefings().find((one) => one.name === "once")!;
   let written = 0;
-  assert.equal(mine.whileUnchanged(def, () => written++), true);
+  assert.equal(mine.whileUnchanged(began, () => written++), true);
+  // Each of these makes a different save of the routine, even the identical recreation and the edit that is changed back.
   theirs.deleteBriefing("once");
   theirs.saveBriefing({ ...def });
-  // An identical recreation cannot be told apart; an edit or a different replacement can.
+  assert.equal(mine.whileUnchanged(began, () => written++), false);
   theirs.saveBriefing({ ...def, prompt: "Remind me to bring a coat", scope: "Remind me to bring a coat" });
-  assert.equal(mine.whileUnchanged(def, () => written++), false);
+  theirs.saveBriefing({ ...def });
+  assert.equal(mine.whileUnchanged(began, () => written++), false);
   theirs.deleteBriefing("once");
-  assert.equal(mine.whileUnchanged(def, () => written++), false);
+  assert.equal(mine.whileUnchanged(began, () => written++), false);
   assert.equal(written, 1);
 });
 
-test("a public overflow whose statements carry no numbers keeps every source, one whose first statement cannot fit is recorded as not looked up, and a list introduction alone is never sent", () => {
-  const head = "Weather — Fri, Dec 18";
-  const pages = Array.from({ length: 4 }, (_, i) => `[${i + 1}] Page ${i + 1} — https://example.org/p${i + 1} (retrieved today) ${"t".repeat(60)}`);
-  const metadata = ["I opened these pages and cannot state what they say:", "", "Sources:", ...pages].join("\n");
-  assert.equal(fitOneMessage(head, metadata, 700), `${head}\n\n${metadata}`);
-  // Overflowing statements without numbers still leave every source listed with the statement kept.
-  const statements = ["Opened pages:", "", "Page one is at https://example.org/p1", `Page two says little ${"u".repeat(200)}`, "", ...metadata.split("\n\n").slice(1)].join("\n");
-  const trimmed = fitOneMessage(head, statements, 640);
-  assert.ok(trimmed.length <= 640, trimmed);
-  assert.doesNotMatch(trimmed, /Page two/);
-  for (const n of [1, 2, 3, 4]) assert.match(trimmed, new RegExp(`\\[${n}\\] Page ${n} — https://example.org/p${n}`));
-  const intro = ["Last 30 days: topic", "", "Nothing could be read, so these are the newest items I found:", "", `Dec 1 · News · ${"z".repeat(300)}`, "https://example.org/a", "", "Read 3 items."].join("\n");
-  // Room for the introduction alone is not an answer: nothing in it carries a link or a number.
-  assert.equal(fitOneMessage(head, intro, 260), `${head}\n\nThe checked answer was too long to send in one message, so I sent none of it.`);
-  assert.equal(fitOneMessage(head, intro, 120), `${head}\n\nThe checked answer was too long to send in one message, so I sent none of it.`);
-  const rendered = renderLookup(newBriefing({ name: "w", days: [5], time: "15:00", prompt: WEATHER, sources: [], today: "2026-12-17" }), `Claim [1]. ${"x".repeat(5000)}\n\nSources:\n[1] Page — https://example.org/p1`, FRIDAY, ["Public search: \"x\""], false);
-  assert.equal(rendered.fit, false);
-  assert.doesNotMatch(rendered.entry.lead, /Claim/);
+test("a 30-day answer that must fit one message leaves out whole bullets and list entries from the end, and sends a notice when not even the first fits", () => {
+  const link = (n: number) => ({ label: `Item ${n}`, url: `https://example.org/item-${n}` });
+  const claim = (n: number) => ({ text: `Claim ${n} is stated here. ${"x".repeat(100)}`, links: [link(n)], cites: [n] });
+  const reading = { lead: { text: "Home Assistant 2026.12.2 came out.", links: [link(0)], cites: [1] }, claims: [claim(1), claim(2), claim(3)], dropped: 0 };
+  const notes = [{ source: "news" as const, state: "read" as const, count: 3 }];
+  const whole = fitAnswer("home assistant", reading, notes);
+  assert.equal(whole.fit, true);
+  const trimmed = fitAnswer("home assistant", reading, notes, whole.text.length - 60);
+  assert.equal(trimmed.fit, true);
+  assert.match(trimmed.text, /Claim 2 is stated here\.[^\n]*\n {2}Item 2: https:\/\/example\.org\/item-2/);
+  assert.doesNotMatch(trimmed.text, /Claim 3|item-3/);
+  assert.match(trimmed.text, /1 more statement was left out to fit one message\./);
+  assert.deepEqual(fitAnswer("home assistant", reading, notes, 30), { text: NO_FIT, fit: false });
+
+  const found = [1, 2, 3, 4].map((n) => ({ source: "news" as const, title: `Item ${n} ${"y".repeat(100)}`, url: `https://example.org/item-${n}`, date: `2026-12-0${n}T00:00:00Z`, text: "", rank: 1 }));
+  const full = fitList("home assistant", found, notes, "Nothing held up.");
+  const fewer = fitList("home assistant", found, notes, "Nothing held up.", full.text.length - 150);
+  assert.equal(fewer.fit, true);
+  assert.match(fewer.text, /item-4\n/);
+  assert.doesNotMatch(fewer.text, /item-1\b/);
+  assert.match(fewer.text, /\d more items? (?:was|were) left out to fit one message\./);
+  assert.deepEqual(fitList("home assistant", found, notes, "Nothing held up.", 40), { text: NO_FIT, fit: false });
 });
 
 test("a public lookup with eight long source entries is delivered as one message in checked mode and in metadata mode, with every source it lists, never cut", async () => {

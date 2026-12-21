@@ -5,6 +5,7 @@
 import { etParts, etShort } from "../briefings/time.js";
 import type { Item } from "../briefings/types.js";
 import { verify } from "../briefings/verify.js";
+import { NO_FIT, leftOut } from "../research/fit.js";
 import { grounded } from "../research/reader.js";
 import { LAST30_LIMITS } from "./limits.js";
 import type { Written } from "./model.js";
@@ -96,20 +97,41 @@ export function sourceLine(notes: SourceNote[]): string {
 
 const link = (one: { label: string; url: string }) => `${one.label}: ${one.url}`;
 
-export function renderAnswer(topic: string, reading: Reading, notes: SourceNote[]): string {
-  const lines = [`Last 30 days: ${topic}`, ""];
-  if (reading.lead) lines.push(reading.lead.text, ...reading.lead.links.map(link), "");
-  for (const claim of reading.claims) lines.push(`• ${claim.text}`, ...claim.links.map((one) => `  ${link(one)}`));
-  lines.push("", sourceLine(notes));
-  if (reading.dropped > 0) lines.push(`${reading.dropped} statement${reading.dropped === 1 ? " was" : "s were"} left out because the items did not support ${reading.dropped === 1 ? "it" : "them"}.`);
-  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+// With a room, whole bullets are left out from the end, then the notice if even the lead and title do not fit; never a cut word.
+export function fitAnswer(topic: string, reading: Reading, notes: SourceNote[], room?: number): { text: string; fit: boolean } {
+  const build = (kept: number): string => {
+    const lines = [`Last 30 days: ${topic}`, ""];
+    if (reading.lead) lines.push(reading.lead.text, ...reading.lead.links.map(link), "");
+    for (const claim of reading.claims.slice(0, kept)) lines.push(`• ${claim.text}`, ...claim.links.map((one) => `  ${link(one)}`));
+    lines.push("", sourceLine(notes));
+    if (reading.claims.length > kept) lines.push(leftOut(reading.claims.length - kept, "statement"));
+    if (reading.dropped > 0) lines.push(`${reading.dropped} statement${reading.dropped === 1 ? " was" : "s were"} left out because the items did not support ${reading.dropped === 1 ? "it" : "them"}.`);
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  };
+  for (let kept = reading.claims.length; kept >= (reading.lead ? 0 : 1); kept--) {
+    const text = build(kept);
+    if (room === undefined || text.length <= room) return { text, fit: true };
+  }
+  return { text: NO_FIT, fit: false };
 }
 
-// The newest dated items, as fetched: no sentence of ours stands between the owner and the sources.
-export function renderList(topic: string, found: Found[], notes: SourceNote[], why: string): string {
+export const renderAnswer = (topic: string, reading: Reading, notes: SourceNote[]): string => fitAnswer(topic, reading, notes).text;
+
+// The newest dated items, as fetched: no sentence of ours stands between the owner and the sources. With a room, whole entries are left out from the end.
+export function fitList(topic: string, found: Found[], notes: SourceNote[], why: string, room?: number): { text: string; fit: boolean } {
   const newest = [...found].sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).slice(0, LAST30_LIMITS.fallbackItems);
-  const lines = [`Last 30 days: ${topic}`, "", found.length > 0 ? `${why} These are the newest items I found, not summarized:` : `${why} I found no items to list.`, ""];
-  for (const one of newest) lines.push(`${etShort(etParts(new Date(one.date)).date)} · ${SOURCE_NAMES[one.source]} · ${cut(one.title, 120)}`, one.url);
-  lines.push("", sourceLine(notes));
-  return lines.join("\n").trim();
+  const build = (kept: number): string => {
+    const lines = [`Last 30 days: ${topic}`, "", found.length > 0 ? `${why} These are the newest items I found, not summarized:` : `${why} I found no items to list.`, ""];
+    for (const one of newest.slice(0, kept)) lines.push(`${etShort(etParts(new Date(one.date)).date)} · ${SOURCE_NAMES[one.source]} · ${cut(one.title, 120)}`, one.url);
+    if (newest.length > kept) lines.push("", leftOut(newest.length - kept, "item"));
+    lines.push("", sourceLine(notes));
+    return lines.join("\n").trim();
+  };
+  for (let kept = newest.length; kept >= Math.min(1, newest.length); kept--) {
+    const text = build(kept);
+    if (room === undefined || text.length <= room) return { text, fit: true };
+  }
+  return { text: NO_FIT, fit: false };
 }
+
+export const renderList = (topic: string, found: Found[], notes: SourceNote[], why: string): string => fitList(topic, found, notes, why).text;

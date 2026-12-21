@@ -298,13 +298,13 @@ export class Ledger {
       .map((row) => readRoutine(String(row.definition)));
   }
 
-  // Runs `write` only while the routine is still exactly the one a run began with, and in the same write transaction as that check, so an
+  // Runs `write` only while the routine is still the save a run began with (the same revision), and in the same write transaction as that check, so an
   // edit, deletion or replacement made through another connection cannot fall between the check and the write.
   whileUnchanged(def: BriefingDef, write: () => void): boolean {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const now = this.briefings().find((one) => one.name === def.name);
-      const same = now !== undefined && JSON.stringify(now) === JSON.stringify(def);
+      const same = now !== undefined && now.rev === def.rev;
       if (same) write();
       this.db.exec("COMMIT");
       return same;
@@ -320,7 +320,7 @@ export class Ledger {
       .prepare(
         "INSERT INTO briefings (name, position, definition) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET definition = excluded.definition",
       )
-      .run(def.name, next, JSON.stringify({ ...def, scope: def.prompt }));
+      .run(def.name, next, JSON.stringify({ ...def, scope: def.prompt, rev: randomUUID() }));
   }
 
   // Gives each row written before routines a prompt, in one transaction. The Grok Build naming

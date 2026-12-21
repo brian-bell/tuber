@@ -1,6 +1,7 @@
 // Telegram HTML for a briefing. The version line and the line of what could not
 // be read are made here from what was fetched, never by the writer; every link
 // is a fetched item's own address.
+import { NO_FIT, ONE_MESSAGE } from "../research/fit.js";
 import { advisoryIds, type Claim, type Verified } from "./verify.js";
 import { etLong, etParts, etShort } from "./time.js";
 import type { BriefingLogEntry } from "../ledger.js";
@@ -145,58 +146,18 @@ export function renderPlain(def: BriefingDef, text: string, now: Date): Rendered
   };
 }
 
-// A web run's words, as plain text. What is kept for later questions is only what code wrote from the run (`facts`: query, titles,
-// dates, links); the model's own sentences are never kept, and a one-line refusal, which code wrote, is.
-const ONE_MESSAGE = 4096;
-export const NO_FIT = "The checked answer was too long to send in one message, so I sent none of it.";
+// A web run's words, as plain text, in one message that stands alone: the lookup itself fits whole statements and entries to `room`
+// (research/fit.ts), so nothing here cuts or re-reads them. What is kept for later questions is only what code wrote from the run
+// (`facts`: query, titles, dates, links); the model's own sentences are never kept, and a one-line refusal, which code wrote, is.
+const headOf = (def: BriefingDef, now: Date): string => `${def.title} — ${etLong(etParts(now).date)}`;
 
-// A web answer goes out as one message that stands alone, so no part of it can arrive without its sources and a send that fails leaves
-// nothing half delivered (a later poll runs the research again). When it would pass the limit, whole statements (each with its link
-// lines) are left out from the end with a line saying so, and a numbered source is dropped only when no kept statement cites it. A first
-// statement that cannot fit alone is never cut at a word, which could change what a checked claim says: the notice says none was sent.
-export function fitOneMessage(head: string, text: string, limit = ONE_MESSAGE): string {
-  const whole = `${head}\n\n${text}`;
-  if (whole.length <= limit) return whole;
-  const split = text.lastIndexOf("\n\n");
-  const tail = (split > 0 ? text.slice(split + 2) : "").split("\n");
-  const groups: string[][] = [];
-  for (const row of (split > 0 ? text.slice(0, split) : text).split("\n")) {
-    if (row.trim() === "") continue;
-    // A link line belongs to the statement above it, whether indented, labelled, or a bare address in a list.
-    if ((/^\s/.test(row) || /^[^•].*: https?:\/\/\S+$/.test(row) || /^https?:\/\/\S+$/.test(row)) && groups.length > 0) groups.at(-1)!.push(row);
-    else groups.push([row]);
-  }
-  // A 30-day answer's title line is kept whatever else is left out.
-  const title = groups.length > 1 && /^Last 30 days: /.test(groups[0]![0]!) ? groups.shift()! : [];
-  const make = (kept: string[][], left: number): string => {
-    const cited = new Set([...kept.flat().join("\n").matchAll(/\[(\d+)\]/g)].map((one) => one[1]));
-    // An answer whose statements carry no numbers (page metadata, an unchecked reply) lists its sources whole.
-    const numbered = [...groups.flat().join("\n").matchAll(/\[(\d+)\]/g)].length > 0;
-    let keep = true;
-    const sources = tail.filter((row) => {
-      const number = /^\[(\d+)\]/.exec(row)?.[1];
-      if (number !== undefined) keep = !numbered || cited.has(number);
-      return keep;
-    });
-    const note = left > 0 ? `${left} more statement${left === 1 ? " was" : "s were"} left out to fit one message.` : "";
-    return [head, "", ...title, "", ...kept.flat(), "", ...(note ? [note] : []), ...sources].join("\n").replace(/\n{3,}/g, "\n\n").trim();
-  };
-  const kept = [...groups];
-  while (kept.length > 1 && make(kept, groups.length - kept.length).length > limit) kept.pop();
-  const fitted = make(kept, groups.length - kept.length);
-  // A list introduction with none of its items, or an answer with no statement left that carries a link or a number, says nothing.
-  const informs = kept.flat().some((row) => /https?:\/\/|\[\d+\]/.test(row));
-  return fitted.length <= limit && informs ? fitted : `${head}\n\n${NO_FIT}`;
-}
+// The room a lookup has for its own words under the heading, with a margin for the date reading differently by the time it is sent.
+export const roomFor = (def: BriefingDef, now: Date): number => ONE_MESSAGE - headOf(def, now).length - 2 - 16;
 
-export function renderLookup(def: BriefingDef, text: string, now: Date, facts: string[], line: boolean): Rendered & { plain: string; fit: boolean } {
-  const head = `${def.title} — ${etLong(etParts(now).date)}`;
-  const fitted = fitOneMessage(head, text);
-  const fit = !fitted.endsWith(NO_FIT) || text.endsWith(NO_FIT);
-  const plain = fitted;
+export function renderLookup(def: BriefingDef, text: string, now: Date, facts: string[], line: boolean, fit = true): Rendered & { plain: string } {
+  const plain = `${headOf(def, now)}\n\n${text}`;
   const kept = line ? [text] : fit ? facts : [NO_FIT];
   return {
-    fit,
     plain,
     html: escapeHtml(plain),
     entry: entryOf(kept[0] ?? "", kept.join("\n").match(/https:\/\/[^\s<>"']+/g) ?? [], kept.join("\n"), { versions: [], notReached: [] }),

@@ -9,7 +9,8 @@ import { reasonOf, type SweepResult, type Tally } from "../record.js";
 import type { Chat } from "../telegram.js";
 import { assemble, collect, versionsOf, windowStart } from "./collect.js";
 import type { ReadDeps } from "./readers.js";
-import { Deferred, webStep, type RoutineWeb } from "./web.js";
+import { Deferred } from "./admission.js";
+import { webStep, type RoutineWeb } from "./web.js";
 import { renderBriefing, renderList, renderLookup, renderPlain, type Cited, type Rendered } from "./render.js";
 import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, scheduledOn } from "./time.js";
 import type { BriefingDef, BriefingSlot } from "./types.js";
@@ -107,9 +108,9 @@ async function composePlain(deps: BriefDeps, def: BriefingDef): Promise<Composed
   const looked = await webStep(deps.web, deps.ledger, def, deps.now);
   if (looked) {
     // A lookup's words are code's own, with links it wrote from pages it opened, and are sent whole. The record says only what the run showed.
-    const { fit, ...rendered } = renderLookup(def, looked.text, deps.now(), looked.facts, looked.line);
+    const rendered = renderLookup(def, looked.text, deps.now(), looked.facts, looked.line, looked.fit);
     // A notice that nothing fit is not a delivered checked answer, and the record says so.
-    return { ...rendered, kind: "briefing", notReached: [], failed: [], sources: [], note: fit ? looked.note : "not looked up: the answer was too long to send in one message" };
+    return { ...rendered, kind: "briefing", notReached: [], failed: [], sources: [], note: looked.fit ? looked.note : "not looked up: the answer was too long to send in one message" };
   }
   if ("unavailable" in deps.writer) throw new Error(`the ${def.title} routine was not run: ${deps.writer.unavailable}`);
   const now = deps.now();

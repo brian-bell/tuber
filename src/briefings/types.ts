@@ -49,6 +49,9 @@ export interface BriefingDef {
   // The New York day the routine was made. A slot before it was never due, so it is never missed.
   created?: string;
   sources: SourceDef[];
+  // Which save of the routine this is: every save writes a new one, so a run that began with an earlier save (or before the routine
+  // was deleted and made again) can tell it is no longer the routine's own run. Rows saved before this field have none.
+  rev?: string;
 }
 
 // One thing a source said, as the writer sees it and as the checks read it.

@@ -3,6 +3,7 @@ import { stamp, terms } from "../chat/context.js";
 import type { ProbeDeps } from "../briefings/probe.js";
 import type { Fetch } from "../repair/browser.js";
 import type { Search, SearchResult } from "./brave.js";
+import { NO_FIT, leftOut } from "./fit.js";
 import { RESEARCH_LIMITS, TOPIC_MARK } from "./limits.js";
 import { availableLinks, numberedLinks, openPage, type OpenedPage } from "./pages.js";
 import { buildEvidence, parseReaderOutput, verifyReading, type Read, type Read1 } from "./reader.js";
@@ -24,6 +25,8 @@ export interface ResearchDeps {
   // The turn's own deadline, which optional steps are cut short before; the limit unless a test sets it.
   deadlineMs?: number;
   progress?: (query: string, searchNumber: number) => Promise<void>;
+  // Characters the answer may take when it must go out as one message; absent, it is whole.
+  room?: number;
 }
 
 export interface Request {
@@ -54,6 +57,8 @@ export interface Ended {
 
 export interface Outcome {
   text: string;
+  // False only when the answer could not be made to fit its room and the text is the notice saying so.
+  fit?: boolean;
   ended: Ended;
   // The public subject this lookup was about, for a follow-up to search under; set only by code from a query that was sent.
   subject?: string;
@@ -123,24 +128,54 @@ function describe(page: OpenedPage, n: number, now: number): string {
 
 const refs = (pages: number[]) => pages.map((n) => `[${n}]`).join("");
 
-function render(opened: OpenedPage[], failures: string[], read: Read | undefined, mode: "excerpts" | "metadata", note: string[], now: number): string {
-  const lines: string[] = [];
-  if (read && read.claims.length + read.conflicts.length > 0) {
-    lines.push(...read.claims.map((claim) => `${claim.text} ${refs(claim.pages)}`));
-    for (const conflict of read.conflicts) lines.push(`The sources disagree: ${conflict.text} ${refs(conflict.pages)}`);
-  } else if (opened.length > 0) {
-    lines.push(
-      mode === "metadata"
-        ? "These pages opened and are public. No model read them and I am not stating an answer from them:"
-        : "I could not check an answer against what the pages say, so I am not stating one. These pages opened:",
-    );
+interface Statement {
+  line: string;
+  pages: number[];
+}
+
+function render(opened: OpenedPage[], failures: string[], read: Read | undefined, mode: "excerpts" | "metadata", note: string[], now: number, room?: number): { text: string; fit: boolean } {
+  const statements: Statement[] = read
+    ? [
+        ...read.claims.map((claim) => ({ line: `${claim.text} ${refs(claim.pages)}`, pages: claim.pages })),
+        ...read.conflicts.map((conflict) => ({ line: `The sources disagree: ${conflict.text} ${refs(conflict.pages)}`, pages: conflict.pages })),
+      ]
+    : [];
+  // `kept` statements and the first `listed` opened pages (or, with statements, the pages they cite); the rest are named as left out.
+  const build = (kept: number, listed: number[]): string => {
+    const lines: string[] = [];
+    if (statements.length > 0) lines.push(...statements.slice(0, kept).map((one) => one.line));
+    else if (opened.length > 0) {
+      lines.push(
+        mode === "metadata"
+          ? "These pages opened and are public. No model read them and I am not stating an answer from them:"
+          : "I could not check an answer against what the pages say, so I am not stating one. These pages opened:",
+      );
+    }
+    if (opened.length === 0) lines.push("I could not open any public page for that, so I have no answer.");
+    lines.push("", ...note);
+    if (statements.length > kept) lines.push(leftOut(statements.length - kept, "statement"));
+    else if (statements.length === 0 && opened.length > listed.length) lines.push(leftOut(opened.length - listed.length, "page"));
+    if (read && read.dropped > 0) lines.push(`${read.dropped} statement${read.dropped === 1 ? " was" : "s were"} left out because the pages did not support it.`);
+    lines.push(...failures.map((failure) => `Could not open ${failure}`));
+    if (listed.length > 0) lines.push("", "Sources:", ...listed.map((n) => describe(opened[n - 1]!, n, now)));
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  };
+  const all = opened.map((_, at) => at + 1);
+  const whole = build(statements.length, all);
+  if (room === undefined || whole.length <= room) return { text: whole, fit: true };
+  // Whole statements from the end, then the pages only they cited; or, with no statements, whole page entries from the end. Never a cut word.
+  if (statements.length > 0) {
+    for (let kept = statements.length - 1; kept >= 1; kept--) {
+      const text = build(kept, all.filter((n) => statements.slice(0, kept).some((one) => one.pages.includes(n))));
+      if (text.length <= room) return { text, fit: true };
+    }
+  } else {
+    for (let listed = opened.length - 1; listed >= 1; listed--) {
+      const text = build(0, all.slice(0, listed));
+      if (text.length <= room) return { text, fit: true };
+    }
   }
-  if (opened.length === 0) lines.push("I could not open any public page for that, so I have no answer.");
-  lines.push("", ...note);
-  if (read && read.dropped > 0) lines.push(`${read.dropped} statement${read.dropped === 1 ? " was" : "s were"} left out because the pages did not support it.`);
-  lines.push(...failures.map((failure) => `Could not open ${failure}`));
-  if (opened.length > 0) lines.push("", "Sources:", ...opened.map((page, at) => describe(page, at + 1, now)));
-  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { text: NO_FIT, fit: false };
 }
 
 export async function research(deps: ResearchDeps, request: Request, signal: AbortSignal): Promise<Outcome> {
@@ -306,5 +341,6 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   const mode = deps.read ? "excerpts" : "metadata";
   const answered = read !== undefined && read.claims.length + read.conflicts.length > 0;
   const ended: Ended = { result: answered ? "answered" : opened.length > 0 ? "unanswered" : "no_pages", opened: opened.length, failed: failures.length, slow: slowPages, plain: opened.filter((page) => page.how === "plain").length };
-  return { text: render(opened, failures, read, mode, note, done), ...(searches && subject ? { subject } : {}), facts, ended };
+  const rendered = render(opened, failures, read, mode, note, done, deps.room);
+  return { text: rendered.text, fit: rendered.fit, ...(searches && subject ? { subject } : {}), facts, ended };
 }
