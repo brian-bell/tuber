@@ -671,10 +671,43 @@ test("/new, or a change of the reader's company, while a lookup waits drops its 
     release();
     await w.bot.idle();
 
+    assert.deepEqual(w.readers, [], `${reset}: fetched passages reached the reader model`);
     assert.equal(w.chat.sent.length, after, `${reset}: something was sent after the reset: ${w.chat.texts.slice(sent).join(" | ")}`);
     assert.deepEqual(w.bot["memory"].turns(OWNER, NOW), [], reset);
     assert.deepEqual(w.bot["disk"].turns(OWNER, NOW), [], reset);
   }
+});
+
+// Intent: a setting changed outside chat stops the delayed reader call, and switching back does not revive the lookup.
+test("a reader company change outside chat while a page loads sends no passages to the reader, even after switching back", async () => {
+  const w = world();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  w.pages.set(NWS, async () => {
+    await held;
+    return pageAt(NWS, NWS_HTML);
+  });
+  w.reader.answer = (evidence) => answers(claim("Boston has a high near 40.", idOf(evidence, "high near 40")));
+  await say(w, "what's the weather in Boston right now?");
+  const sent = w.chat.sent.length;
+  w.store.setSetting("model", "google/gemini-3.8-flash");
+  release();
+  await w.bot.idle();
+  w.store.setSetting("model", spec.id);
+
+  assert.deepEqual(w.readers, []);
+  assert.equal(w.chat.sent.length, sent);
+});
+
+// Intent: the model command ends the running lookup itself, not only its delivery: its search is aborted at once.
+test("a model command that changes the reader company aborts the waiting search at once", async () => {
+  const w = world();
+  w.results.next = () => new Promise<SearchResult[]>(() => {});
+  await say(w, "what's the weather in Boston right now?");
+  await say(w, "model google/gemini-3.8-flash");
+  const ended = await Promise.race([w.bot.idle().then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1000).unref())]);
+
+  assert.equal(ended, true, "the lookup was still waiting on its search");
 });
 
 test("after /new a new lookup may start while the dropped one is still waiting", async () => {

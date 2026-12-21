@@ -718,7 +718,7 @@ export class Bot {
         const out = await lastThirtyDays(
           {
             engine: this.deps.last30?.engine ?? engineClient(config.last30Socket, () => this.now),
-            ask: modelAsk(this.model(spec, chatId)),
+            ask: this.guardCall(modelAsk(this.model(spec, chatId)), guard, chatId, controller),
             fetch: this.deps.last30?.fetch ?? this.deps.web?.fetch ?? fetch,
             google: this.deps.last30?.google ?? googleAuth(config),
             now: () => this.now,
@@ -730,7 +730,7 @@ export class Bot {
         reply = out.text;
         facts = out.facts;
       } catch (err) {
-        // Stopped by /new, a change of gateway or the service stopping: nothing is said.
+        // Stopped by /new, a change of reader company or the service stopping: nothing is said.
         if (!deadline.aborted && signal.aborted) return;
         reply = deadline.aborted ? "That took longer than 3 minutes, so I stopped it and have no answer." : `That failed: ${errorText(err)}`;
       }
@@ -752,6 +752,16 @@ export class Bot {
       });
     this.running.add(done);
     void done.finally(() => this.running.delete(done));
+  }
+
+  // Wraps a call that sends fetched text to a model. The reader company is rechecked right before it, so a setting
+  // changed outside chat stops the call too; the job is then canceled for good, so a switch back cannot revive it.
+  private guardCall<A extends unknown[], R>(call: (...args: A) => Promise<R>, guard: Guard, chatId: number, controller: AbortController): (...args: A) => Promise<R> {
+    return (...args) => {
+      if (!controller.signal.aborted && !this.holds(guard, chatId)) controller.abort();
+      if (controller.signal.aborted) return Promise.reject(controller.signal.reason ?? new DOMException("The lookup was stopped", "AbortError"));
+      return call(...args);
+    };
   }
 
   private stopLookup(): void {
@@ -797,7 +807,7 @@ export class Bot {
             page: web?.researchPage ?? browserFetch(config.browserPublicSocket),
             resolve: web?.resolve ?? resolveAll,
             reserve: () => (ledger.reserveSearch(this.now, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.windowMs) ? { ok: true } : { ok: false, freeAt: ledger.nextSearchFree(this.now, RESEARCH_LIMITS.windowMs) }),
-            read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec, chatId)) : undefined,
+            read: config.searchEvidence === "excerpts" ? this.guardCall(modelReader(this.model(spec, chatId)), guard, chatId, controller) : undefined,
             now: () => this.now,
             progress: async (query, searchNumber) => {
               if ((searchNumber > 1 || browse?.url) && this.holds(guard, chatId) && !signal.aborted) await this.deps.chat.sendMessage(chatId, `Looking up “${query}”.`, { plain: true, replyTo: message.message_id });
@@ -813,7 +823,7 @@ export class Bot {
         subject = out.subject;
         ended = out.ended;
       } catch (err) {
-        // Stopped by /new, a change of gateway or the service stopping: nothing is said.
+        // Stopped by /new, a change of reader company or the service stopping: nothing is said.
         if (!deadline.aborted && signal.aborted) return ending("dropped");
         if (deadline.aborted) ending("deadline");
         else ending("unanswered");

@@ -33,6 +33,7 @@ interface World {
   engine: { asked: { topic: string; subreddits: string[] }[]; hold?: Promise<void> };
   installed: { yes: boolean };
   prompts: string[];
+  store: ReturnType<typeof ledger>;
 }
 
 function world(env: NodeJS.ProcessEnv = {}): World {
@@ -81,7 +82,7 @@ function world(env: NodeJS.ProcessEnv = {}): World {
     now: () => NOW,
     last30: { engine: run, installed: () => installed.yes, fetch: feed, google },
   });
-  return { bot, chat, model, engine, installed, prompts };
+  return { bot, chat, model, engine, installed, prompts, store };
 }
 
 test("a typed /last30days is acknowledged at once and answered under its own question with fetched links", async () => {
@@ -167,5 +168,23 @@ test("/new while a 30-day question runs drops its answer", async () => {
   const before = w.chat.sent.length;
   release();
   await w.bot.idle();
+  assert.equal(w.chat.sent.length, before);
+});
+
+// Intent: a 30-day question's fetched posts and headlines go only to the model company it began under: a setting
+// changed outside chat while the engine runs stops the writer call, and switching back does not revive it.
+test("a model company change outside chat while the engine runs stops the 30-day writer call, even after switching back", async () => {
+  const w = world();
+  w.store.setSetting("model", spec.id);
+  let release!: () => void;
+  w.engine.hold = new Promise<void>((resolve) => (release = resolve));
+  await w.bot.handle(w.chat.says("/last30days home assistant"));
+  const before = w.chat.sent.length;
+  w.store.setSetting("model", "google/gemini-3.8-flash");
+  release();
+  await w.bot.idle();
+  w.store.setSetting("model", spec.id);
+
+  assert.equal(w.prompts.some((prompt) => /^\[\d+\] /m.test(prompt)), false, "the writer was sent fetched items");
   assert.equal(w.chat.sent.length, before);
 });
