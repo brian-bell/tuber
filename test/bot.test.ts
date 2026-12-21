@@ -406,6 +406,28 @@ test("a change of company keeps the conversation", async () => {
   assert.match(sent(model), /Ottoline/);
 });
 
+// Intent: the captain's words "we should consider maintaining conversation context across models when auto
+// router is in the mix": what was said reaches whichever model Auto Router picks next, and only /new ends it.
+test("under auto the conversation reaches each routed model, survives leaving auto, and ends only at /new", async () => {
+  const { bot, chat, model, store } = answering();
+  store.recordCheck("anthropic/claude-haiku-5.5", checkKey(config(), parseSpec("anthropic/claude-haiku-5.5")!), true, "2026-12-15T00:00:00Z");
+  await bot.handle(chat.says("model auto"));
+  assert.equal(chat.texts.at(-1), "Model: auto");
+  await bot.handle(chat.says("my sister is called Ottoline"));
+
+  store.setSetting("routed_model", "openai/gpt-6-luna");
+  await bot.handle(chat.says("what did I tell you?"));
+  assert.match(sent(model), /Ottoline/);
+
+  await bot.handle(chat.says("model anthropic/claude-sonnet-5.5"));
+  await bot.handle(chat.says("what did I tell you?"));
+  assert.match(sent(model), /Ottoline/);
+
+  await bot.handle(chat.says("/new"));
+  await bot.handle(chat.says("what did I tell you?"));
+  assert.doesNotMatch(sent(model), /Ottoline/);
+});
+
 // Intent: a random cf-aig-session-id per conversation, renewed by /new.
 test("/new renews the session id Auto Router is given", async () => {
   const { bot, chat, store } = answering();
