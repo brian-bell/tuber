@@ -526,7 +526,7 @@ the bot says so, and links still import.
 models, and `model auto` among every company's. Cloudflare's classifier reads each
 conversation, briefing excerpts included, to choose a model, so it is one more reader
 of every message, and Cloudflare, not Tuber, decides which pool member answers and may
-fall back to another inside the pool. A model Cloudflare picks that is outside the checked pool, such as a retired model's successor, has then received the request before Tuber refuses its reply. The pool is written in `src/model/providers.ts`
+fall back to another checked model, which Tuber accepts. A model outside the checked pool, such as a retired model's successor, has then received the request, and Tuber refuses its reply. The pool is written in `src/model/providers.ts`
 from Cloudflare's Auto Router list (for Anthropic: `claude-haiku-5.5`, `claude-sonnet-5.5`
 and `claude-opus-5.5`). `tuber-run check anthropic/auto` checks each pool model alone
 and records each result; a request names only the ones that passed in

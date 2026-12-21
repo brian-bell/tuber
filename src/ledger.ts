@@ -269,9 +269,10 @@ export class Ledger {
   reconcileChat(identity: string): void {
     const held = this.setting("chat_identity");
     if (held === identity) return;
-    // Before company isolation was dropped the identity was company@gateway. The same gateway under
-    // that form is the same conversation, so its turns and briefing index move to the new key.
-    if (held?.replace(/^[a-z0-9-]+@/, "") === identity && held !== identity) {
+    // Before company isolation was dropped the identity was company@gateway, or @gateway when the
+    // setting could not be read. The same gateway under either form is the same conversation, so its
+    // turns and briefing index move to the new key.
+    if (held?.replace(/^[a-z0-9-]*@/, "") === identity && held !== identity) {
       this.db.exec("BEGIN");
       try {
         this.db.prepare("UPDATE chat_scope SET provider = REPLACE(provider, ?, ?)").run(held, identity);
@@ -301,18 +302,29 @@ export class Ledger {
     }
   }
 
-  // The random id Auto Router is given for the conversation held now. It is made from nothing
-  // about the chat or the person, and a new conversation gets a new one.
-  chatSession(): string {
-    const held = this.setting("chat_session");
-    if (held) return held;
-    return this.renewChatSession();
+  // The random id Auto Router is given for the conversation `scope` names (bot, chat, gateway and
+  // epoch, from chat/scope.ts). It is made from nothing about the chat or the person; another bot, chat
+  // or gateway finds the held one is not its own and gets one of its own, and /new drops it.
+  chatSession(scope: string): string {
+    const held = this.setting("chat_session")?.split("\n");
+    if (held?.[0] === scope && held[1]) return held[1];
+    const id = randomUUID();
+    this.setSetting("chat_session", `${scope}\n${id}`);
+    return id;
   }
 
-  renewChatSession(): string {
-    const id = randomUUID();
-    this.setSetting("chat_session", id);
-    return id;
+  renewChatSession(): void {
+    this.db.prepare("DELETE FROM settings WHERE name = 'chat_session'").run();
+  }
+
+  // The model Auto Router last answered with, for the gateway that received that request.
+  routedModel(gateway: string): string | undefined {
+    const held = this.setting("routed_model")?.split("\n");
+    return held?.[0] === gateway && held[1] ? held[1] : undefined;
+  }
+
+  setRoutedModel(gateway: string, model: string | null): void {
+    this.setSetting("routed_model", `${gateway}\n${model ?? ""}`);
   }
 
   slot(name: string, day: string): SlotRow | undefined {

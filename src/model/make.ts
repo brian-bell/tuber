@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Config } from "../config.js";
 import type { Ledger } from "../ledger.js";
 import { trialFetch } from "../trial.js";
+import { chatIdentity } from "../chat/scope.js";
 import { checkedPool } from "./checks.js";
 import { createModel, type Model, type ModelSpec } from "./providers.js";
 
@@ -18,7 +19,7 @@ export function makeModel(config: Config, ledger: Ledger, spec: ModelSpec, sessi
       ? {
           checked: () => checkedPool(config, ledger, spec),
           session: () => session,
-          answered: (model) => ledger.setSetting("routed_model", model ?? ""),
+          answered: (model) => ledger.setRoutedModel(chatIdentity(config), model),
         }
       : undefined,
   );

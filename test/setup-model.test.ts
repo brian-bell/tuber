@@ -15,7 +15,7 @@ import { Ledger } from "../src/ledger.js";
 const script = fileURLToPath(new URL("../src/setup-model.js", import.meta.url));
 
 // The settings as setup leaves them, with the gateway's token unless withoutToken, and a model chosen.
-function installed(t: TestContext, chosen: string, withoutToken = false) {
+function installed(t: TestContext, chosen: string, withoutToken = false, extra: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "tuber-setup-model-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const env = join(dir, "tuber.env");
@@ -27,6 +27,7 @@ function installed(t: TestContext, chosen: string, withoutToken = false) {
       "CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef",
       ...(withoutToken ? [] : ["TUBER_CLOUDFLARE_AI_TOKEN=cf-gateway-000000"]),
       `TUBER_STATE_DIR=${join(dir, "state")}`,
+      ...extra,
       "",
     ].join("\n"),
   );
@@ -88,4 +89,17 @@ test("a chosen catalog id with a gateway token is not asked about", (t) => {
   const asked = keyed.run("ask", "\n");
   assert.equal(asked.stdout, "");
   assert.equal(keyed.model(), "openai/gpt-5.6-terra");
+});
+
+// Intent: "A paid trial refuses Auto Router": setup neither keeps, accepts as typed nor offers it as the default.
+test("in a paid trial setup refuses Auto Router, typed or offered, and keeps the other choices open", (t) => {
+  const trial = installed(t, "anthropic/auto", false, ["TUBER_TRIAL=on", "TUBER_MODEL=auto"]);
+  assert.equal(trial.run("check").status, 3);
+
+  const asked = trial.run("ask", "anthropic/auto\n\n");
+
+  assert.match(asked.stdout, /anthropic\/auto is Auto Router, which a paid trial does not use/);
+  assert.match(asked.stdout, /Auto Router is not used in a paid trial\./);
+  assert.match(asked.stdout, /Enter for anthropic\/claude-opus-5\.5/);
+  assert.equal(trial.model(), DEFAULT_MODEL);
 });

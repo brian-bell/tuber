@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bot } from "../src/bot.js";
+import { chatIdentity } from "../src/chat/scope.js";
 import { Ledger } from "../src/ledger.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
@@ -416,38 +417,45 @@ test("a change of company keeps the conversation", async () => {
 
 // Intent: the captain's words "we should consider maintaining conversation context across models when auto
 // router is in the mix": what was said reaches whichever model Auto Router picks next, and only /new ends it.
-// Built as production builds it: real requests to the gateway (recorded), a ledger reopened between runs.
+// Also the plan's "a random session id per conversation, renewed by /new". Built as production builds it:
+// real requests to the gateway (recorded), a ledger reopened between runs, a replacement bot on the same ledger.
 test("under auto each routed company is sent the conversation, which survives leaving auto and a restart, and ends at /new", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tuber-auto-"));
   const pick = ["anthropic/claude-haiku-5.5", "openai/gpt-6-luna"];
   const requests: { headers: Headers; body: { model: string; messages: unknown } }[] = [];
   const realFetch = globalThis.fetch;
-  globalThis.fetch = async (_input, init) => {
-    const body = JSON.parse(String(init?.body));
-    requests.push({ headers: new Headers(init?.headers), body });
-    const routed = body.model === "cloudflare/auto" ? pick[(requests.length - 1) % 2]! : body.model;
-    return Response.json(
-      { id: "c", object: "chat.completion", created: 1, model: routed, choices: [{ index: 0, message: { role: "assistant", content: "Noted." }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
-      { headers: { "cf-aig-routed-model": routed } },
-    );
-  };
+  let store = Ledger.open(dir);
   try {
-    const checkAt = (store: Ledger, id: string) => store.recordCheck(id, checkKey(config(), parseSpec(id)!), true, "2026-12-15T00:00:00Z");
-    let store = Ledger.open(dir);
-    for (const id of [...pick, "anthropic/claude-sonnet-5.5"]) checkAt(store, id);
+    let auto = 0;
+    globalThis.fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      requests.push({ headers: new Headers(init?.headers), body });
+      const routed = body.model === "cloudflare/auto" ? pick[auto++ % 2]! : body.model;
+      return Response.json(
+        { id: "c", object: "chat.completion", created: 1, model: routed, choices: [{ index: 0, message: { role: "assistant", content: "Noted." }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
+        { headers: { "cf-aig-routed-model": routed } },
+      );
+    };
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    const gateway = chatIdentity(config());
+    const checkAt = (id: string) => store.recordCheck(id, checkKey(config(), parseSpec(id)!), true, "2026-12-15T00:00:00Z");
+    for (const id of [...pick, "anthropic/claude-sonnet-5.5"]) checkAt(id);
     let made = setup({ store, production: true });
     await made.bot.handle(made.chat.says("model auto"));
     assert.equal(made.chat.texts.at(-1), "Model: auto");
+
     await made.bot.handle(made.chat.says("my sister is called Ottoline"));
     const first = requests.at(-1)!;
+    assert.equal(store.routedModel(gateway), "anthropic/claude-haiku-5.5");
     await made.bot.handle(made.chat.says("what did I tell you?"));
     const second = requests.at(-1)!;
+    assert.equal(store.routedModel(gateway), "openai/gpt-6-luna");
 
     assert.deepEqual([first.body.model, second.body.model], ["cloudflare/auto", "cloudflare/auto"]);
     assert.equal(second.headers.get("cf-aig-allowed-models"), "anthropic/claude-haiku-5.5,anthropic/claude-sonnet-5.5,anthropic/claude-opus-5.5,openai/gpt-6-luna");
     assert.match(JSON.stringify(second.body.messages), /Ottoline/);
     const session = first.headers.get("cf-aig-session-id")!;
-    assert.match(session, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    assert.match(session, UUID);
     assert.equal(second.headers.get("cf-aig-session-id"), session);
 
     await made.bot.handle(made.chat.says("model anthropic/claude-sonnet-5.5"));
@@ -466,12 +474,19 @@ test("under auto each routed company is sent the conversation, which survives le
     await made.bot.handle(made.chat.says("/new"));
     await made.bot.handle(made.chat.says("what did I tell you?"));
     const fresh = requests.at(-1)!;
+    assert.match(fresh.headers.get("cf-aig-session-id")!, UUID);
     assert.notEqual(fresh.headers.get("cf-aig-session-id"), session);
     assert.doesNotMatch(JSON.stringify(fresh.body.messages), /Ottoline/);
-    assert.doesNotMatch(fresh.headers.get("cf-aig-session-id")!, new RegExp(String(OWNER)));
-    store.close();
+
+    // Another Telegram bot on the same ledger and gateway is another conversation, so it is given another id.
+    const other = setup({ store, production: true, chat: made.chat, env: { TUBER_TELEGRAM_TOKEN: "654321:other-telegram-token-000000" } });
+    await other.bot.handle(made.chat.says("what did I tell you?"));
+    assert.match(requests.at(-1)!.headers.get("cf-aig-session-id")!, UUID);
+    assert.notEqual(requests.at(-1)!.headers.get("cf-aig-session-id"), fresh.headers.get("cf-aig-session-id"));
   } finally {
     globalThis.fetch = realFetch;
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -498,18 +513,6 @@ test("a forwarded model command changes nothing", async () => {
   await bot.handle(forwarded);
 
   assert.equal(store.setting("model"), undefined);
-});
-
-// Intent: a random cf-aig-session-id per conversation, renewed by /new.
-test("/new renews the session id Auto Router is given", async () => {
-  const { bot, chat, store } = answering();
-  const first = store.chatSession();
-  await bot.handle(chat.says("my sister is called Ottoline"));
-  assert.equal(store.chatSession(), first);
-
-  await bot.handle(chat.says("/new"));
-
-  assert.notEqual(store.chatSession(), first);
 });
 
 test("another model of the same company keeps the conversation", async () => {

@@ -123,12 +123,15 @@ test("a reply that does not say which model answered is refused", async () => {
 
 test("a session id stays through a conversation, differs between conversations, and holds no chat or person id", () => {
   const store = ledger();
-  const first = store.chatSession();
+  const first = store.chatSession("bot/1/gateway/0");
 
-  assert.equal(store.chatSession(), first);
-  assert.notEqual(store.renewChatSession(), first);
-  assert.notEqual(store.chatSession(), first);
-  assert.match(store.chatSession(), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.equal(store.chatSession("bot/1/gateway/0"), first);
+  assert.notEqual(store.chatSession("other/1/gateway/0"), first);
+  assert.notEqual(store.chatSession("bot/1/gateway/0"), first);
+  const again = store.chatSession("bot/1/gateway/0");
+  store.renewChatSession();
+  assert.notEqual(store.chatSession("bot/1/gateway/0"), again);
+  assert.match(store.chatSession("bot/1/gateway/0"), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 });
 
 test("a paid trial refuses Auto Router before any request", async () => {
@@ -185,29 +188,30 @@ test("in a paid trial an Auto Router setting is never ready, even with recorded 
   assert.equal(typeof captionModel(trial, store), "string");
 });
 
-// Intent: one model setting serves every model call, captions included, and Auto Router's refusal of unchecked replies reaches them.
-test("the caption model of an Auto Router setting names the pool and refuses an unchecked reply", async () => {
+// Intent: the status names the model that answered the gateway it describes, never another gateway's.
+test("status shows a responder only for the gateway that received the request", () => {
   const store = ledger();
   PASSED(store, "anthropic/claude-haiku-5.5", true);
   store.setSetting("model", "anthropic/auto");
-  const requests = gateway("anthropic/claude-opus-5.5");
-  const made = captionModel(config(), store);
-  assert.notEqual(typeof made, "string");
-  const { model, reasoning } = made as Exclude<typeof made, string>;
+  store.setRoutedModel("0123456789abcdef0123456789abcdef/old", "anthropic/claude-haiku-5.5");
 
-  await assert.rejects(generateText({ model, prompt: "frames", maxOutputTokens: 100, reasoning, maxRetries: 0 }), /claude-opus-5\.5 answered/);
-
-  assert.equal(requests[0]!.headers.get("cf-aig-allowed-models"), "anthropic/claude-haiku-5.5");
+  assert.match(modelLine(config(), store), /last answered by none yet/);
+  store.setRoutedModel("0123456789abcdef0123456789abcdef/tuber", "anthropic/claude-haiku-5.5");
+  assert.match(modelLine(config(), store), /last answered by anthropic\/claude-haiku-5\.5/);
 });
 
 // Intent: restarting after the upgrade keeps what was said and the briefings sent, as every restart does.
 test("an identity from before company isolation was dropped moves to the gateway's, keeping turns and briefing index", () => {
+  for (const company of ["anthropic", ""]) moveLegacy(company);
+});
+
+function moveLegacy(company: string) {
   const store = ledger();
   const gatewayKey = "0123456789abcdef0123456789abcdef/tuber";
-  store.reconcileChat(`anthropic@${gatewayKey}`);
-  store.database.prepare("INSERT INTO chat_scope (id, provider) VALUES (1, ?)").run(`bot/1/anthropic@${gatewayKey}/3`);
+  store.reconcileChat(`${company}@${gatewayKey}`);
+  store.database.prepare("INSERT INTO chat_scope (id, provider) VALUES (1, ?)").run(`bot/1/${company}@${gatewayKey}/3`);
   store.database.prepare("INSERT INTO chat_turns (chat_id, snapshot, user_message, reply_message, user_text, reply_text, at) VALUES (1, NULL, 1, 2, 'hi', 'hello', 5)").run();
-  store.addSnapshot({ chatId: 1, messageId: 9, provider: `bot/1/anthropic@${gatewayKey}/3`, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [], sources: [] });
+  store.addSnapshot({ chatId: 1, messageId: 9, provider: `bot/1/${company}@${gatewayKey}/3`, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [], sources: [] });
 
   store.reconcileChat(gatewayKey);
 
@@ -216,7 +220,7 @@ test("an identity from before company isolation was dropped moves to the gateway
   assert.equal(store.snapshots(1, `bot/1/${gatewayKey}/3`, "2000-01-01T00:00:00Z").length, 1);
   store.reconcileChat("another/gateway");
   assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
-});
+}
 
 test("a setting is unchecked until a pool model has a result, usable when one passed, failed when all failed", () => {
   const store = ledger();
@@ -240,7 +244,7 @@ test("a job gets a session id of its own and a conversation's model keeps the id
   PASSED(store, "anthropic/claude-haiku-5.5", true);
   const requests = gateway("anthropic/claude-haiku-5.5");
   const spec = parseSpec("anthropic/auto")!;
-  const conversation = store.chatSession();
+  const conversation = store.chatSession("bot/1/gateway/0");
 
   const held = makeModel(config(), store, spec, conversation);
   store.renewChatSession();
@@ -251,5 +255,5 @@ test("a job gets a session id of its own and a conversation's model keeps the id
   const ids = requests.map((request) => request.headers.get("cf-aig-session-id"));
   assert.equal(ids[0], conversation);
   assert.equal(new Set(ids).size, 3);
-  assert.ok(!ids.includes(store.chatSession()));
+  assert.ok(!ids.includes(store.chatSession("bot/1/gateway/0")));
 });

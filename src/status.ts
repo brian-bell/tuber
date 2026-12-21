@@ -3,6 +3,7 @@ import { daysLeft } from "./expiry.js";
 import type { Mailbox } from "./gmail.js";
 import type { Ledger } from "./ledger.js";
 import { errorText } from "./log.js";
+import { chatIdentity } from "./chat/scope.js";
 import { checkedPool, checkResult } from "./model/checks.js";
 import { hasKey, parseSpec, type ModelSpec } from "./model/providers.js";
 import type { ReadingLite } from "./readinglite.js";
@@ -29,7 +30,7 @@ export function modelLine(config: Config, ledger: Ledger): string {
   const state = passed === undefined ? "not checked" : passed ? "checked" : "failed its check";
   if (!spec.auto) return `${spec.id} (${state})`;
   const pool = checkedPool(config, ledger, spec).map((member) => member.id).join(", ");
-  const answered = ledger.setting("routed_model");
+  const answered = ledger.routedModel(chatIdentity(config));
   return `${spec.id} (${state}; pool: ${pool || "none checked"}; last answered by ${answered || "none yet"})`;
 }
 

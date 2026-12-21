@@ -189,10 +189,11 @@ export class Bot {
     return (this.deps.now ?? Date.now)();
   }
 
-  // A call made for the conversation held now uses its session id; any other job gets one of its own.
-  private model(spec: ModelSpec, conversation = false): Model {
+  // A call made for a chat's conversation uses that conversation's session id; any other job gets one of its own.
+  private model(spec: ModelSpec, chatId?: number): Model {
     if (this.deps.modelFor) return this.deps.modelFor(spec);
-    return makeModel(this.deps.config, this.deps.ledger, spec, conversation ? this.deps.ledger.chatSession() : undefined);
+    const { config, ledger } = this.deps;
+    return makeModel(config, ledger, spec, chatId === undefined ? undefined : ledger.chatSession(chatScope(config, ledger, chatId)));
   }
 
   private agentDeps(typed: boolean): AgentDeps {
@@ -562,7 +563,7 @@ export class Bot {
     if (pageQuestion && this.lookup) return routed("lookup", { text: "I am still looking something up for you. Ask again once it answers." });
     if (!pageQuestion && isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
       const facts: string[] = [];
-      const done = await runTurn(this.model(spec, true), this.agentDeps(typed), text, facts, !mayAct(text, this.briefings.defs().map((def) => def.name)));
+      const done = await runTurn(this.model(spec, message.chat.id), this.agentDeps(typed), text, facts, !mayAct(text, this.briefings.defs().map((def) => def.name)));
       if (done !== undefined) return routed("tools", { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) });
     }
     if (BROWSE_CAPABILITY.test(text)) return routed("chat", await this.converse(message, text, spec, scope, typed, waiting, guard));
@@ -623,7 +624,7 @@ export class Bot {
     }
     let selection: Awaited<ReturnType<typeof choose>> | undefined;
     try {
-      selection = await choose(this.model(spec, true), text, this.now, topic, bareLook ? basis?.user : undefined, AbortSignal.timeout(10_000));
+      selection = await choose(this.model(spec, message.chat.id), text, this.now, topic, bareLook ? basis?.user : undefined, AbortSignal.timeout(10_000));
     } catch { /* The existing lookup rules remain the fallback. */ }
     if (!url && selection && !selection.look) return { chatReason: "" };
     if (!url && !selection) return undefined;
@@ -717,7 +718,7 @@ export class Bot {
         const out = await lastThirtyDays(
           {
             engine: this.deps.last30?.engine ?? engineClient(config.last30Socket, () => this.now),
-            ask: modelAsk(this.model(spec, true)),
+            ask: modelAsk(this.model(spec, chatId)),
             fetch: this.deps.last30?.fetch ?? this.deps.web?.fetch ?? fetch,
             google: this.deps.last30?.google ?? googleAuth(config),
             now: () => this.now,
@@ -796,7 +797,7 @@ export class Bot {
             page: web?.researchPage ?? browserFetch(config.browserPublicSocket),
             resolve: web?.resolve ?? resolveAll,
             reserve: () => (ledger.reserveSearch(this.now, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.windowMs) ? { ok: true } : { ok: false, freeAt: ledger.nextSearchFree(this.now, RESEARCH_LIMITS.windowMs) }),
-            read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec, true)) : undefined,
+            read: config.searchEvidence === "excerpts" ? modelReader(this.model(spec, chatId)) : undefined,
             now: () => this.now,
             progress: async (query, searchNumber) => {
               if ((searchNumber > 1 || browse?.url) && this.holds(guard, chatId) && !signal.aborted) await this.deps.chat.sendMessage(chatId, `Looking up “${query}”.`, { plain: true, replyTo: message.message_id });
@@ -882,7 +883,7 @@ export class Bot {
     const web = !this.searching ? "off" : refused || !typed || privateMessageReason(said) ? "refused" : "offered";
     let reply: string;
     try {
-      reply = await chatTurn(this.model(spec, true), render(chosen), said, now, web);
+      reply = await chatTurn(this.model(spec, chatId), render(chosen), said, now, web);
     } catch (err) {
       // Tuber tries no other model: the setting the owner chose is the only one asked (Auto Router picks inside its checked pool, by Cloudflare).
       return { text: `Model unavailable: ${errorText(err)}` };
