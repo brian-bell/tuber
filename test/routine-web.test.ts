@@ -277,12 +277,19 @@ test("a public answer that must fit one message leaves out whole statements from
     return research({ ...lookup, reserve: () => ({ ok: true }), now: () => FRIDAY.getTime(), ...(room === undefined ? {} : { room }) }, { text: WEATHER, query: "Boston weather" }, AbortSignal.timeout(5_000));
   };
   const checked = world();
+  const base = checked.deps.web!.lookup!;
+  const SECOND = "https://site1.example.org/pressure";
+  checked.deps.web!.lookup = {
+    ...base,
+    search: async () => [{ url: NWS }, { url: SECOND }],
+    page: async (url) => (url === NWS ? base.page(url, AbortSignal.timeout(1000)) : { url, body: `<html><head><title>Pressure</title></head><body><p>${"The Boston weather station reports a barometric pressure of 30.12 inches today, and the Boston weather is fair. ".repeat(6)}</p></body></html>`, contentType: "text/html", status: 200 }),
+  };
   checked.reader.answer = (evidence) =>
     JSON.stringify({
       claims: [
-        { text: "Boston Logan is Fair at 44°F.", spans: [idOf(evidence, "44°F")] },
-        { text: `The harbor station also reads 44°F with ${"clear skies and a light wind over the water ".repeat(8)}`, spans: [idOf(evidence, "44°F")] },
-        { text: `The airport station reads 44°F as well with ${"high thin cloud and no rain expected today ".repeat(8)}`, spans: [idOf(evidence, "44°F")] },
+        { text: "Boston Logan is Fair at 44°F.", spans: [idOf(evidence, "44°F"), idOf(evidence, "Last update")] },
+        { text: `The harbor station also reads 44°F with ${"clear skies and a light wind over the water ".repeat(8)}`, spans: [idOf(evidence, "44°F"), idOf(evidence, "Last update")] },
+        { text: `The airport station reads a pressure of 30.12 inches with ${"high thin cloud over the harbor today ".repeat(8)}`, spans: [idOf(evidence, "30.12"), idOf(evidence, "Last update")] },
       ],
       conflicts: [],
     });
@@ -296,6 +303,8 @@ test("a public answer that must fit one message leaves out whole statements from
   assert.doesNotMatch(trimmed.text, /airport station/);
   assert.match(trimmed.text, /1 more statement was left out to fit one message\./);
   assert.match(trimmed.text, /\[1\] National Weather Service/);
+  assert.match(whole, /\[2\] Pressure/);
+  assert.doesNotMatch(trimmed.text, /Pressure|\[2\]/);
   assert.deepEqual(await ask(checked, 60).then((out) => [out.fit, out.text]), [false, NO_FIT]);
 
   const metadata = world({ TUBER_SEARCH_EVIDENCE: "metadata" });
