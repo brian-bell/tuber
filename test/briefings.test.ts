@@ -368,7 +368,7 @@ test("slots follow New York time through the clock change", () => {
 
 test("brief run sends one briefing now and serves today's open slot so the timer does not repeat it", async (t) => {
   const { ledger, chat, deps } = setup(t, { unavailable: "no model is ready" });
-  const result = await runNow(deps, rust(), new Tally());
+  const result = await runNow(deps, ledger.briefings().find((def) => def.name === "rust")!, new Tally());
   assert.equal(chat.sent.length, 1);
   assert.equal(ledger.slot("rust", DAY)?.state, "sent");
   assert.equal(result.slots?.find((s) => s.name === "rust")?.lastSent, WEDNESDAY.toISOString());
