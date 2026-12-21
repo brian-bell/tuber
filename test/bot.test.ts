@@ -514,6 +514,17 @@ test("in a paid trial choosing Auto Router, or starting with it, sends no reques
   }
 });
 
+test("in a paid trial startup and choosing Auto Router build no model for any member check", async () => {
+  const { bot, chat, store, asked } = setup({ env: { TUBER_TRIAL: "on" } });
+  store.setSetting("model", "auto");
+
+  await bot.checkActiveModel();
+  await bot.handle(chat.says("model auto"));
+  await bot.handle(chat.says("model anthropic/auto"));
+
+  assert.deepEqual(asked, []);
+});
+
 // Intent: a pool member two settings share is qualified, and paid for, once.
 test("startup checking an Auto Router setting and a chosen member together check that member once", async () => {
   const unhelpful = new MockLanguageModelV4({ doGenerate: async () => (await new Promise((resolve) => setTimeout(resolve, 5)), says("I cannot help.")) });
