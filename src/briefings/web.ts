@@ -87,7 +87,7 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     if (web.last30Blocked || !web.last30) return line(`The ${name} routine asks for the last 30 days, which I did not look up: ${web.last30Blocked ?? "the 30-day engine is not set up"}.`);
     const asked = publicTopic(topic30);
     if ("refused" in asked) return line(`The ${name} routine was not looked up: ${asked.refused}`);
-    const held = ledger.holdWeb("routine", live(), HOLD_MS);
+    const held = ledger.holdWeb("engine", "routine", live(), HOLD_MS);
     if ("blocker" in held) throw new Deferred(held.blocker);
     try {
       const out = await lastThirtyDays({ ...web.last30, now: live, totalMs: LAST30_LIMITS.totalMs }, asked.query, AbortSignal.timeout(LAST30_LIMITS.totalMs));
@@ -95,7 +95,7 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     } catch (err) {
       return line(`The ${name} routine's 30-day look-up failed: ${errorText(err)}.`);
     } finally {
-      ledger.releaseWeb("routine", held.token);
+      ledger.releaseWeb("engine", "routine", held.token);
     }
   }
   if (web.searchBlocked || !web.choose || !web.lookup) return cannot(web.searchBlocked ?? "search is not set up");
@@ -124,7 +124,7 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     if (!proposed || "refused" in proposed) return line(`The ${name} routine was not looked up: ${proposed && "refused" in proposed ? proposed.refused : "I could not make a public search for it."}`);
     request = { text: prompt, question: prompt, query: proposed.query };
   }
-  const held = ledger.holdWeb("routine", live(), HOLD_MS);
+  const held = ledger.holdWeb("browser", "routine", live(), HOLD_MS);
   if ("blocker" in held) throw new Deferred(held.blocker);
   try {
     const out = await research(
@@ -146,6 +146,6 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
   } catch (err) {
     return line(`The ${name} routine's look-up failed: ${errorText(err)}.`);
   } finally {
-    ledger.releaseWeb("routine", held.token);
+    ledger.releaseWeb("browser", "routine", held.token);
   }
 }

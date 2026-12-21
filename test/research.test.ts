@@ -479,15 +479,15 @@ test("a typed lookup holds the browser against routines while it runs and lets g
   w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
   w.reader.hold = true;
   await say(w, "what does the GitHub status site say?");
-  assert.deepEqual(w.store.holdWeb("routine", NOW, 240_000), { blocker: "chat" });
+  assert.deepEqual(w.store.holdWeb("browser", "routine", NOW, 240_000), { blocker: "chat" });
   await say(w, "/new");
   await w.bot.idle();
-  assert.ok("token" in w.store.holdWeb("routine", NOW, 240_000));
+  assert.ok("token" in w.store.holdWeb("browser", "routine", NOW, 240_000));
 });
 
 test("a typed lookup that arrives while a routine's web run holds the browser waits for it, beside the queue, and then runs", async () => {
   const w = world();
-  const routine = w.store.holdWeb("routine", NOW, 240_000);
+  const routine = w.store.holdWeb("browser", "routine", NOW, 240_000);
   w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
   w.results.next = () => [result(GITHUB_STATUS)];
   w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
@@ -496,52 +496,69 @@ test("a typed lookup that arrives while a routine's web run holds the browser wa
   await say(w, "/status");
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.equal(w.chat.sent.some((message) => /\[1\]/.test(message.text)), false, "no answer while the routine holds the browser");
-  w.store.releaseWeb("routine", "token" in routine ? routine.token : "");
+  w.store.releaseWeb("browser", "routine", "token" in routine ? routine.token : "");
   await w.bot.idle();
   assert.ok(w.chat.sent.some((message) => /\[1\]|retrieved/.test(message.text)), w.chat.texts.at(-1));
 });
 
+test("a typed lookup does not wait for a routine that holds only the 30-day engine, and its own hold leaves the engine free", async () => {
+  const w = world();
+  const routine = w.store.holdWeb("engine", "routine", NOW, 240_000);
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  w.reader.hold = true;
+  await say(w, "what does the GitHub status site say?");
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.deepEqual(w.searched.length, 1, "the lookup went ahead while the engine was held");
+  assert.ok("token" in w.store.holdWeb("engine", "routine", NOW + 400_000, 240_000), "the question holds the browser, not the engine");
+  assert.deepEqual(w.store.holdWeb("browser", "routine", NOW, 240_000), { blocker: "chat" });
+  w.store.releaseWeb("engine", "routine", "token" in routine ? routine.token : "");
+  await say(w, "/new");
+  await w.bot.idle();
+});
+
 test("a lookup cancelled while it waits for a routine reserves no search and opens nothing, and its wait does not use up its own deadline", async () => {
   const cancelled = world();
-  const routine = cancelled.store.holdWeb("routine", NOW, 240_000);
+  const routine = cancelled.store.holdWeb("browser", "routine", NOW, 240_000);
   cancelled.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
   cancelled.results.next = () => [result(GITHUB_STATUS)];
   cancelled.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
   await say(cancelled, "what does the GitHub status site say?");
   await say(cancelled, "/new");
-  cancelled.store.releaseWeb("routine", "token" in routine ? routine.token : "");
+  cancelled.store.releaseWeb("browser", "routine", "token" in routine ? routine.token : "");
   await cancelled.bot.idle();
   assert.deepEqual([cancelled.searched, cancelled.opened, cancelled.store.searchesUsed(NOW, RESEARCH_LIMITS.windowMs)], [[], [], 0]);
 
   // A 400 ms deadline is shorter than the 700 ms the routine holds the browser, yet the answer comes.
   const waited = world({}, { deadlineMs: 400 });
-  const other = waited.store.holdWeb("routine", NOW, 240_000);
+  const other = waited.store.holdWeb("browser", "routine", NOW, 240_000);
   waited.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
   waited.results.next = () => [result(GITHUB_STATUS)];
   waited.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
   await say(waited, "what does the GitHub status site say?");
   await new Promise((resolve) => setTimeout(resolve, 700));
-  waited.store.releaseWeb("routine", "token" in other ? other.token : "");
+  waited.store.releaseWeb("browser", "routine", "token" in other ? other.token : "");
   await waited.bot.idle();
   assert.ok(waited.chat.sent.some((message) => /\[1\]|retrieved/.test(message.text)), waited.chat.texts.at(-1));
 });
 
 test("once a lookup is past its wait its hold is renewed to cover the lookup and its answer, so no routine starts in the middle of it", async () => {
   const w = world();
-  const routine = w.store.holdWeb("routine", NOW, 240_000);
+  const routine = w.store.holdWeb("browser", "routine", NOW, 240_000);
   w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
   w.results.next = () => [result(GITHUB_STATUS)];
   w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
   w.reader.hold = true;
   await say(w, "what does the GitHub status site say?");
-  const before = w.store.setting("web_chat_until")!;
-  w.store.releaseWeb("routine", "token" in routine ? routine.token : "");
+  const before = w.store.setting("web_browser_chat_until")!;
+  w.store.releaseWeb("browser", "routine", "token" in routine ? routine.token : "");
   await new Promise((resolve) => setTimeout(resolve, 600));
-  const after = w.store.setting("web_chat_until")!;
+  const after = w.store.setting("web_browser_chat_until")!;
   // 90 seconds of lookup and a minute for its answer, from the moment the browser was free.
   assert.equal(after.split("|")[0], String(NOW + 150_000));
   assert.notEqual(after.split("|")[1], before.split("|")[1]);
-  assert.deepEqual(w.store.holdWeb("routine", NOW + 1, 240_000), { blocker: "chat" });
+  assert.deepEqual(w.store.holdWeb("browser", "routine", NOW + 1, 240_000), { blocker: "chat" });
   await say(w, "/new");
   await w.bot.idle();
 });

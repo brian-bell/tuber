@@ -12,7 +12,7 @@ import type { DeleteGate } from "./gate.js";
 import type { Mailbox } from "./gmail.js";
 import { formatImport, type Importer } from "./importer.js";
 import type { JevShadow, Route } from "./intent/shadow.js";
-import type { BriefingSnapshot, Ledger } from "./ledger.js";
+import type { BriefingSnapshot, Ledger, WebService } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { extractUrls } from "./links.js";
 import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission } from "./receipt.js";
@@ -727,12 +727,12 @@ export class Bot {
     };
   }
 
-  // Runs beside the queue like a lookup does, and takes the same one place, so only one of them runs at a time.
+  // Runs beside the queue like a lookup does; it holds the engine, which a public lookup does not use.
   private beginLast30(message: TelegramMessage, topic: string, spec: ModelSpec, guard: Guard): void {
     const { config } = this.deps;
     const controller = new AbortController();
     // A routine's web run waits while this one runs (chat first).
-    let held = this.takeHold(WEB_HOLD_MS);
+    let held = this.takeHold("engine", WEB_HOLD_MS);
     this.lookup = { controller };
     const deadlineController = new AbortController();
     const deadline = deadlineController.signal;
@@ -749,9 +749,9 @@ export class Bot {
       let reply: string;
       let facts: string[] = [];
       try {
-        if (!(await this.routineDone(controller.signal))) return;
+        if (!(await this.routineDone("engine", controller.signal))) return;
         // Held for the whole run, not only the wait, so no routine starts while this question is using the engine.
-        held = this.takeHold(totalMs + HOLD_MARGIN_MS);
+        held = this.takeHold("engine", totalMs + HOLD_MARGIN_MS);
         startDeadline();
         const out = await lastThirtyDays(
           {
@@ -786,7 +786,7 @@ export class Bot {
       .finally(() => {
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
-        this.dropHold(held);
+        this.dropHold("engine", held);
         release();
       });
     this.running.add(done);
@@ -810,30 +810,30 @@ export class Bot {
   }
 
   // A failed write of the hold must not leave a question that cannot run: it goes on without the hold, which only lets a routine start sooner.
-  private takeHold(ttlMs: number): string | undefined {
+  private takeHold(service: WebService, ttlMs: number): string | undefined {
     try {
-      return this.deps.ledger.holdWeb("chat", this.now, ttlMs).token;
+      return this.deps.ledger.holdWeb(service, "chat", this.now, ttlMs).token;
     } catch (err) {
-      log(`could not hold the browser for a question: ${errorText(err)}`);
+      log(`could not hold the ${service} for a question: ${errorText(err)}`);
       return undefined;
     }
   }
 
-  private dropHold(token: string | undefined): void {
+  private dropHold(service: WebService, token: string | undefined): void {
     if (token === undefined) return;
     try {
-      this.deps.ledger.releaseWeb("chat", token);
+      this.deps.ledger.releaseWeb(service, "chat", token);
     } catch (err) {
-      log(`could not let go of the browser hold: ${errorText(err)}`);
+      log(`could not let go of the ${service} hold: ${errorText(err)}`);
     }
   }
 
   // A routine that began its web run first has the browser and the one engine connection; a question typed meanwhile waits for it
   // here, beside the queue, so no ordinary command waits. A routine's hold lapses by itself if its process died.
   // False when the question was cancelled while it waited (the caller then reserves and requests nothing), whose time budget has not started.
-  private async routineDone(cancel: AbortSignal): Promise<boolean> {
+  private async routineDone(service: WebService, cancel: AbortSignal): Promise<boolean> {
     const stop = AbortSignal.any([cancel, ...(this.stopping ? [this.stopping] : [])]);
-    while (this.deps.ledger.routineHolding(this.now) && !stop.aborted) await new Promise((resolve) => setTimeout(resolve, 250));
+    while (this.deps.ledger.routineHolding(service, this.now) && !stop.aborted) await new Promise((resolve) => setTimeout(resolve, 250));
     return !stop.aborted;
   }
 
@@ -841,7 +841,7 @@ export class Bot {
   private beginLookup(message: TelegramMessage, text: string, spec: ModelSpec, guard: Guard, topic: string | undefined, failed: { label: string; url: string | undefined } | undefined, browse?: BrowseRequest): void {
     const { config, ledger, web } = this.deps;
     const controller = new AbortController();
-    let held = this.takeHold(WEB_HOLD_MS);
+    let held = this.takeHold("browser", WEB_HOLD_MS);
     this.lookup = { controller };
     // A held timer, not AbortSignal.timeout: that one never keeps the process alive, so a lookup waiting on a page that
     // never answers could be left pending with nothing else running to end it.
@@ -872,8 +872,8 @@ export class Bot {
         receipt("lookup", trace.update, { result, opened: counts.opened, failed: counts.failed, slow: counts.slow, plain: counts.plain, browser: counts.opened - counts.plain });
       };
       try {
-        if (!(await this.routineDone(controller.signal))) return;
-        held = this.takeHold((this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs) + HOLD_MARGIN_MS);
+        if (!(await this.routineDone("browser", controller.signal))) return;
+        held = this.takeHold("browser", (this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs) + HOLD_MARGIN_MS);
         startDeadline();
         const out = await research(
           {
@@ -920,7 +920,7 @@ export class Bot {
         clearTimeout(notice);
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
-        this.dropHold(held);
+        this.dropHold("browser", held);
         release();
       });
     this.running.add(done);

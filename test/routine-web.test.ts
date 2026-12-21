@@ -404,46 +404,64 @@ test("a link mentioned in a reminder, or one the prompt says not to open, is not
 
 test("chat comes first: a routine's web run waits while a question is being looked up, keeps its attempts, and runs when it ends", async () => {
   const w = world();
-  const chatHold = w.store.holdWeb("chat", FRIDAY.getTime(), 3_600_000);
+  const chatHold = w.store.holdWeb("browser", "chat", FRIDAY.getTime(), 3_600_000);
   for (let poll = 0; poll < 5; poll++) await runIt(w).catch(() => undefined);
   assert.deepEqual([w.chat.sent.length, w.searched], [0, []]);
   assert.equal(w.store.slot("weather", "2026-12-18")?.attempts, 0);
   assert.equal(w.store.slot("weather", "2026-12-18")?.state, "trying");
-  w.store.releaseWeb("chat", chatHold.token);
+  w.store.releaseWeb("browser", "chat", chatHold.token);
   await runIt(w);
   assert.equal(w.chat.sent.length, 1);
   assert.equal(w.store.slot("weather", "2026-12-18")?.state, "sent");
   // The routine's own hold is let go when it ends, so the next run is not kept waiting.
-  assert.ok("token" in w.store.holdWeb("routine", FRIDAY.getTime(), 1000));
+  assert.ok("token" in w.store.holdWeb("browser", "routine", FRIDAY.getTime(), 1000));
+});
+
+test("a question being looked up in the browser does not hold back a 30-day routine, and a 30-day question does not hold back a lookup routine", async () => {
+  const thirty = world({}, THIRTY);
+  const browserHold = thirty.store.holdWeb("browser", "chat", FRIDAY.getTime(), 3_600_000);
+  await runIt(thirty);
+  assert.deepEqual([thirty.chat.sent.length, thirty.engine.length], [1, 1]);
+  thirty.store.releaseWeb("browser", "chat", browserHold.token);
+
+  const lookup = world();
+  const engineHold = lookup.store.holdWeb("engine", "chat", FRIDAY.getTime(), 3_600_000);
+  await runIt(lookup);
+  assert.deepEqual([lookup.chat.sent.length, lookup.searched], [1, ["Boston weather"]]);
+  lookup.store.releaseWeb("engine", "chat", engineHold.token);
+  // Each service has its own place: one routine on the engine and another on the browser run together, two on one service do not.
+  assert.ok("token" in lookup.store.holdWeb("engine", "routine", FRIDAY.getTime(), 1000));
+  assert.ok("token" in lookup.store.holdWeb("browser", "routine", FRIDAY.getTime(), 1000));
+  assert.deepEqual(lookup.store.holdWeb("engine", "routine", FRIDAY.getTime() + 1, 1000), { blocker: "routine" });
 });
 
 test("a second routine waits for the first, a question typed in chat takes the place, and a hold is let go only by the run that took it", () => {
   const store = ledger();
   const at = FRIDAY.getTime();
-  const first = store.holdWeb("routine", at, 240_000);
+  const first = store.holdWeb("browser", "routine", at, 240_000);
   assert.ok("token" in first);
-  assert.deepEqual(store.holdWeb("routine", at + 1, 240_000), { blocker: "routine" });
-  store.releaseWeb("routine", first.token);
-  const older = store.holdWeb("chat", at + 1, 240_000);
-  assert.deepEqual(store.holdWeb("routine", at + 2, 240_000), { blocker: "chat" });
+  assert.deepEqual(store.holdWeb("browser", "routine", at + 1, 240_000), { blocker: "routine" });
+  store.releaseWeb("browser", "routine", first.token);
+  const older = store.holdWeb("browser", "chat", at + 1, 240_000);
+  assert.deepEqual(store.holdWeb("browser", "routine", at + 2, 240_000), { blocker: "chat" });
   // A newer question's hold, made while the older one was still ending, is not cleared by the older one's release.
-  const newer = store.holdWeb("chat", at + 2, 240_000);
-  store.releaseWeb("chat", older.token);
-  assert.deepEqual(store.holdWeb("routine", at + 3, 240_000), { blocker: "chat" });
-  store.releaseWeb("chat", newer.token);
-  const later = store.holdWeb("routine", at + 4, 240_000);
+  const newer = store.holdWeb("browser", "chat", at + 2, 240_000);
+  store.releaseWeb("browser", "chat", older.token);
+  assert.deepEqual(store.holdWeb("browser", "routine", at + 3, 240_000), { blocker: "chat" });
+  store.releaseWeb("browser", "chat", newer.token);
+  const later = store.holdWeb("browser", "routine", at + 4, 240_000);
   assert.ok("token" in later);
   // A hold whose process died lapses, and its late release does not clear the hold that replaced it.
-  const replaced = store.holdWeb("routine", at + 241_000, 240_000);
+  const replaced = store.holdWeb("browser", "routine", at + 241_000, 240_000);
   assert.ok("token" in replaced);
-  store.releaseWeb("routine", later.token);
-  assert.deepEqual(store.holdWeb("routine", at + 241_001, 240_000), { blocker: "routine" });
+  store.releaseWeb("browser", "routine", later.token);
+  assert.deepEqual(store.holdWeb("browser", "routine", at + 241_001, 240_000), { blocker: "routine" });
 });
 
 test("a run asked for in chat goes on beside the queue, and one that meets a question in progress says so and sends nothing", async () => {
   const jobs: Promise<unknown>[] = [];
   const busy = chatWorld(false, (job) => jobs.push(job));
-  busy.w.store.holdWeb("chat", FRIDAY.getTime(), 3_600_000);
+  busy.w.store.holdWeb("browser", "chat", FRIDAY.getTime(), 3_600_000);
   const said = await busy.routines.run("weather");
   assert.match(said, /Running the Weather routine/);
   await Promise.all(jobs);
@@ -459,7 +477,7 @@ test("a run asked for in chat goes on beside the queue, and one that meets a que
 
   // Another routine, not a question, is the blocker: the run says so, and the status record shows a wait, not a failure.
   const other = chatWorld(false, (job) => jobs.push(job));
-  other.w.store.holdWeb("routine", FRIDAY.getTime(), 3_600_000);
+  other.w.store.holdWeb("browser", "routine", FRIDAY.getTime(), 3_600_000);
   await other.routines.run("weather");
   await Promise.all(jobs);
   assert.match(other.w.chat.sent[0]!.text, /another routine's lookup is in progress/);

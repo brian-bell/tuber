@@ -75,6 +75,9 @@ export interface SlotRow {
   attempts: number;
 }
 
+export type WebService = "browser" | "engine";
+const holdName = (service: WebService, who: "chat" | "routine"): string => `web_${service}_${who}_until`;
+
 export class Ledger {
   private readonly db: DatabaseSync;
 
@@ -176,24 +179,25 @@ export class Ledger {
     return !this.db.prepare("PRAGMA table_info(search_log)").all().some((column) => column.name === "routine");
   }
 
-  // Who is using the browser and the 30-day engine, shared by the bot and the timer through this file. A question typed in chat always
-  // takes its place; a routine's web run takes it only when neither a question nor another routine holds it, and otherwise waits. A hold
-  // lapses after `ttlMs`, so a process that died holding one blocks nothing for long.
+  // Who is using one of the two services a web run needs, the public browser or the single 30-day engine connection, shared by the bot and
+  // the timer through this file. Each service has its own hold, so a run that needs one never delays a question that needs the other.
+  // A question typed in chat always takes its place; a routine's run takes it only when neither a question nor another routine holds that
+  // service, and otherwise waits. A hold lapses after `ttlMs`, so a process that died holding one blocks nothing for long.
   // Returns the hold's token, which only its own release clears (a later question's hold is never cleared by an earlier one ending), or
   // who held it when a routine was refused, read in the same transaction as the refusal.
-  holdWeb(who: "chat", now: number, ttlMs: number): { token: string };
-  holdWeb(who: "routine", now: number, ttlMs: number): { token: string } | { blocker: "chat" | "routine" };
-  holdWeb(who: "chat" | "routine", now: number, ttlMs: number): { token: string } | { blocker: "chat" | "routine" } {
+  holdWeb(service: WebService, who: "chat", now: number, ttlMs: number): { token: string };
+  holdWeb(service: WebService, who: "routine", now: number, ttlMs: number): { token: string } | { blocker: "chat" | "routine" };
+  holdWeb(service: WebService, who: "chat" | "routine", now: number, ttlMs: number): { token: string } | { blocker: "chat" | "routine" } {
     const token = randomUUID();
     const value = `${now + ttlMs}|${token}`;
     if (who === "chat") {
-      this.setSetting("web_chat_until", value);
+      this.setSetting(holdName(service, "chat"), value);
       return { token };
     }
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const blocker = this.holdUntil("web_chat_until") > now ? "chat" : this.holdUntil("web_routine_until") > now ? "routine" : undefined;
-      if (!blocker) this.setSetting("web_routine_until", value);
+      const blocker = this.holdUntil(holdName(service, "chat")) > now ? "chat" : this.holdUntil(holdName(service, "routine")) > now ? "routine" : undefined;
+      if (!blocker) this.setSetting(holdName(service, "routine"), value);
       this.db.exec("COMMIT");
       return blocker ? { blocker } : { token };
     } catch (err) {
@@ -206,15 +210,14 @@ export class Ledger {
     return Number((this.setting(name) ?? "0").split("|")[0]);
   }
 
-  // Whether a routine's web run holds the browser and engine now: a question typed in chat waits for it to end.
-  routineHolding(now: number): boolean {
-    return this.holdUntil("web_routine_until") > now;
+  // Whether a routine's run holds that service now: a question typed in chat that needs it waits for the run to end.
+  routineHolding(service: WebService, now: number): boolean {
+    return this.holdUntil(holdName(service, "routine")) > now;
   }
 
   // One conditional write, so a hold another connection took after this one lapsed is never cleared.
-  releaseWeb(who: "chat" | "routine", token: string): void {
-    const name = who === "chat" ? "web_chat_until" : "web_routine_until";
-    this.db.prepare("UPDATE settings SET value = '0' WHERE name = ? AND value LIKE ?").run(name, `%|${token}`);
+  releaseWeb(service: WebService, who: "chat" | "routine", token: string): void {
+    this.db.prepare("UPDATE settings SET value = '0' WHERE name = ? AND value LIKE ?").run(holdName(service, who), `%|${token}`);
   }
 
   // A routine's search is taken only when the routines together have spent less than `routineLimit` and every search less than `limit`

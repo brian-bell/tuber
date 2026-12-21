@@ -219,13 +219,31 @@ test("a 30-day job canceled by a model change stays canceled when the model is s
   assert.equal(w.bot["memory"].turns(OWNER, NOW).length, turns);
 });
 
+test("a 30-day question does not wait for a routine that holds only the browser, and while it runs it holds the engine and not the browser", async () => {
+  const w = world();
+  const routine = w.store.holdWeb("browser", "routine", NOW, 240_000);
+  await w.bot.handle(w.chat.says("/last30days home assistant"));
+  await w.bot.idle();
+  assert.equal(w.engine.asked.length, 1, "the engine was asked while a routine held the browser");
+  w.store.releaseWeb("browser", "routine", "token" in routine ? routine.token : "");
+
+  const running = world();
+  let release!: () => void;
+  running.engine.hold = new Promise<void>((resolve) => (release = resolve));
+  await running.bot.handle(running.chat.says("/last30days home assistant"));
+  assert.deepEqual(running.store.holdWeb("engine", "routine", NOW, 240_000), { blocker: "chat" });
+  assert.ok("token" in running.store.holdWeb("browser", "routine", NOW, 240_000));
+  release();
+  await running.bot.idle();
+});
+
 test("a 30-day question cancelled while a routine holds the engine asks the engine nothing and starts no YouTube request", async () => {
   // Chat-first decision: the question waits for the routine's run; cancelling it there must not start work afterwards.
   const w = world();
-  const routine = w.store.holdWeb("routine", NOW, 240_000);
+  const routine = w.store.holdWeb("engine", "routine", NOW, 240_000);
   await w.bot.handle(w.chat.says("/last30days home assistant"));
   await w.bot.handle(w.chat.says("/new"));
-  w.store.releaseWeb("routine", "token" in routine ? routine.token : "");
+  w.store.releaseWeb("engine", "routine", "token" in routine ? routine.token : "");
   await w.bot.idle();
   assert.deepEqual(w.engine.asked, []);
   assert.deepEqual([w.prompts.length, w.calls.google], [0, 0]);
