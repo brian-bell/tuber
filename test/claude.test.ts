@@ -106,10 +106,34 @@ test("a call runs Claude Code in restricted print mode, tools and settings off, 
   assert.deepEqual(Object.keys(seen.env).filter((name) => name !== "PWD").sort(), ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "DISABLE_AUTOUPDATER", "HOME", "LANG", "PATH"].sort());
 });
 
-test("the flags exist in the installed Claude Code, when there is one", { skip: spawnSync("claude", ["--version"]).status !== 0 && "claude is not installed here" }, () => {
-  const help = spawnSync("claude", ["--help"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: mkdtempSync(join(tmpdir(), "help-home-")) } }).stdout;
-  for (const flag of claudeArgs({}).filter((arg) => arg.startsWith("--"))) assert.ok(help.includes(flag), flag);
-  assert.equal(spawnSync("claude", ["--version"], { encoding: "utf8" }).stdout.startsWith(`${CLAUDE_VERSION} `), true, "the installed version is the pinned one");
+// The Claude Code builds on this machine, each with the version it reports: the one the launcher's unit
+// runs (its TUBER_CLAUDE_BIN), then the one on PATH. A person's own Claude Code updates itself, so the one
+// on PATH is often not the pinned build even where the launcher's is.
+function installedClaudes(): { bin: string; version: string }[] {
+  const service = unit(join(ROOT, "deploy", "systemd", "tuber-claude@.service")).get("Service")!;
+  const setting = service.flatMap((line) => (line.startsWith("Environment=") ? line.slice("Environment=".length).split(/\s+/) : [])).find((pair) => pair.startsWith("TUBER_CLAUDE_BIN="))!;
+  const home = mkdtempSync(join(tmpdir(), "help-home-"));
+  try {
+    return [setting.slice("TUBER_CLAUDE_BIN=".length), "claude"].flatMap((bin) => {
+      const probe = spawnSync(bin, ["--version"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: home } });
+      return probe.status === 0 ? [{ bin, version: probe.stdout.trim() }] : [];
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+const installed = installedClaudes();
+
+test("the flags exist in the installed Claude Code, when there is one", { skip: installed.length === 0 && "claude is not installed here" }, () => {
+  const pinned = installed.find((build) => build.version.startsWith(`${CLAUDE_VERSION} `));
+  assert.ok(pinned, `the installed version is the pinned one: ${installed.map((build) => `${build.bin} reports ${build.version}`).join("; ")}`);
+  const home = mkdtempSync(join(tmpdir(), "help-home-"));
+  try {
+    const help = spawnSync(pinned.bin, ["--help"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: home } }).stdout;
+    for (const flag of claudeArgs({}).filter((arg) => arg.startsWith("--"))) assert.ok(help.includes(flag), flag);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("an API key, a provider variable or a token of Tuber's in the launcher's environment refuses the call before Claude Code starts", async () => {
