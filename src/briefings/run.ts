@@ -9,11 +9,11 @@ import { reasonOf, type SweepResult, type Tally } from "../record.js";
 import type { Chat } from "../telegram.js";
 import { assemble, collect, versionsOf, windowStart } from "./collect.js";
 import type { ReadDeps } from "./readers.js";
-import { renderBriefing, renderList, type Cited, type Rendered } from "./render.js";
-import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, weekdayOf } from "./time.js";
+import { renderBriefing, renderList, renderPlain, type Cited, type Rendered } from "./render.js";
+import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, scheduledOn } from "./time.js";
 import type { BriefingDef, BriefingSlot } from "./types.js";
 import { verify } from "./verify.js";
-import { parseWriterOutput, writerPrompt, type Write } from "./writer.js";
+import { EARLIER_LINES, parseWriterOutput, plainPrompt, withoutAddresses, writerPrompt, type Write } from "./writer.js";
 
 // How often a failing slot is tried before it is given up.
 export const MAX_ATTEMPTS = 3;
@@ -53,11 +53,12 @@ export function plan(ledger: Ledger, now: Date): Plan {
     if (!def.enabled) continue;
     const open = today.minutes >= parseClock(def.time) - OPENS_BEFORE_MIN;
     const state = ledger.slot(def.name, today.date)?.state;
-    if (def.days.includes(today.weekday) && open && (state === undefined || state === "trying")) due.push({ def, day: today.date });
+    if (scheduledOn(def, today.date) && open && (state === undefined || state === "trying")) due.push({ def, day: today.date });
     for (const back of [1, 2]) {
       const day = addDays(today.date, -back);
       const earlier = ledger.slot(def.name, day)?.state;
-      if (day > seeded && def.days.includes(weekdayOf(day)) && (earlier === undefined || earlier === "trying")) missed.push({ def, day });
+      // A day before the routine was made, or before the briefings were first kept, was never due.
+      if (day > seeded && (def.created === undefined || day >= def.created) && scheduledOn(def, day) && (earlier === undefined || earlier === "trying")) missed.push({ def, day });
     }
   }
   return { due, missed };
@@ -67,7 +68,7 @@ export const slotsOf = (ledger: Ledger): BriefingSlot[] =>
   ledger
     .briefings()
     .filter((def) => def.enabled)
-    .map((def) => ({ name: def.name, days: def.days, time: def.time, lastSent: ledger.lastBriefingSent(def.name) }));
+    .map((def) => ({ name: def.name, days: def.days, time: def.time, ...(def.date ? { date: def.date } : {}), lastSent: ledger.lastBriefingSent(def.name) }));
 
 export interface Composed extends Rendered {
   kind: "briefing" | "list";
@@ -94,7 +95,21 @@ export function plainAddress(address: string): string {
   }
 }
 
+// A routine with no saved sources: one tool-free call from the prompt, the time and the first
+// lines of its own last messages. Nothing is fetched, so nothing is checked against a source and the
+// record says so.
+async function composePlain(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
+  if ("unavailable" in deps.writer) throw new Error(`the ${def.title} routine was not run: ${deps.writer.unavailable}`);
+  const now = deps.now();
+  const since = new Date(now.getTime() - LOG_DAYS * 86_400_000).toISOString();
+  const earlier = deps.ledger.briefingLog(def.name, since).slice(0, EARLIER_LINES).map((row) => row.entry.lead);
+  const text = withoutAddresses(await deps.writer.write(plainPrompt(def, now, earlier), "plain"));
+  if (!text) throw new Error(`the ${def.title} routine got no words from the model`);
+  return { ...renderPlain(def, text, now), kind: "briefing", notReached: [], failed: [], sources: [], note: "not checked against sources" };
+}
+
 export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
+  if (def.sources.length === 0) return composePlain(deps, def);
   const now = deps.now();
   const since = windowStart(deps.ledger.lastBriefingSent(def.name), now);
   const logSince = new Date(now.getTime() - LOG_DAYS * 86_400_000).toISOString();
@@ -134,6 +149,11 @@ export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Compos
   return done(renderList(def, items, reason, footer, now), "list", reason);
 }
 
+// A routine with a date goes out once: after its day's run, or when that day is recorded missed, it is off.
+function finishOnce(ledger: Ledger, def: BriefingDef): void {
+  if (def.date) ledger.saveBriefing({ ...def, enabled: false });
+}
+
 async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Tally): Promise<void> {
   if (!deps.chat || deps.ownerId === undefined) throw new Error("the Telegram token and account are not set");
   const composed = await compose(deps, def);
@@ -165,7 +185,7 @@ async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Ta
   } catch (err) {
     log(`could not index the ${def.name} briefing for questions about it: ${errorText(err)}`);
   }
-  const quiet = composed.entry.links.length === 0 && composed.kind === "briefing";
+  const quiet = composed.entry.links.length === 0 && composed.kind === "briefing" && def.sources.length > 0;
   tally.add(composed.kind === "list" ? "list-sent" : quiet ? "quiet-sent" : "sent", `Sent the ${def.title} briefing for ${etShort(day)}${composed.kind === "list" ? " as a list" : ""}`);
   for (let i = 0; i < composed.notReached.length; i++) tally.count("not-reached");
   for (const name of composed.failed) tally.add("source-failed", `${def.title}: could not read ${name}`);
@@ -179,6 +199,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
   for (const { def, day } of work.missed) {
     deps.ledger.setSlot(def.name, day, "failed", deps.ledger.slot(def.name, day)?.attempts ?? 0, now.toISOString());
     tally.add("missed", `The ${def.title} briefing for ${etShort(day)} was not sent`);
+    finishOnce(deps.ledger, def);
   }
   let sent = 0;
   let tried = 0;
@@ -189,12 +210,14 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
     try {
       await deliver(deps, def, day, tally);
       deps.ledger.setSlot(def.name, day, "sent", attempts, deps.now().toISOString());
+      finishOnce(deps.ledger, def);
       sent++;
     } catch (err) {
       log(`the ${def.name} briefing failed: ${errorText(err)}`);
       tally.add("problem", `The ${def.title} briefing could not be sent: ${reasonOf(err)}`);
       if (attempts >= MAX_ATTEMPTS) {
         deps.ledger.setSlot(def.name, day, "failed", attempts, deps.now().toISOString());
+        finishOnce(deps.ledger, def);
         await deps.chat?.sendMessage(deps.ownerId!, `The ${def.title} briefing for ${etLong(day)} was not sent: ${errorText(err)}`, { plain: true }).catch(() => undefined);
       }
     }
@@ -211,9 +234,10 @@ export async function runNow(deps: BriefDeps, def: BriefingDef, tally: Tally): P
   const today = etParts(now);
   await deliver(deps, def, today.date, tally);
   const state = deps.ledger.slot(def.name, today.date)?.state;
-  if (def.days.includes(today.weekday) && today.minutes >= parseClock(def.time) - OPENS_BEFORE_MIN && (state === undefined || state === "trying")) {
+  if (scheduledOn(def, today.date) && today.minutes >= parseClock(def.time) - OPENS_BEFORE_MIN && (state === undefined || state === "trying")) {
     deps.ledger.setSlot(def.name, today.date, "sent", (deps.ledger.slot(def.name, today.date)?.attempts ?? 0) + 1, now.toISOString());
   }
+  if (def.date && def.date <= today.date) finishOnce(deps.ledger, def);
   tally.slots = slotsOf(deps.ledger);
   return { lines: [...tally.status], counts: tally.counts, status: tally.status, slots: tally.slots };
 }

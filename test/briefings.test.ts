@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { assemble, versionsOf, windowStart } from "../src/briefings/collect.js";
-import { DEFAULT_BRIEFINGS } from "../src/briefings/defaults.js";
+import { OLD_ROWS, oldRow, sourceOf, writeOldRows } from "./routine-rows.js";
 import { parseFeed, readSource, SourceError } from "../src/briefings/readers.js";
+import { apply, ChangeError, MAX_PROMPT, MAX_ROUTINES, newBriefing, parseDate, preview } from "../src/briefings/edit.js";
 import { compose, plan, runDue, runNow, type BriefDeps } from "../src/briefings/run.js";
 import { etInstant, etParts } from "../src/briefings/time.js";
 import type { BriefingDef, Item } from "../src/briefings/types.js";
 import { verify } from "../src/briefings/verify.js";
-import { parseWriterOutput } from "../src/briefings/writer.js";
+import { parseWriterOutput, withoutAddresses } from "../src/briefings/writer.js";
 import { Ledger } from "../src/ledger.js";
 import { outcomeOf, readJob, recordRun, Tally } from "../src/record.js";
 import { TelegramClient } from "../src/telegram.js";
@@ -36,7 +37,7 @@ const folder = (t: { after: (fn: () => void) => void }) => {
 const ledgerIn = (t: { after: (fn: () => void) => void }) => {
   const ledger = new Ledger(join(folder(t), "ledger.sqlite"));
   t.after(() => ledger.close());
-  ledger.seedBriefings(DEFAULT_BRIEFINGS, "2026-12-01");
+  writeOldRows(ledger, "2026-12-01");
   return ledger;
 };
 
@@ -59,9 +60,9 @@ const web: typeof fetch = async (input) => {
 };
 
 const rust = (): BriefingDef => {
-  const def = DEFAULT_BRIEFINGS.find((entry) => entry.name === "rust")!;
+  const def = oldRow("rust");
   const keep = ["rust-blog", "rust-stable", "rust-releases", "rustsec", "reddit-rust", "hn-rust"];
-  return { ...def, sources: def.sources.filter((source) => keep.includes(source.id)) };
+  return { ...def, prompt: def.scope, sources: def.sources.filter((source) => keep.includes(source.id)) };
 };
 
 // 7:05 AM on Wednesday 2026-12-23 in New York, the week after the recorded feeds.
@@ -140,7 +141,7 @@ test("a Rust briefing carries the stable manifest's version, links only fetched 
   for (const [, url] of message.text.matchAll(/<a href="([^"]+)"/g)) assert.ok(fetched.has(url!), `${url} was not fetched`);
 
   assert.equal(prompts.length, 1);
-  assert.match(prompts[0]!, /Scope: Language updates/);
+  assert.match(prompts[0]!, /Prompt: Language updates/);
   assert.deepEqual(result.counts, { sent: 1, "not-reached": 1 });
   assert.equal(outcomeOf(result), "changed");
   assert.equal(ledger.slot("rust", DAY)?.state, "sent");
@@ -269,7 +270,7 @@ test("readers turn the recorded feeds and services into items, with refusals tol
   assert.match(feed[0]!.text, /new point release of rustup/);
 
   const deps = { fetch: web, page: undefined, since: new Date("2026-12-10T00:00:00.000Z") };
-  const source = (id: string) => DEFAULT_BRIEFINGS.flatMap((def) => def.sources).find((entry) => entry.id === id)!;
+  const source = sourceOf;
   const releases = await readSource(source("rust-releases"), deps);
   assert.equal((await readSource({ ...source("rust-releases"), version: "Rust" }, deps))[0]!.version?.value, "1.100.1");
   assert.equal(releases[0]!.url, "https://github.com/rust-lang/rust/releases/tag/1.100.1");
@@ -335,22 +336,25 @@ test("the window runs from the last briefing but never further back than eight d
   assert.equal(windowStart(null, now).toISOString(), "2026-12-10T12:00:00.000Z");
 });
 
-test("the briefings are seeded from the code's defaults once, and the owner's later changes stay", (t) => {
+test("the six rows from before routines are read with the schedule they had, and the Grok Build naming rule moves into the grok prompt", (t) => {
   const ledger = ledgerIn(t);
-  assert.deepEqual(ledger.briefings().map((b) => [b.name, b.days, b.time]), [
-    ["java", [1], "07:00"], ["go", [2], "07:00"], ["rust", [3], "07:00"], ["claude-code", [4], "07:00"], ["grok", [5], "07:00"], ["codex", [6], "07:00"],
+  assert.deepEqual(ledger.briefings().map((b) => [b.name, b.days, b.time, b.enabled]), [
+    ["java", [1], "07:00", true], ["go", [2], "07:00", true], ["rust", [3], "07:00", true], ["claude-code", [4], "07:00", true], ["grok", [5], "07:00", true], ["codex", [6], "07:00", true],
   ]);
+  const go = ledger.briefings().find((b) => b.name === "go")!;
+  assert.equal(go.prompt, oldRow("go").scope);
   const claudeSources = ledger.briefings().find((b) => b.name === "claude-code")!.sources.map((s) => s.url);
   assert.ok(claudeSources.some((url) => url.includes("anthropics/claude-code/releases")));
-  ledger.saveBriefing({ ...rust(), time: "08:00" });
-  ledger.seedBriefings(DEFAULT_BRIEFINGS, "2026-12-17");
-  assert.equal(ledger.briefings().find((b) => b.name === "rust")!.time, "08:00");
-  assert.equal(ledger.briefings().length, 6);
-  assert.equal(ledger.setting("briefings_seeded"), "2026-12-01");
-  // Friday's briefing names Grok Build, never Cursor, and tries x.ai before the feeds that replace it.
   const grok = ledger.briefings().find((b) => b.name === "grok")!;
-  assert.match(grok.scope, /always call it Grok Build/);
+  assert.equal(grok.prompt, `${oldRow("grok").scope} Always call Grok Build by that name, never Cursor.`);
   assert.equal(grok.sources[0]!.url, "https://x.ai/changelog/bot");
+  // Another pass changes nothing, and the owner's later changes stay.
+  ledger.migrateRoutines();
+  assert.equal(ledger.briefings().find((b) => b.name === "grok")!.prompt, grok.prompt);
+  ledger.saveBriefing({ ...rust(), time: "08:00" });
+  assert.equal(ledger.briefings().find((b) => b.name === "rust")!.time, "08:00");
+  assert.equal(ledger.briefings().length, OLD_ROWS.length);
+  assert.equal(ledger.setting("briefings_seeded"), "2026-12-01");
 });
 
 test("slots follow New York time through the clock change", () => {
@@ -412,4 +416,96 @@ test("tuber-run lets another account run brief, and still refuses what it never 
   assert.match(run("bot").stderr, /brief due\|run <name>\|list/);
   // Past the usage check it goes on to the service's own folder, which a test machine lacks.
   assert.notEqual(run("brief", "list").status, 2);
+});
+
+// Intent: the routines plan (TUBE-123) says a row written by this release is read by the
+// previous one, a slot sent today is not sent again, and a one-date routine turns off after its day.
+test("a routine as written now still has the old fields the previous release reads, with the prompt as its scope", (t) => {
+  const ledger = ledgerIn(t);
+  const made = newBriefing({ name: "stretch", title: "Stretch", days: [3], time: "09:00", prompt: "Remind me to stretch", sources: [], today: "2026-12-23" });
+  ledger.saveBriefing({ ...made, date: "2026-12-30", days: [3] });
+  // A caller that changes the prompt and leaves a stale scope still writes the words the previous release reads.
+  ledger.saveBriefing({ ...ledger.briefings().find((def) => def.name === "go")!, time: "08:30", prompt: "Go news, short", scope: "stale" });
+
+  // What the previous release's reader took from a row: these fields, as these types.
+  const previous = (name: string) => {
+    const row = ledger.database.prepare("SELECT definition FROM briefings WHERE name = ?").get(name)!;
+    return JSON.parse(String(row.definition)) as { name: string; title: string; days: number[]; time: string; enabled: boolean; scope: string; sources: unknown[] };
+  };
+  const go = previous("go");
+  assert.deepEqual([go.days, go.time, go.enabled, go.scope, go.sources.length], [[2], "08:30", true, "Go news, short", oldRow("go").sources.length]);
+  const stretch = previous("stretch");
+  assert.deepEqual([stretch.name, stretch.title, stretch.days, stretch.time, stretch.enabled, stretch.scope, stretch.sources], ["stretch", "Stretch", [3], "09:00", true, "Remind me to stretch", []]);
+});
+
+test("a slot already sent today is not sent again, and the two days before a routine was made are not marked missed", (t) => {
+  const ledger = ledgerIn(t);
+  ledger.saveBriefing(newBriefing({ name: "stretch", title: "Stretch", days: [0, 1, 2, 3, 4, 5, 6], time: "07:00", prompt: "Remind me to stretch", sources: [], today: DAY }));
+  assert.deepEqual(plan(ledger, WEDNESDAY).due.map((d) => d.def.name), ["rust", "stretch"]);
+  assert.deepEqual(plan(ledger, WEDNESDAY).missed.filter((m) => m.def.name === "stretch"), []);
+
+  ledger.setSlot("stretch", DAY, "sent", 1, WEDNESDAY.toISOString());
+  const later = plan(ledger, new Date("2026-12-23T20:00:00.000Z"));
+  assert.deepEqual(later.due.map((d) => d.def.name), ["rust"]);
+  assert.deepEqual(later.missed.filter((m) => m.def.name === "stretch"), []);
+  // A row made before routines has no creation day, so its two days before still count.
+  assert.deepEqual(plan(ledger, new Date("2026-12-24T12:00:00.000Z")).missed.map((m) => m.def.name), ["go", "rust"]);
+});
+
+test("a routine for one date is due on that date only, goes out once and then turns itself off", async (t) => {
+  const { ledger, chat, deps } = setup(t, { write: async () => "Stand up and stretch.\n\nSee https://example.org/x." });
+  ledger.saveBriefing({ ...newBriefing({ name: "stretch", title: "Stretch", days: [3], time: "07:00", date: DAY, prompt: "Remind me to stretch", sources: [], today: "2026-12-22" }) });
+  const due = (iso: string) => plan(ledger, new Date(iso)).due.filter((d) => d.def.name === "stretch").length;
+  assert.equal(due("2026-12-22T12:05:00.000Z"), 0);
+  assert.equal(due("2026-12-23T12:05:00.000Z"), 1);
+
+  await runDue(deps, plan(ledger, WEDNESDAY), new Tally());
+
+  const html = chat.sent.filter((message) => message.text.includes("Stretch"));
+  assert.equal(html.length, 1);
+  assert.match(html[0]!.text, /Stand up and stretch\./);
+  assert.doesNotMatch(html[0]!.text, /example\.org/);
+  assert.equal(ledger.briefings().find((def) => def.name === "stretch")!.enabled, false);
+  assert.equal(due("2026-12-23T20:00:00.000Z"), 0);
+  assert.deepEqual(plan(ledger, new Date("2026-12-25T12:00:00.000Z")).missed.filter((m) => m.def.name === "stretch"), []);
+});
+
+test("a routine with no sources is not sent when no model is ready, and the failure is retried", async (t) => {
+  const { ledger, chat, deps } = setup(t, { unavailable: "no model is ready" });
+  ledger.saveBriefing(newBriefing({ name: "stretch", title: "Stretch", days: [3], time: "07:00", prompt: "Remind me to stretch", sources: [], today: "2026-12-22" }));
+
+  await assert.rejects(runDue({ ...deps }, { due: plan(ledger, WEDNESDAY).due.filter((d) => d.def.name === "stretch"), missed: [] }, new Tally()), /no briefing could be sent/);
+
+  assert.equal(chat.sent.length, 0);
+  assert.equal(ledger.slot("stretch", DAY)?.state, "trying");
+});
+
+test("web addresses are taken out of what a routine with no sources wrote", () => {
+  assert.equal(withoutAddresses("Read https://example.org/a?b=1 now, or www.example.com/x, or example.net/path."), "Read now, or, or.");
+  assert.equal(withoutAddresses("Stretch every hour (see example.dev)."), "Stretch every hour.");
+  assert.equal(withoutAddresses("Version 1.2.3 of node.js is out."), "Version 1.2.3 of node.js is out.");
+});
+
+test("a routine's limits: 1,500 characters of prompt, 20 routines, a date that has not passed", (t) => {
+  const ledger = ledgerIn(t);
+  const draft = (name: string, prompt = "Remind me", date?: string) => ({ kind: "add" as const, def: newBriefing({ name, days: [3], time: "07:00", prompt, sources: [], today: DAY, ...(date ? { date } : {}) }) });
+  assert.throws(() => preview(ledger, { kind: "prompt", name: "go", prompt: "x".repeat(MAX_PROMPT + 1) }, WEDNESDAY), /1500 characters/);
+  assert.equal(preview(ledger, { kind: "prompt", name: "go", prompt: "x".repeat(MAX_PROMPT) }, WEDNESDAY).change.kind, "prompt");
+  assert.throws(() => preview(ledger, draft("late", "Remind me", "2026-12-22"), WEDNESDAY), /already passed/);
+  for (let n = ledger.briefings().length; n < MAX_ROUTINES; n++) apply(ledger, draft(`r${String.fromCharCode(97 + n)}`), WEDNESDAY);
+  assert.equal(ledger.briefings().length, MAX_ROUTINES);
+  assert.throws(() => preview(ledger, draft("onemore"), WEDNESDAY), (err: unknown) => err instanceof ChangeError && /already 20 routines/.test(err.message));
+});
+
+test("one-off dates are read as words, never from the past", () => {
+  const now = WEDNESDAY;
+  assert.equal(parseDate("2026-12-25", now), "2026-12-25");
+  assert.equal(parseDate("2026-02-30", now), null);
+  assert.equal(parseDate("tomorrow", now), "2026-12-24");
+  assert.equal(parseDate("today", now), DAY);
+  assert.equal(parseDate("dec 25", now), "2026-12-25");
+  assert.equal(parseDate("December 2nd", now), "2027-12-02");
+  assert.equal(parseDate("friday", now), "2026-12-25");
+  assert.equal(parseDate("wednesday", now), "2026-12-30");
+  assert.equal(parseDate("someday", now), null);
 });

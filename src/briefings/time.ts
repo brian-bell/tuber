@@ -72,3 +72,8 @@ export function etLong(date: string): string {
 
 // How early a slot opens before its time.
 export const OPENS_BEFORE_MIN = 10;
+
+// Whether a routine's slot falls on a New York day: its one date, or one of its weekdays.
+export function scheduledOn(def: { days: number[]; date?: string | undefined }, date: string): boolean {
+  return def.date !== undefined ? def.date === date : def.days.includes(weekdayOf(date));
+}

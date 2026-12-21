@@ -42,16 +42,24 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
 - `/skill list` and `/skill run <name> <text>` list and run installed skills,
   with no model. See [Skills](#skills).
 
-- Six technical briefings a week arrive in the chat on their own, Monday to
-  Saturday at about 7:00 AM New York time. `/brief` lists, runs and changes them, and
-  plain words such as "move Rust to 8am" ask to; "latest Spring Boot?" looks up a
-  version. See [Briefings](#briefings).
+- Routines, scheduled prompts you change by chatting with Tuber, arrive in the chat on their own. The six
+  technical briefings are the first, Monday to Saturday at about 7:00 AM New York time. `/routine` (or `/brief`) lists,
+  runs and changes them, and plain words such as "move Rust to 8am" ask to; "latest Spring Boot?" looks up a
+  version. See [Routines](#routines).
 
 The bot answers only your Telegram account, in your private chat with it.
 
-## Briefings
+## Routines
 
-Tuber sends one technical briefing a day, Monday to Saturday, to your chat at
+A routine is a name, a title, a schedule (weekdays and one time in America/New_York, or one date, after
+which it turns off), a prompt of at most 1,500 characters, on or off, and up to 25 saved sources. There can be
+20. With sources, a routine is a briefing: Tuber reads the sources and writes up what is new, checking every claim
+against them (below). With none, one tool-free model call writes from the prompt, the time and the first lines of the
+routine's own last five messages; it fetches nothing, links nothing, and the message is recorded as not checked
+against sources. A run acts on nothing. Routines are kept in the ledger, so adding or changing one needs no
+update of the repository.
+
+Out of the box, from the rows a ledger already held, Tuber sends one technical briefing a day, Monday to Saturday, to your chat at
 about 7:00 AM America/New_York, as a normal message that notifies you:
 
 | Day | Briefing | Name |
@@ -63,10 +71,12 @@ about 7:00 AM America/New_York, as a normal message that notifies you:
 | Fri | Grok Build and Grok Bot | `grok` |
 | Sat | OpenAI Codex | `codex` |
 
-The briefings live in the ledger's `briefings` table, written once from the
-defaults in `src/briefings/defaults.ts`, which hold each scope, its sources and the
-versions to check. After that the ledger's copy is the one that counts, and a new
-install version does not overwrite it. `tuber-brief.timer` runs
+The routines live in the ledger's `briefings` table (the table, `tuber-brief.timer` and `brief due` keep their
+names). Each row is the definition as JSON, with the old `days`, `time` and `scope` fields kept equal to what a
+routine means (`scope` repeats the prompt), so the previous release reads every row. A row written before
+routines has no prompt: its scope is the prompt, and the first time this release opens the ledger it writes one
+into each such row, once, in one transaction, and moves the Grok Build naming rule (always say Grok Build, never
+Cursor) into the grok row's prompt. A fresh install has no routines; add them by chat. `tuber-brief.timer` runs
 `brief due --notify` as `tuber` every five minutes. A slot is due from ten minutes
 before its time, is sent once, and stays open until 11:59 PM New York time that day;
 a slot that ends the day unsent is recorded failed. A poll with nothing due leaves
@@ -118,32 +128,31 @@ Claude Code's briefing reads its GitHub releases, which carry the same text as
 
 ### From Telegram
 
-Fixed `/brief` commands use no model:
+Fixed `/routine` commands (`/brief` is the same command) use no model:
 
 | Command | Does |
 | --- | --- |
-| `/brief list` | each briefing, whether it is on, its time, the next one and the last sent |
-| `/brief show <name>` | its scope and sources; `/brief log <name>` lists what it last covered |
-| `/brief run <name>` | sends it now, logs it and records the run like the timer's |
-| `/brief time <name> <day> <h:mm am\|pm>` | moves it, for example `/brief time rust wed 8:00 am`; the day may be left out |
-| `/brief on <name>`, `/brief off <name>` | turns it on or off |
-| `/brief source add <name> <address> [label]`, `/brief source remove <name> <source>` | edits its sources |
-| `/brief scope <name> <words>` | changes what it covers |
-| `/brief remove <name>` | asks, and removes it only after your yes |
+| `/routine list` | each routine, whether it is on, its time, the next one and the last sent |
+| `/routine show <name>` | its prompt and sources; `/routine log <name>` lists what it last sent |
+| `/routine run <name>` | runs it now, logs it and records the run like the timer's |
+| `/routine time <name> <day> <h:mm am\|pm>` | moves it, for example `/routine time rust wed 8:00 am`; the day may be left out |
+| `/routine time <name> on <date> <h:mm am\|pm>` | makes it a one-day routine, for example `on dec 25 9am`, `on tomorrow 9am` or `on 2026-12-25 9am`; it turns off after that day and a past date is refused |
+| `/routine on <name>`, `/routine off <name>` (or `resume`, `pause`) | turns it on or off |
+| `/routine source add <name> <address> [label]`, `/routine source remove <name> <source>` | edits its sources |
+| `/routine prompt <name> <words>` | changes what it does each time |
+| `/routine remove <name>` | asks, and removes it only after your yes |
 
-Or say it: "move Rust to 8am", "add a Sunday Python briefing", "send me the Go
-briefing", "latest Spring Boot?", "what changed in Claude Code's newest release?",
+Or say it: "move Rust to 8am", "add a Sunday Python routine that ...", "add a routine that reminds me to stretch tomorrow at 9am",
+"send me the Go briefing", "latest Spring Boot?", "what changed in Claude Code's newest release?",
 "advisories for tokio". Plain words about a change go through the model's
-`propose_briefing_change`, which shows the change before and after and does
-nothing until your next message, typed by you, says yes. A forwarded or inline-bot
-message can neither propose a change nor confirm one, and cannot send a briefing.
-A topic with no briefing is drafted as a one-off, asked about, and run once after
-yes; it is not saved.
+`propose_routine_change`, which shows the change before and after, with the whole prompt, and does
+nothing until your next message, typed by you, says yes. `run_routine` asks the same way. A forwarded or inline-bot
+message can neither propose a change, confirm one nor run a routine. Reply to a routine's message with "move it to 8am" and the
+model is told which routine you mean, and nothing it said.
 
 A source is saved only when it is an https feed or a GitHub project on a public
 host (loopback, private and link-local addresses are refused, redirects included)
-and it answers with dated items. A one-off or a new briefing also reads Hacker
-News and new GitHub repositories about its topic.
+and it answers with dated items. A routine added in words has no sources until you add one.
 
 `latest_version` (JDK, Go, Rust, Spring projects, Claude Code, Codex, or any GitHub
 `owner/name`), `release_notes` (summarized by the same tool-less writer and

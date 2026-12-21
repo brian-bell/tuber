@@ -131,3 +131,16 @@ export function renderList(def: BriefingDef, items: Item[], reason: string, foot
     ],
   };
 }
+
+// A routine without sources: the model's own words, with no link and nothing checked against a source.
+export function renderPlain(def: BriefingDef, text: string, now: Date): Rendered {
+  const paragraphs = text.split(/\n{2,}/).map((part) => part.trim().slice(0, LIMIT - 400)).filter(Boolean);
+  const fitted = fit([title(def, now), ""], paragraphs.map((part) => escapeHtml(part)), []);
+  const sent = paragraphs.slice(0, Math.max(fitted.kept, 1));
+  const first = text.split("\n").find((line) => line.trim())?.trim() ?? "";
+  return {
+    html: fitted.html,
+    entry: entryOf(first, [], "", { versions: [], notReached: [] }),
+    claims: sent.map((part) => ({ text: part, from: [] as string[] })),
+  };
+}

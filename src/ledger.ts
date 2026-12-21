@@ -59,6 +59,14 @@ export interface BriefingSnapshot {
   note?: string;
 }
 
+export const GROK_NAMING_RULE = "Always call Grok Build by that name, never Cursor.";
+
+function readRoutine(json: string): BriefingDef {
+  const raw = JSON.parse(json) as Omit<BriefingDef, "prompt"> & { prompt?: string };
+  const prompt = typeof raw.prompt === "string" ? raw.prompt : String(raw.scope ?? "");
+  return { ...raw, prompt, scope: prompt };
+}
+
 export const SNAPSHOT_KEEP = 32;
 export const SNAPSHOT_DAYS = 7;
 
@@ -88,6 +96,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
+    this.migrateRoutines();
   }
 
   // The build queue keeps its jobs in this same file.
@@ -203,20 +212,14 @@ export class Ledger {
       .run(id, outcome);
   }
 
-  // The briefings are written from the code's defaults once; after that the
-  // table is the owner's. An emptied table stays empty.
-  seedBriefings(defaults: BriefingDef[], today: string): void {
-    if (this.setting("briefings_seeded")) return;
-    defaults.forEach((def) => this.saveBriefing(def));
-    // The day the table was made: no slot before it can have been missed.
-    this.setSetting("briefings_seeded", today);
-  }
-
+  // A routine as the ledger holds it. A row written before routines has no prompt, so its
+  // scope is the prompt; every write keeps scope equal to the prompt, which is what the
+  // previous release reads.
   briefings(): BriefingDef[] {
     return this.db
       .prepare("SELECT definition FROM briefings ORDER BY position, name")
       .all()
-      .map((row) => JSON.parse(String(row.definition)) as BriefingDef);
+      .map((row) => readRoutine(String(row.definition)));
   }
 
   saveBriefing(def: BriefingDef): void {
@@ -225,7 +228,28 @@ export class Ledger {
       .prepare(
         "INSERT INTO briefings (name, position, definition) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET definition = excluded.definition",
       )
-      .run(def.name, next, JSON.stringify(def));
+      .run(def.name, next, JSON.stringify({ ...def, scope: def.prompt }));
+  }
+
+  // Gives each row written before routines a prompt, in one transaction. The Grok Build naming
+  // rule used to sit in the writer's fixed instructions; it moves to the grok row's prompt.
+  // A row that has a prompt is left alone, so running this again changes nothing.
+  migrateRoutines(): void {
+    const rows = this.db.prepare("SELECT name, definition FROM briefings").all();
+    const old = rows.filter((row) => typeof (JSON.parse(String(row.definition)) as { prompt?: unknown }).prompt !== "string");
+    if (old.length === 0) return;
+    this.db.exec("BEGIN");
+    try {
+      for (const row of old) {
+        const def = readRoutine(String(row.definition));
+        const prompt = row.name === "grok" && !/never Cursor/i.test(def.prompt) ? `${def.prompt} ${GROK_NAMING_RULE}` : def.prompt;
+        this.db.prepare("UPDATE briefings SET definition = ? WHERE name = ?").run(JSON.stringify({ ...def, prompt, scope: prompt }), String(row.name));
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   // The briefing and what was kept of it: its slots and its log of what was covered.

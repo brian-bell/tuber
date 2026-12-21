@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { parseCommand } from "../src/command.js";
-import { DEFAULT_BRIEFINGS } from "../src/briefings/defaults.js";
+import { writeOldRows } from "./routine-rows.js";
 import { parseDays, parseTime } from "../src/briefings/edit.js";
 import { ChangeGate } from "../src/briefings/gate.js";
 import { isPrivateAddress } from "../src/briefings/probe.js";
@@ -17,7 +17,9 @@ import { calls, says } from "./models.js";
 import { fixture } from "./sources.js";
 
 // Intent: the approved plan for tuber's scheduled technical briefings, piece 2
-// (run, look up and change the briefings from Telegram). Its done line: "move
+// (run, look up and change the briefings from Telegram), as the routines plan (TUBE-123)
+// renamed and widened it: /routine with /brief as its alias, propose_routine_change and
+// run_routine that only ask, a prompt in place of the scope, a routine with no sources, and one-off dates. Its done line: "move
 // Rust to 8am" then yes changes the stored time and /brief shows it; a
 // forwarded yes changes nothing; "latest Spring Boot?" answers with the version
 // and its release link. Its other terms: fixed /brief commands use no model,
@@ -89,18 +91,20 @@ function setup(model: MockLanguageModelV4 = new MockLanguageModelV4()) {
     await bot.handle(update);
     return chat.texts.at(-1)!;
   };
-  // The briefings are seeded the first time the timer or the chat looks; seeding is once.
-  const rust = () => (store.seedBriefings(DEFAULT_BRIEFINGS, "2026-12-23"), store.briefings()).find((def) => def.name === "rust")!;
+  // The six rows as the ledger held them before routines.
+  writeOldRows(store, "2026-12-23");
+  const rust = () => store.briefings().find((def) => def.name === "rust")!;
   return { bot, chat, store, settings, say, forwarded, requested, rust, model };
 }
 
 // A model that makes one tool call for the chat and writes briefings as told.
-function modelThat(call: [string, object] | null, writer: (prompt: string) => string = () => JSON.stringify({ sections: [], quiet: true })) {
+function modelThat(call: [string, object] | null, writer: (prompt: string) => string = () => JSON.stringify({ sections: [], quiet: true }), plain: (prompt: string) => string = () => "Stretch your legs.") {
   return new MockLanguageModelV4({
     doGenerate: async ({ prompt }) => {
       const system = JSON.stringify(prompt[0]);
       const user = JSON.stringify(prompt.at(-1));
-      if (system.includes("You write one technical briefing")) return says(writer(user.replace(/\\n/g, "\n").replace(/\\"/g, '"')));
+      if (system.includes("You write one short scheduled message")) return says(plain(user.replace(/\\n/g, "\n")));
+      if (system.includes("You write one scheduled briefing")) return says(writer(user.replace(/\\n/g, "\n").replace(/\\"/g, '"')));
       if (prompt.at(-1)!.role === "tool" || !call) return says("Done.");
       return calls(call[0], call[1]);
     },
@@ -108,7 +112,7 @@ function modelThat(call: [string, object] | null, writer: (prompt: string) => st
 }
 
 test("'move Rust to 8am' is shown before and after, and only the owner's next yes changes the stored time, which /brief then shows", async () => {
-  const { say, rust, store } = setup(modelThat(["propose_briefing_change", { action: "set_time", name: "rust", time: "8am" }]));
+  const { say, rust, store } = setup(modelThat(["propose_routine_change", { action: "set_time", name: "rust", time: "8am" }]));
 
   const question = await say("move Rust to 8am");
 
@@ -124,7 +128,7 @@ test("'move Rust to 8am' is shown before and after, and only the owner's next ye
 });
 
 test("a yes that is forwarded or typed before the question changes nothing, and anything but yes ends the question", async () => {
-  const { say, forwarded, rust, chat, bot } = setup(modelThat(["propose_briefing_change", { action: "set_time", name: "rust", time: "8am" }]));
+  const { say, forwarded, rust, chat, bot } = setup(modelThat(["propose_routine_change", { action: "set_time", name: "rust", time: "8am" }]));
   await say("move Rust to 8am");
 
   assert.match(await forwarded("yes"), /forwarded or inline-bot yes does not count/);
@@ -158,19 +162,19 @@ test("a question that is not answered within ten minutes does not apply", async 
 });
 
 test("a forwarded or inline-bot message cannot propose a change or send a briefing, though it may ask for a version", async () => {
-  const propose = setup(modelThat(["propose_briefing_change", { action: "turn_off", name: "rust" }]));
+  const propose = setup(modelThat(["propose_routine_change", { action: "turn_off", name: "rust" }]));
   assert.match(await propose.forwarded("turn rust off"), /only from words you type yourself/);
   assert.equal(propose.rust().enabled, true);
 
-  const run = setup(modelThat(["run_briefing", { name: "rust" }]));
+  const run = setup(modelThat(["run_routine", { name: "rust" }]));
   assert.match(await run.forwarded("send the rust briefing"), /only from words you type yourself/);
   assert.equal(run.chat.sent.filter((message) => message.html).length, 0);
 
   const inline = setup();
-  const update = inline.chat.says("/brief off rust");
+  const update = inline.chat.says("/routine off rust");
   update.message!.via_bot = { id: 1 };
   await inline.bot.handle(update);
-  assert.match(inline.chat.texts.at(-1)!, /only from a \/brief command you type yourself/);
+  assert.match(inline.chat.texts.at(-1)!, /only from a \/routine command you type yourself/);
   assert.equal(inline.rust().enabled, true);
   // Reading is still allowed.
   const listing = inline.chat.says("/brief list");
@@ -183,19 +187,21 @@ test("the fixed /brief commands change and show the briefings without asking the
   const { say, rust, store, model } = setup();
 
   assert.match(await say("/brief list"), /^java \(Java and Spring\): on, Mon 7:00 am ET; next Mon, Dec 28 7:00 am; last sent never/);
-  assert.match(await say("/brief show rust"), /Covers: Language updates[\s\S]*• rust-stable: Rust stable manifest/);
+  assert.match(await say("/brief show rust"), /Prompt: Language updates[\s\S]*• rust-stable: Rust stable manifest/);
   assert.match(await say("/brief log rust"), /has not gone out yet/);
 
   assert.match(await say("/brief time rust thu 9:30 pm"), /Before: Wed 7:00 am ET\nAfter: Thu 9:30 pm ET/);
   assert.deepEqual([rust().days, rust().time], [[4], "21:30"]);
   assert.match(await say("/brief time rust 6:15 am"), /After: Thu 6:15 am ET/);
-  assert.match(await say("/brief off rust"), /Before: on, .*\nAfter: off, /);
+  assert.match(await say("/routine off rust"), /Before: on, .*\nAfter: off, /);
   assert.equal(rust().enabled, false);
   assert.match(await say("/brief on rust"), /is on/);
-  assert.match(await say("/brief scope rust new compiler releases only"), /now covers: new compiler releases only/);
+  assert.match(await say("/routine prompt rust new compiler releases only"), /now has this prompt: new compiler releases only/);
+  assert.equal(rust().prompt, "new compiler releases only");
+  // The previous release reads scope, so it carries the same words.
   assert.equal(rust().scope, "new compiler releases only");
-  assert.match(await say("/brief time rust someday 7am"), /\/brief list/);
-  assert.match(await say("/brief show nothing"), /There is no briefing named nothing\. The briefings are java, go, rust/);
+  assert.match(await say("/routine time rust someday 7am"), /\/routine list/);
+  assert.match(await say("/brief show nothing"), /There is no routine named nothing\. The routines are java, go, rust/);
 
   store.addBriefingLog({ name: "rust", day: "2026-12-16", sentAt: "2026-12-16T12:05:00.000Z", kind: "briefing", entry: { lead: "rustup 1.29.4 is out.", versions: ["Rust stable 1.100.1"], links: [], ids: [] } });
   assert.match(await say("/brief log rust"), /• Dec 16: rustup 1\.29\.4 is out\. \[Rust stable 1\.100\.1\]/);
@@ -205,12 +211,12 @@ test("the fixed /brief commands change and show the briefings without asking the
 test("/brief remove asks, and only a typed yes removes the briefing and its log", async () => {
   const { say, forwarded, store } = setup();
 
-  assert.match(await say("/brief remove codex"), /Remove the OpenAI Codex briefing\?[\s\S]*Reply yes/);
+  assert.match(await say("/brief remove codex"), /Remove the OpenAI Codex routine\?[\s\S]*Reply yes/);
   assert.match(await forwarded("yes"), /does not count/);
   assert.ok(store.briefings().some((def) => def.name === "codex"));
 
   await say("/brief remove codex");
-  assert.match(await say("yes"), /Removed the OpenAI Codex briefing/);
+  assert.match(await say("yes"), /Removed the OpenAI Codex routine/);
   assert.deepEqual(store.briefings().map((def) => def.name), ["java", "go", "rust", "claude-code", "grok"]);
   assert.doesNotMatch(await say("/brief list"), /codex/);
 });
@@ -232,7 +238,7 @@ test("a source is saved only when it answers with dated items, and a private or 
   assert.ok(!requested.some((url) => url.includes("127.0.0.1") || url.includes("intranet.example.org/feed")));
 
   const added = await say("/brief source add rust https://feeds.example.org/rust.xml My Rust feed");
-  assert.match(added, /Added My Rust feed to the Rust briefing[\s\S]*It answered with \d+ dated items/);
+  assert.match(added, /Added My Rust feed to the Rust routine[\s\S]*It answered with \d+ dated items/);
   assert.equal(rust().sources.length, before + 1);
   assert.equal(rust().sources.at(-1)!.id, "my-rust-feed");
   assert.match(await say("/brief source remove rust my-rust-feed"), /Removed my-rust-feed/);
@@ -242,7 +248,7 @@ test("a source is saved only when it answers with dated items, and a private or 
 });
 
 test("a source added in words is probed and shown before the owner's yes saves it", async () => {
-  const { say, rust } = setup(modelThat(["propose_briefing_change", { action: "add_source", name: "rust", source_url: "https://feeds.example.org/rust.xml" }]));
+  const { say, rust } = setup(modelThat(["propose_routine_change", { action: "add_source", name: "rust", source_url: "https://feeds.example.org/rust.xml" }]));
   const before = rust().sources.length;
 
   const question = await say("add the rust feed at feeds.example.org to the rust briefing");
@@ -264,50 +270,72 @@ test("a request to explain a configured briefing gets no acting tools, and a sch
   assert.ok(named.doGenerateCalls.length > 0);
   assert.equal(named.doGenerateCalls.filter((call) => call.tools?.length).length, 0);
 
-  const model = modelThat(["propose_briefing_change", { action: "set_time", name: "rust", time: "8am" }]);
+  const model = modelThat(["propose_routine_change", { action: "set_time", name: "rust", time: "8am" }]);
   const question = await setup(model).say("move Rust to 8am");
   assert.ok(model.doGenerateCalls.some((call) => call.tools?.length));
   assert.match(question, /8/);
 
   for (const [said, name, scope] of [["Change Rust scope to include async programming", "rust", "async programming"], ["Change Rust scope to testing and benchmarking", "rust", "testing and benchmarking"], ["Change claude-code scope to include async programming", "claude-code", "async programming"]] as const) {
-    const scoped = modelThat(["propose_briefing_change", { action: "set_scope", name, scope }]);
+    const scoped = modelThat(["propose_routine_change", { action: "set_prompt", name, prompt: scope }]);
     const w = setup(scoped);
-    const before = (w.store.seedBriefings(DEFAULT_BRIEFINGS, "2026-12-23"), w.store.briefings()).find((def) => def.name === name)!.scope;
+    const before = w.store.briefings().find((def) => def.name === name)!.prompt;
     const asked = await w.say(said);
     assert.ok(scoped.doGenerateCalls.some((call) => call.tools?.length), said);
     assert.match(asked, /Reply yes/, said);
-    assert.equal(w.store.briefings().find((def) => def.name === name)!.scope, before, said);
+    assert.equal(w.store.briefings().find((def) => def.name === name)!.prompt, before, said);
     await w.say("yes");
-    assert.equal(w.store.briefings().find((def) => def.name === name)!.scope, scope, said);
+    assert.equal(w.store.briefings().find((def) => def.name === name)!.prompt, scope, said);
   }
 });
 
-test("an added briefing needs a day and a time, and reads the topic's community sources", async () => {
-  const propose = (input: object) => setup(modelThat(["propose_briefing_change", input]));
-  const missing = propose({ action: "add_briefing", name: "python", title: "Python" });
-  assert.match(await missing.say("add a python briefing"), /Say which day or days/);
+test("an added routine needs a day or date, a time and a prompt, and with no sources writes from its prompt alone", async () => {
+  const propose = (input: object) => setup(modelThat(["propose_routine_change", input]));
+  const missing = propose({ action: "add_routine", name: "python", title: "Python", prompt: "Python news" });
+  assert.match(await missing.say("add a python routine"), /Say which day or days/);
+  const noPrompt = propose({ action: "add_routine", name: "python", days: ["Sunday"], time: "7am" });
+  assert.match(await noPrompt.say("add a Sunday python routine"), /Say what the routine should do/);
 
-  const { say, store } = propose({ action: "add_briefing", name: "python", title: "Python", days: ["Sunday"], time: "7am" });
-  const question = await say("add a Sunday Python briefing");
-  assert.match(question, /Add a Python briefing\?[\s\S]*After: python: Sun 7:00 am ET, 2 sources: Hacker News/);
+  const { say, store } = propose({ action: "add_routine", name: "python", title: "Python", days: ["Sunday"], time: "7am", prompt: "A short note on one Python habit worth trying" });
+  const question = await say("add a Sunday Python routine");
+  assert.match(question, /Add a Python routine\?[\s\S]*After: python: Sun 7:00 am ET, no sources[\s\S]*Prompt: A short note on one Python habit worth trying/);
   await say("yes");
   const python = store.briefings().find((def) => def.name === "python")!;
-  assert.deepEqual([python.days, python.time, python.enabled], [[0], "07:00", true]);
+  assert.deepEqual([python.days, python.time, python.enabled, python.sources, python.created], [[0], "07:00", true, [], "2026-12-23"]);
 });
 
-test("a briefing asked for from the chat is sent, logged and recorded like a timed run", async () => {
+test("a routine for one date is asked about with that date, and a past date is refused", async () => {
+  const once = setup(modelThat(["propose_routine_change", { action: "add_routine", name: "stretch", time: "9am", date: "tomorrow", prompt: "Remind me to stretch" }]));
+  const question = await once.say("add a routine that reminds me to stretch tomorrow at 9am");
+  assert.match(question, /After: stretch: once, Thu 2026-12-24 at 9:00 am ET/);
+  await once.say("yes");
+  const stretch = once.store.briefings().find((def) => def.name === "stretch")!;
+  assert.deepEqual([stretch.date, stretch.days, stretch.time], ["2026-12-24", [4], "09:00"]);
+
+  assert.match(await once.say("/routine time stretch on 2026-12-20 9am"), /2026-12-20 has already passed/);
+  assert.equal(once.store.briefings().find((def) => def.name === "stretch")!.date, "2026-12-24");
+  assert.match(await once.say("/routine time rust on dec 30 8am"), /once, Wed 2026-12-30 at 8:00 am ET/);
+});
+
+test("a routine asked for from the chat is run only after the owner's typed yes, then logged and recorded like a timed run", async () => {
   const writer = (prompt: string) => {
     const item = /\[(\d+)\] \(official · Rust stable manifest/.exec(prompt)?.[1] ?? "1";
     return JSON.stringify({ lead: { text: "Rust 1.100.1 is the stable release.", cites: [Number(item)] }, sections: [], quiet: false });
   };
-  const { say, chat, store, settings } = setup(modelThat(["run_briefing", { name: "rust" }], writer));
+  const { say, forwarded, chat, store, settings } = setup(modelThat(["run_routine", { name: "rust" }], writer));
 
-  const reply = await say("send me the rust briefing");
+  const question = await say("send me the rust briefing");
+  assert.match(question, /Run the Rust routine now\?[\s\S]*Reply yes/);
+  assert.equal(chat.sent.filter((message) => message.html).length, 0);
+  assert.match(await forwarded("yes"), /does not count/);
+  assert.equal(chat.sent.filter((message) => message.html).length, 0);
+
+  await say("send me the rust briefing");
+  const reply = await say("yes");
 
   const briefing = chat.sent.find((message) => message.html)!;
   assert.match(briefing.text, /^<b>Rust — Wed, Dec 23<\/b>/);
   assert.match(briefing.text, /Rust 1\.100\.1 is the stable release\./);
-  assert.match(reply, /Sent the Rust briefing\./);
+  assert.match(reply, /Ran the Rust routine\./);
   assert.equal(store.briefingLog("rust", "2026-12-01T00:00:00Z").length, 1);
   // It was Rust's own day and time, so the timer does not send it again.
   assert.equal(store.slot("rust", "2026-12-23")?.state, "sent");
@@ -316,34 +344,48 @@ test("a briefing asked for from the chat is sent, logged and recorded like a tim
   assert.match(JSON.stringify(record), /Sent the Rust briefing for Dec 23/);
 });
 
-test("/brief run sends a briefing without asking the model to choose it", async () => {
+test("/routine run runs a routine without asking the model to choose it", async () => {
   const model = modelThat(null);
   const { say, chat } = setup(model);
 
-  assert.match(await say("/brief run rust"), /Sent the Rust briefing\./);
+  assert.match(await say("/routine run rust"), /Ran the Rust routine\./);
 
   assert.equal(chat.sent.filter((message) => message.html).length, 1);
   // Only the writer was asked; no chat turn.
-  assert.ok(model.doGenerateCalls.every((call) => JSON.stringify(call.prompt[0]).includes("You write one technical briefing")));
+  assert.ok(model.doGenerateCalls.every((call) => JSON.stringify(call.prompt[0]).includes("You write one scheduled briefing")));
 });
 
-test("a topic with no briefing is asked about, run once after yes, logged and not saved", async () => {
-  const { say, chat, store } = setup(modelThat(["run_briefing", { topic: "Kotlin" }]));
+test("a routine with no sources runs one tool-free call that sees its prompt and its last five first lines, strips addresses and says it was not checked", async () => {
+  const prompts: string[] = [];
+  const { say, chat, store } = setup(modelThat(null, undefined, (prompt) => {
+    prompts.push(prompt);
+    return "Stand up and stretch for a minute.\n\nMore at https://example.org/stretch or www.example.com/x today.";
+  }));
+  store.saveBriefing({ name: "stretch", title: "Stretch", days: [3], time: "07:00", enabled: true, prompt: "Remind me to stretch", scope: "Remind me to stretch", created: "2026-12-01", sources: [] });
+  for (let day = 1; day <= 6; day++) {
+    store.addBriefingLog({ name: "stretch", day: `2026-12-0${day}`, sentAt: `2026-12-0${day}T12:00:00.000Z`, kind: "briefing", entry: { lead: `Earlier line ${day}`, versions: [], links: [], ids: [] } });
+  }
 
-  const question = await say("give me a quick digest on Kotlin");
+  await say("/routine run stretch");
 
-  assert.match(question, /Send a one-off briefing on Kotlin\?[\s\S]*Hacker News[\s\S]*not saved as a briefing/);
-  assert.equal(chat.sent.filter((message) => message.html).length, 0);
-  assert.match(await say("yes"), /Sent the one-off briefing on Kotlin/);
-  assert.equal(chat.sent.filter((message) => message.html).length, 1);
-  assert.equal(store.briefings().length, 6);
-  assert.equal(store.briefingLog("oneoff-kotlin", "2026-12-01T00:00:00Z").length, 1);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0]!, /Your last 5 messages began:[\s\S]*Earlier line 6[\s\S]*Earlier line 2/);
+  assert.doesNotMatch(prompts[0]!, /Earlier line 1\b/);
+  assert.match(prompts[0]!, /Prompt: Remind me to stretch/);
+  const sent = chat.sent.filter((message) => message.html);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!.text, /^<b>Stretch — Wed, Dec 23<\/b>\n\nStand up and stretch for a minute\./);
+  assert.doesNotMatch(sent[0]!.text, /https?:|www\.|example\.(?:org|com)/);
+  assert.equal(store.briefingLog("stretch", "2026-12-20T00:00:00Z")[0]!.entry.lead, "Stand up and stretch for a minute.");
+  const kept = store.database.prepare("SELECT snapshot FROM briefing_snapshots WHERE name = 'stretch'").all();
+  assert.equal(kept.length, 1);
+  assert.equal((JSON.parse(String(kept[0]!.snapshot)) as { note: string }).note, "not checked against sources");
 });
 
-test("an unknown briefing name is not turned into a topic", async () => {
-  const { say } = setup(modelThat(["run_briefing", { name: "cobol" }]));
+test("an unknown routine name is not turned into a topic", async () => {
+  const { say } = setup(modelThat(["run_routine", { name: "cobol" }]));
 
-  assert.match(await say("send the cobol briefing"), /There is no briefing named cobol\. The briefings are java, go, rust/);
+  assert.match(await say("send the cobol briefing"), /There is no routine named cobol\. The routines are java, go, rust/);
 });
 
 test("'latest Spring Boot?' answers with the version and its release link, and the model sees no release text", async () => {
@@ -391,7 +433,7 @@ test("release notes are summarized by the tool-less writer, with only claims the
   const reply = await say("what is in spring boot 4.1.3?");
 
   assert.match(reply, /^Spring Boot 4\.1\.3 \(Nov 19\): \[.*\]\(https:\/\/github\.com\/spring-projects\/spring-boot\/releases\/tag\/v4\.1\.3\)\n• Spring Boot 4\.1\.3 is a maintenance release\.$/);
-  const writerCall = model.doGenerateCalls.find((call) => JSON.stringify(call.prompt[0]).includes("You write one technical briefing"))!;
+  const writerCall = model.doGenerateCalls.find((call) => JSON.stringify(call.prompt[0]).includes("You write one scheduled briefing"))!;
   assert.deepEqual(writerCall.tools ?? [], []);
 });
 
@@ -432,7 +474,7 @@ test("the check set gives each new tool a case", async () => {
   const { CHECK_CASES } = await import("../src/model/checks.js");
   const tools = new Set(CHECK_CASES.flatMap((check) => (check.expect ? [check.expect.tool] : [])));
 
-  for (const tool of ["propose_briefing_change", "run_briefing", "latest_version", "release_notes", "advisories"]) assert.ok(tools.has(tool as never), tool);
+  for (const tool of ["propose_routine_change", "run_routine", "latest_version", "release_notes", "advisories"]) assert.ok(tools.has(tool as never), tool);
 });
 
 test("/brief commands parse as fixed commands, and a mistyped one shows the usage", () => {
@@ -445,7 +487,11 @@ test("/brief commands parse as fixed commands, and a mistyped one shows the usag
   assert.deepEqual(brief("/brief time rust 8:00 am"), { action: "time", name: "rust", days: undefined, time: "08:00" });
   assert.deepEqual(brief("/brief source add go https://example.org/feed.xml The feed"), { action: "source-add", name: "go", url: "https://example.org/feed.xml", label: "The feed" });
   assert.deepEqual(brief("/brief source remove go go-blog"), { action: "source-remove", name: "go", id: "go-blog" });
-  assert.deepEqual(brief("/brief scope go only releases"), { action: "scope", name: "go", text: "only releases" });
+  assert.deepEqual(brief("/routine prompt go only releases"), { action: "prompt", name: "go", text: "only releases" });
+  assert.deepEqual(brief("/brief scope go only releases"), { action: "prompt", name: "go", text: "only releases" });
+  assert.deepEqual(brief("/routine pause go"), { action: "off", name: "go" });
+  assert.deepEqual(brief("/routine resume go"), { action: "on", name: "go" });
+  assert.deepEqual(brief("/routine time rust on dec 25 9am"), { action: "time", name: "rust", days: undefined, time: "09:00", date: "dec 25" });
   assert.deepEqual(brief("/brief remove go"), { action: "remove", name: "go" });
   for (const bad of ["/brief frobnicate go", "/brief time rust", "/brief time rust funday 8:00 am", "/brief on", "/brief source add go"]) {
     assert.deepEqual(brief(bad), { action: "usage" }, bad);

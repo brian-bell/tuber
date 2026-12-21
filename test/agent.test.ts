@@ -44,7 +44,7 @@ test("the model is offered these tools and no others", async () => {
 
   assert.deepEqual(
     model.doGenerateCalls[0]!.tools!.map((tool) => tool.name),
-    ["import_url", "get_reading", "list_inbox", "get_inbox_item", "get_diagnostics", "ask_to_delete_reading", "status", "propose_briefing_change", "run_briefing", "latest_version", "release_notes", "advisories"],
+    ["import_url", "get_reading", "list_inbox", "get_inbox_item", "get_diagnostics", "ask_to_delete_reading", "status", "propose_routine_change", "run_routine", "latest_version", "release_notes", "advisories"],
   );
   assert.equal(model.doGenerateCalls[0]!.reasoning, "low");
 });

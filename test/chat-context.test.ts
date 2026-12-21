@@ -71,7 +71,7 @@ function world(): World {
   for (const spec of ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "openai/gpt-5.6-terra"]) store.recordCheck(spec, checkKey(config(), parseSpec(spec)!), true, "2026-12-15T00:00:00Z");
   store.setSetting("briefings_seeded", "2026-12-23");
   for (const [name, title] of [["rustblog", "Rust blog"], ["langnews", "Language news"]] as const) {
-    store.saveBriefing({ name, title, days: [3], time: "07:00", enabled: true, scope: "Rust language updates", sources: SOURCES });
+    store.saveBriefing({ name, title, days: [3], time: "07:00", enabled: true, prompt: "Rust language updates", scope: "Rust language updates", sources: SOURCES });
   }
   let said = 0;
   const script: World["script"] = {};
@@ -80,7 +80,7 @@ function world(): World {
       const scripted = await script.answer?.(prompt);
       if (scripted) return scripted;
       const system = JSON.stringify(prompt[0]);
-      if (system.includes("You write one technical briefing")) return says(JSON.stringify({ lead: { text: "Rustup 1.29.4 is out.", cites: [1] }, sections: [], quiet: false }));
+      if (system.includes("You write one scheduled briefing")) return says(JSON.stringify({ lead: { text: "Rustup 1.29.4 is out.", cites: [1] }, sections: [], quiet: false }));
       if (system.includes("chatting with one person")) return says(chatReply(++said));
       return prompt.at(-1)!.role === "tool" ? says("Done.") : says("Tool route reply");
     },
@@ -466,7 +466,7 @@ test("a request to act goes to the model with tools and one message, never a tra
   await say(w, bot, "why did reddit fail?", id);
   w.script.answer = (prompt) => {
     if (!JSON.stringify(prompt).includes("move rustblog")) return undefined;
-    return (prompt.at(-1) as { role: string }).role === "tool" ? says("Done.") : calls("propose_briefing_change", { action: "set_time", name: "rustblog", time: "8am" });
+    return (prompt.at(-1) as { role: string }).role === "tool" ? says("Done.") : calls("propose_routine_change", { action: "set_time", name: "rustblog", time: "8am" });
   };
 
   const question = await say(w, bot, "move rustblog to 8am");
@@ -479,6 +479,23 @@ test("a request to act goes to the model with tools and one message, never a tra
   assert.doesNotMatch(sent, /Ottoline|Claim 1|Rustup|reddit/);
   // What the chat later carries has none of the confirmation material.
   assert.doesNotMatch(lastChat(w), /Reply yes|Before:|move rustblog/);
+});
+
+test("a reply to a routine's message gives the tool route that routine's name written by code, and none of what the routine said", async () => {
+  const w = world();
+  const bot = boot(w);
+  const id = await brief(w, bot);
+  w.script.answer = (prompt) => {
+    if (!JSON.stringify(prompt).includes("to 8am")) return undefined;
+    return (prompt.at(-1) as { role: string }).role === "tool" ? says("Done.") : calls("propose_routine_change", { action: "set_time", name: "rustblog", time: "8am" });
+  };
+
+  await say(w, bot, "move it to 8am", id);
+
+  const operational = w.model.doGenerateCalls.find((call) => call.tools?.length);
+  const sent = JSON.stringify(operational!.prompt);
+  assert.match(sent, /replies to a message from the routine named rustblog\.[\s\S]{1,4}move it to 8am/);
+  assert.doesNotMatch(sent, /Claim 1|Rustup|reddit/);
 });
 
 test("a model that does not answer is a plain refusal and leaves nothing remembered", async () => {
@@ -694,7 +711,7 @@ test("each source's observation time is when its own read ended, not when the co
   const clock = [Date.parse("2026-12-23T12:00:01.000Z"), Date.parse("2026-12-23T12:00:09.000Z")];
   let next = 0;
   const [first, second] = await collect(
-    { name: "x", title: "X", days: [3], time: "07:00", enabled: true, scope: "s", sources: SOURCES },
+    { name: "x", title: "X", days: [3], time: "07:00", enabled: true, prompt: "s", scope: "s", sources: SOURCES },
     { fetch: web, page: undefined, since: new Date(WEDNESDAY - 7 * 24 * HOUR), now: () => new Date(clock[next++]!) },
   );
 

@@ -22,7 +22,7 @@ export type Command =
   | { kind: "build"; action: "status" | "cancel" | "diff"; id: string }
   | { kind: "build"; action: "publish"; id: string; digest: string }
   | { kind: "build"; action: "usage" | "forwarded" | "long" }
-  // Only the explicit /brief form is fixed; plain words about briefings go to the model.
+  // Only the explicit /routine form (and its alias /brief) is fixed; plain words about routines go to the model.
   | { kind: "brief"; brief: BriefCommand }
   // Only the owner's own typing starts one: typed is false for a forwarded or inline-bot message. text is what followed the command.
   | { kind: "last30"; text: string; typed?: false }
@@ -66,7 +66,7 @@ const BRIEF_NAME = /^[A-Za-z][A-Za-z0-9-]*$/;
 export function parseBrief(text: string): BriefCommand {
   const words = text.trim().split(/\s+/).slice(1);
   const [action = "list", name, ...rest] = words;
-  const verb = action.toLowerCase();
+  const verb = ({ pause: "off", resume: "on", scope: "prompt" } as Record<string, string>)[action.toLowerCase()] ?? action.toLowerCase();
   if (verb === "list" && words.length <= 1) return { action: "list" };
   if (verb === "source") {
     const [kind, source, ...more] = [name?.toLowerCase(), ...rest];
@@ -80,12 +80,14 @@ export function parseBrief(text: string): BriefCommand {
   if (["show", "log", "run", "remove", "on", "off"].includes(verb) && rest.length === 0) {
     return { action: verb as "show" | "log" | "run" | "remove" | "on" | "off", name: lower };
   }
-  if (verb === "scope" && rest.length > 0) return { action: "scope", name: lower, text: rest.join(" ") };
+  if (verb === "prompt" && rest.length > 0) return { action: "prompt", name: lower, text: rest.join(" ") };
   if (verb === "time" && rest.length > 0) {
     // The time is the last word, or the last two ("8:00 am").
     const two = rest.length >= 2 ? parseTime(rest.slice(-2).join(" ")) : null;
     const time = two ?? parseTime(rest.at(-1)!);
     const dayWords = rest.slice(0, rest.length - (two ? 2 : 1));
+    // "on dec 25" names one day, which the routine's run resolves against today's date.
+    if (time && dayWords[0]?.toLowerCase() === "on" && dayWords.length > 1) return { action: "time", name: lower, days: undefined, time, date: dayWords.slice(1).join(" ") };
     const days = dayWords.length ? parseDays(dayWords.join(" ")) : undefined;
     if (time && days !== null) return { action: "time", name: lower, days, time };
   }
@@ -118,7 +120,7 @@ export function parseCommand(text: string): Command {
   const last30 = /^\/last30days(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(trimmed);
   if (last30) return { kind: "last30", text: (last30[1] ?? "").replace(/\s+/g, " ").trim() };
 
-  if (/^\/brief(?:\s|$)/i.test(trimmed)) return { kind: "brief", brief: parseBrief(trimmed) };
+  if (/^\/(?:brief|routine)(?:\s|$)/i.test(trimmed)) return { kind: "brief", brief: parseBrief(trimmed) };
 
   if (/^\/build(?:\s|$)/i.test(trimmed)) {
     const publish = /^\/build\s+publish\s+(\S+)\s+([0-9a-f]{8,64})$/i.exec(trimmed);

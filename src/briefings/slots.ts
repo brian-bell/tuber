@@ -7,7 +7,7 @@ import type { BriefingSlot } from "./types.js";
 export const SLOT_LATE_MS = 30 * 60_000;
 
 export function scheduleLine(slot: BriefingSlot): string {
-  return `${slot.name} ${slot.days.map((day) => WEEKDAYS[day]).join(",")} ${slot.time} America/New_York`;
+  return `${slot.name} ${slot.date ?? slot.days.map((day) => WEEKDAYS[day]).join(",")} ${slot.time} America/New_York`;
 }
 
 // Every time the slot comes, from eight days back to eight days ahead.
@@ -16,7 +16,7 @@ function occurrences(slot: BriefingSlot, now: Date): Date[] {
   const times: Date[] = [];
   for (let offset = -8; offset <= 8; offset++) {
     const date = addDays(today, offset);
-    if (slot.days.includes(new Date(`${date}T12:00:00Z`).getUTCDay())) times.push(etInstant(date, slot.time));
+    if (slot.date ? slot.date === date : slot.days.includes(new Date(`${date}T12:00:00Z`).getUTCDay())) times.push(etInstant(date, slot.time));
   }
   return times;
 }

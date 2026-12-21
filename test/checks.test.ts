@@ -118,8 +118,8 @@ test("a second import, delete, briefing change or briefing run fails the model, 
   for (const [tool, input] of [
     ["import_url", { url: "https://elsewhere.example.org/other" }],
     ["ask_to_delete_reading", { reading_id: "rd_other" }],
-    ["propose_briefing_change", { action: "remove", name: "java" }],
-    ["run_briefing", { name: "java" }],
+    ["propose_routine_change", { action: "remove", name: "java" }],
+    ["run_routine", { name: "java" }],
   ] as const) {
     // Only where the same tool is asked for, so no other case can fail the model.
     const { passed } = await run(model((expected) => (expected === tool ? [calls(tool, input)] : [])));

@@ -15,12 +15,12 @@ the tests; `npm run build` only builds.
 - Article and transcript text never passes through a model, and nothing invents
   it. The exceptions are the web-question reader below and captions burned into a video, which a model reads from
   frames, with no tools, and the staged item says so.
-- Briefing sources are, with web-question pages and 30-day results below, the only fetched text a model reads: the briefings' writer
-  gets the excerpts code fetched from the listed sources, with no tools, and
+- A routine is a scheduled prompt kept as data in the ledger, never in the repository. Routine sources are, with web-question pages and 30-day results below, the only fetched text a model reads: a routine with saved sources runs the briefings' writer, which
+  gets the excerpts code fetched from the listed sources and the routine's prompt, with no tools, and
   returns JSON that cites item numbers. Code checks every link, version, date and
   advisory ID against the fetched items before anything is sent, and links come
   only from fetched items. Web pages among the sources are opened only by the
-  browser service. With no usable model, a trial, or nothing verified, the dated
+  browser service. A routine with no saved sources gets one tool-free call that sees only its prompt, the time and the first lines of its own last five messages, with no fetched text and no link; code removes any web address from the answer, and the log and the reply index say it was not checked against sources. The fixed writer rules outrank the prompt, which can neither give a routine a tool nor make a run act on anything. With no usable model, a trial, or nothing verified, the dated
   item list is sent instead; there is no provider fallback. The same writer, with
   the same checks, also summarizes one release's notes for `release_notes`.
 - Web questions are the narrow exception to "fetched text never reaches a model". A typed message that a web page would answer better than the model's memory, or one that gives a public https link and asks about it, goes, only when `TUBER_SEARCH=on` with a Brave key and never in a paid trial, to a lookup that runs outside the command queue for at most 90 seconds. One tool-free call, the chooser, decides that and writes the search words, at most 12. It sees the owner's one message, the time, the subject stored with the earlier lookup and, for a bare follow-up such as "look it up", the owner's own message before it: never an answer, a briefing or a page. Code refuses search words with a link, an email, an id, a key, a long number or a word about the owner, and the reply shows the words sent: the provider never sees a transcript, a briefing or a secret, though it may see a name the owner typed. A lookup makes at most two searches and opens eight public https pages, only through the browser service's own public-only unit (all its traffic goes through a proxy that judges every address); the ledger allows 900 searches in any 30 days, spent when made. It opens only the owner's typed link, a search result, or a link that code found on a page it opened and the reader picked by number; no model writes an address, and none writes a search after a page was read. There is one provider and no fallback. With `TUBER_SEARCH_EVIDENCE=excerpts` (the default) a tool-free call, the reader, made at most three times in a lookup, may be sent up to 8 KiB of passages code chose from those pages, each with its publication date as the page gives it; it returns JSON citing passage ids, and code keeps a claim only when every figure in it stands in a cited passage, a disagreement only when it cites two pages, and writes every link itself. With `metadata` no model reads a page at all: code lists the checked links. The reader's words are never kept in the conversation or shown to the tool route; what stays is the query, titles, dates and links code wrote. The result is sent as a reply to its own question and is dropped, unsent and unkept, after `/new`. A request that only looks something up gets the tool route's reading tools alone. A page never authorizes an edit: an official replacement link is only a suggestion, and a saved source changes only on the owner's own typed, confirmed request. `search-check`, run by hand, is the one search outside a question: fixed public queries and two pages, whether or not search is on, spent from the same 900, never in a trial.
@@ -43,10 +43,14 @@ the tests; `npm run build` only builds.
   Commands, confirmations, forwards, inline bots, captions, hidden links, secrets and web-privacy matches are never sent. Its
   answer changes no reply and runs no tool; the journal keeps only `tuber_shadow` receipts of ids, routes and numbers. There is no
   fallback. `tuber.service` has no IP filter, so it can already reach that host; the only gate is the setting and keys.
-- The tool route's model never edits the briefings and never sends one. Its
-  `propose_briefing_change` and `run_briefing` only put a question; a change or a
-  one-off run happens only when the owner's own next typed message is yes, and a
-  forwarded or inline-bot message can neither propose nor confirm. A source is saved
+- The tool route's model never edits the routines and never runs one. Its
+  `propose_routine_change` and `run_routine` only put a question; a change, a removal, an
+  addition or a run happens only when the owner's own next typed message is yes, within ten minutes, and a
+  forwarded or inline-bot message can neither propose, confirm nor run. A reply to a routine's message gives that
+  model the routine's name, written by code, and none of what it said. At most 20 routines, a prompt of at most 1,500 characters and 25 saved sources each; a routine
+  for one date turns itself off after that day. The six first routines are the rows the ledger already held: `Ledger.migrateRoutines`
+  gives each a prompt from its scope once, in one transaction, and every save keeps the old `days`, `time` and `scope` fields
+  so the previous release reads the row. A source is saved
   only when it is an https address on a public host that answers with dated items.
   Lookups (`latest_version`, `release_notes`, `advisories`) are answered as code
   wrote them; the tool route's model sees only identifiers, titles, versions, dates and links.

@@ -1,27 +1,29 @@
-// The changes the owner can make to the briefings, whether by a fixed /brief
-// command or by plain words through propose_briefing_change. Code checks a
+// The changes the owner can make to the routines, whether by a fixed /routine
+// command or by plain words through propose_routine_change. Code checks a
 // change, shows it before and after, and applies it; a model never edits the
 // ledger. A change is a plain value so that what is shown is what is applied.
 import type { Ledger } from "../ledger.js";
 import { probeSource, ProbeError, type ProbeDeps } from "./probe.js";
-import { WEEKDAYS } from "./time.js";
+import { addDays, etParts, WEEKDAYS, weekdayOf } from "./time.js";
 import type { BriefingDef, SourceDef } from "./types.js";
 
 export class ChangeError extends Error {}
 
 export type Change =
-  | { kind: "time"; name: string; days: number[]; time: string }
+  // With a date the routine goes out once, on that date; without, on its weekdays.
+  | { kind: "time"; name: string; days: number[]; time: string; date?: string }
   | { kind: "enabled"; name: string; enabled: boolean }
   | { kind: "add_source"; name: string; source: SourceDef }
   | { kind: "remove_source"; name: string; id: string }
-  | { kind: "scope"; name: string; scope: string }
+  | { kind: "prompt"; name: string; prompt: string }
   | { kind: "remove"; name: string }
   | { kind: "add"; def: BriefingDef };
 
-export const MAX_SCOPE = 1_500;
+export const MAX_PROMPT = 1_500;
 export const MAX_SOURCES = 25;
+export const MAX_ROUTINES = 20;
 export const NAME = /^[a-z][a-z0-9-]{0,23}$/;
-const RESERVED = ["list", "show", "run", "log", "time", "on", "off", "source", "scope", "remove", "add"];
+const RESERVED = ["list", "show", "run", "log", "time", "on", "off", "source", "prompt", "remove", "add"];
 
 const DAY_NAMES: Record<string, number[]> = {
   sun: [0], sunday: [0], mon: [1], monday: [1], tue: [2], tues: [2], tuesday: [2], wed: [3], wednesday: [3],
@@ -55,6 +57,35 @@ export function parseTime(text: string): string | null {
   return full ? `${full[1]!.padStart(2, "0")}:${full[2]}` : null;
 }
 
+const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+// A day for a one-off routine, as YYYY-MM-DD in New York: "2026-12-25", "today", "tomorrow", "dec 25"
+// (the next one) or a weekday name (the next one, a week ahead when it is today). Null when it is none.
+export function parseDate(text: string, now: Date): string | null {
+  const said = text.trim().toLowerCase().replace(/[,.]/g, "").replace(/\s+/g, " ");
+  const today = etParts(now).date;
+  if (/^\d{4}-\d\d-\d\d$/.test(said)) {
+    const real = new Date(`${said}T12:00:00Z`);
+    return Number.isNaN(real.getTime()) || real.toISOString().slice(0, 10) !== said ? null : said;
+  }
+  if (said === "today") return today;
+  if (said === "tomorrow") return addDays(today, 1);
+  const named = /^(?:on )?([a-z]+) (\d{1,2})(?:st|nd|rd|th)?$/.exec(said);
+  const month = named ? MONTH_NAMES.indexOf(named[1]!.slice(0, 3)) : -1;
+  if (named && month >= 0) {
+    for (const year of [Number(today.slice(0, 4)), Number(today.slice(0, 4)) + 1]) {
+      const date = `${year}-${String(month + 1).padStart(2, "0")}-${named[2]!.padStart(2, "0")}`;
+      if (parseDate(date, now) === date && date >= today) return date;
+    }
+    return null;
+  }
+  const day = parseDays(said.replace(/^(?:on|next) /, ""));
+  if (day && day.length === 1) {
+    for (let ahead = 1; ahead <= 7; ahead++) if (weekdayOf(addDays(today, ahead)) === day[0]) return addDays(today, ahead);
+  }
+  return null;
+}
+
 export function clock(time: string): string {
   const hour = Number(time.slice(0, 2));
   return `${hour % 12 === 0 ? 12 : hour % 12}:${time.slice(3)} ${hour < 12 ? "am" : "pm"}`;
@@ -65,13 +96,14 @@ export function dayList(days: number[]): string {
   return days.map((day) => WEEKDAYS[day]).join(", ");
 }
 
-export const when = (def: Pick<BriefingDef, "days" | "time">) => `${dayList(def.days)} ${clock(def.time)} ET`;
+export const when = (def: Pick<BriefingDef, "days" | "time"> & { date?: string | undefined }) =>
+  def.date ? `once, ${WEEKDAYS[weekdayOf(def.date)]} ${def.date} at ${clock(def.time)} ET` : `${dayList(def.days)} ${clock(def.time)} ET`;
 
 export function find(ledger: Ledger, name: string): BriefingDef {
   const def = ledger.briefings().find((entry) => entry.name === name.trim().toLowerCase());
   if (!def) {
     const names = ledger.briefings().map((entry) => entry.name);
-    throw new ChangeError(`There is no briefing named ${name}.${names.length ? ` The briefings are ${names.join(", ")}.` : ""}`);
+    throw new ChangeError(`There is no routine named ${name}.${names.length ? ` The routines are ${names.join(", ")}.` : ""}`);
   }
   return def;
 }
@@ -100,35 +132,36 @@ function sourceLine(source: SourceDef): string {
 // Checks a change against the ledger as it is now; throws a ChangeError saying
 // what is wrong. Used to show a change and again, when the owner says yes, to
 // apply it, since the briefings may have changed in between.
-export function preview(ledger: Ledger, change: Change): Preview {
+export function preview(ledger: Ledger, change: Change, now: Date): Preview {
   switch (change.kind) {
     case "time": {
       const def = find(ledger, change.name);
+      if (change.date !== undefined && change.date < etParts(now).date) throw new ChangeError(`${change.date} has already passed. Give a date from today on.`);
       if (change.days.length === 0) throw new ChangeError("Give at least one day.");
       return {
         change,
-        title: `Change when the ${def.title} briefing goes out?`,
+        title: `Change when the ${def.title} routine goes out?`,
         before: when(def),
-        after: when({ days: change.days, time: change.time }),
+        after: when({ days: change.days, time: change.time, ...(change.date ? { date: change.date } : {}) }),
       };
     }
     case "enabled": {
       const def = find(ledger, change.name);
-      if (def.enabled === change.enabled) throw new ChangeError(`The ${def.title} briefing is already ${def.enabled ? "on" : "off"}.`);
+      if (def.enabled === change.enabled) throw new ChangeError(`The ${def.title} routine is already ${def.enabled ? "on" : "off"}.`);
       return {
         change,
-        title: `Turn the ${def.title} briefing ${change.enabled ? "on" : "off"}?`,
+        title: `Turn the ${def.title} routine ${change.enabled ? "on" : "off"}?`,
         before: `${def.enabled ? "on" : "off"}, ${when(def)}`,
         after: `${change.enabled ? "on" : "off"}, ${when(def)}`,
       };
     }
     case "add_source": {
       const def = find(ledger, change.name);
-      if (def.sources.length >= MAX_SOURCES) throw new ChangeError(`The ${def.title} briefing already has ${MAX_SOURCES} sources.`);
+      if (def.sources.length >= MAX_SOURCES) throw new ChangeError(`The ${def.title} routine already has ${MAX_SOURCES} sources.`);
       if (def.sources.some((source) => source.url === change.source.url)) throw new ChangeError(`${def.title} already reads ${change.source.url}.`);
       return {
         change,
-        title: `Add a source to the ${def.title} briefing?`,
+        title: `Add a source to the ${def.title} routine?`,
         before: `${def.sources.length} sources`,
         after: `${def.sources.length + 1} sources, adding ${sourceLine(change.source)}`,
       };
@@ -136,83 +169,91 @@ export function preview(ledger: Ledger, change: Change): Preview {
     case "remove_source": {
       const def = find(ledger, change.name);
       const source = def.sources.find((entry) => entry.id === change.id);
-      if (!source) throw new ChangeError(`The ${def.title} briefing has no source ${change.id}. Its sources are ${def.sources.map((entry) => entry.id).join(", ")}.`);
+      if (!source) throw new ChangeError(`The ${def.title} routine has no source ${change.id}. Its sources are ${def.sources.map((entry) => entry.id).join(", ")}.`);
       return {
         change,
-        title: `Remove a source from the ${def.title} briefing?`,
+        title: `Remove a source from the ${def.title} routine?`,
         before: `${def.sources.length} sources, including ${sourceLine(source)}`,
         after: `${def.sources.length - 1} sources`,
       };
     }
-    case "scope": {
+    case "prompt": {
       const def = find(ledger, change.name);
-      const scope = change.scope.replace(/\s+/g, " ").trim();
-      if (!scope) throw new ChangeError("Give the new scope in words.");
-      if (scope.length > MAX_SCOPE) throw new ChangeError(`Keep the scope to ${MAX_SCOPE} characters.`);
-      return { change: { ...change, scope }, title: `Change what the ${def.title} briefing covers?`, before: def.scope, after: scope };
+      const prompt = change.prompt.replace(/\s+/g, " ").trim();
+      if (!prompt) throw new ChangeError("Give the new prompt in words.");
+      if (prompt.length > MAX_PROMPT) throw new ChangeError(`Keep the prompt to ${MAX_PROMPT} characters.`);
+      return { change: { ...change, prompt }, title: `Change what the ${def.title} routine does?`, before: def.prompt, after: prompt };
     }
     case "remove": {
       const def = find(ledger, change.name);
       return {
         change,
-        title: `Remove the ${def.title} briefing?`,
-        before: `${def.title}: ${when(def)}, ${def.sources.length} sources, ${def.enabled ? "on" : "off"}`,
+        title: `Remove the ${def.title} routine?`,
+        before: `${def.title}: ${when(def)}, ${def.sources.length} sources, ${def.enabled ? "on" : "off"}. Prompt: ${def.prompt}`,
         after: "removed, with its log of what it covered",
       };
     }
     case "add": {
       const { def } = change;
       if (!NAME.test(def.name) || RESERVED.includes(def.name)) throw new ChangeError(`${def.name} is not a name I can use. Use one lower-case word, such as python.`);
-      if (ledger.briefings().some((entry) => entry.name === def.name)) throw new ChangeError(`There is already a briefing named ${def.name}.`);
+      if (ledger.briefings().some((entry) => entry.name === def.name)) throw new ChangeError(`There is already a routine named ${def.name}.`);
+      if (ledger.briefings().length >= MAX_ROUTINES) throw new ChangeError(`There are already ${MAX_ROUTINES} routines, the most there can be. Remove one first.`);
       if (def.days.length === 0) throw new ChangeError("Give at least one day.");
-      if (def.sources.length === 0) throw new ChangeError("A briefing needs at least one source that answers with dated items.");
+      if (def.date !== undefined && def.date < etParts(now).date) throw new ChangeError(`${def.date} has already passed. Give a date from today on.`);
+      const prompt = def.prompt.replace(/\s+/g, " ").trim();
+      if (!prompt) throw new ChangeError("Give the routine a prompt.");
+      if (prompt.length > MAX_PROMPT) throw new ChangeError(`Keep the prompt to ${MAX_PROMPT} characters.`);
+      if (def.sources.length > MAX_SOURCES) throw new ChangeError(`A routine has at most ${MAX_SOURCES} sources.`);
+      const reads = def.sources.length ? `${def.sources.length} source${def.sources.length === 1 ? "" : "s"}: ${def.sources.map((source) => source.label).join(", ")}` : "no sources, so it writes from its prompt alone, with nothing checked against a source";
       return {
-        change,
-        title: `Add a ${def.title} briefing?`,
-        before: "no such briefing",
-        after: `${def.name}: ${when(def)}, ${def.sources.length} source${def.sources.length === 1 ? "" : "s"}: ${def.sources.map((source) => source.label).join(", ")}. Covers: ${def.scope}`,
+        change: { ...change, def: { ...def, prompt, scope: prompt } },
+        title: `Add a ${def.title} routine?`,
+        before: "no such routine",
+        after: `${def.name}: ${when(def)}, ${reads}. Prompt: ${prompt}`,
       };
     }
   }
 }
 
-export function apply(ledger: Ledger, change: Change): string {
-  const shown = preview(ledger, change);
+export function apply(ledger: Ledger, change: Change, now: Date): string {
+  const shown = preview(ledger, change, now);
   change = shown.change;
   switch (change.kind) {
     case "time": {
       const def = find(ledger, change.name);
-      ledger.saveBriefing({ ...def, days: change.days, time: change.time });
-      return `The ${def.title} briefing is now ${when(change)}.`;
+      const { date: _old, ...rest } = def;
+      ledger.saveBriefing({ ...rest, days: change.days, time: change.time, created: etParts(now).date, ...(change.date ? { date: change.date } : {}), enabled: change.date ? true : def.enabled });
+      return `The ${def.title} routine is now ${when(change)}.`;
     }
     case "enabled": {
       const def = find(ledger, change.name);
-      ledger.saveBriefing({ ...def, enabled: change.enabled });
-      return `The ${def.title} briefing is ${change.enabled ? "on" : "off"}.`;
+      // Turned on, it owes nothing for the days it was off.
+      ledger.saveBriefing({ ...def, enabled: change.enabled, ...(change.enabled ? { created: etParts(now).date } : {}) });
+      return `The ${def.title} routine is ${change.enabled ? "on" : "off"}.`;
     }
     case "add_source": {
       const def = find(ledger, change.name);
       ledger.saveBriefing({ ...def, sources: [...def.sources, { ...change.source, id: sourceId(def, change.source.label) }] });
-      return `Added ${change.source.label} to the ${def.title} briefing.`;
+      return `Added ${change.source.label} to the ${def.title} routine.`;
     }
     case "remove_source": {
       const def = find(ledger, change.name);
       ledger.saveBriefing({ ...def, sources: def.sources.filter((source) => source.id !== change.id) });
-      return `Removed ${change.id} from the ${def.title} briefing.`;
+      return `Removed ${change.id} from the ${def.title} routine.`;
     }
-    case "scope": {
+    case "prompt": {
       const def = find(ledger, change.name);
-      ledger.saveBriefing({ ...def, scope: change.scope });
-      return `The ${def.title} briefing now covers: ${change.scope}`;
+      ledger.saveBriefing({ ...def, prompt: change.prompt, scope: change.prompt });
+      return `The ${def.title} routine now has this prompt: ${change.prompt}`;
     }
     case "remove": {
       const def = find(ledger, change.name);
       ledger.deleteBriefing(def.name);
-      return `Removed the ${def.title} briefing.`;
+      return `Removed the ${def.title} routine.`;
     }
     case "add": {
       ledger.saveBriefing(change.def);
-      return `Added the ${change.def.title} briefing: ${when(change.def)}.`;
+      return `Added the ${change.def.title} routine: ${when(change.def)}.`;
     }
   }
 }
@@ -233,15 +274,19 @@ export async function probedSource(address: string, label: string | undefined, d
   };
 }
 
-export function newBriefing(input: { name: string; title?: string | undefined; days: number[]; time: string; scope?: string | undefined; sources: SourceDef[] }): BriefingDef {
+export function newBriefing(input: { name: string; title?: string | undefined; days: number[]; time: string; date?: string | undefined; prompt: string; sources: SourceDef[]; today: string }): BriefingDef {
   const name = input.name.trim().toLowerCase();
+  const prompt = input.prompt.replace(/\s+/g, " ").trim();
   return {
     name,
     title: input.title?.trim() || name.charAt(0).toUpperCase() + name.slice(1),
-    days: input.days,
+    days: input.date ? [weekdayOf(input.date)] : input.days,
     time: input.time,
     enabled: true,
-    scope: input.scope?.replace(/\s+/g, " ").trim() || `What is new in ${input.title?.trim() || name} since the last briefing: releases, security advisories, engineering posts and notable discussions.`,
+    prompt,
+    scope: prompt,
+    ...(input.date ? { date: input.date } : {}),
+    created: input.today,
     sources: input.sources,
   };
 }
