@@ -8,7 +8,8 @@ import { availableLinks, numberedLinks, openPage, type OpenedPage } from "./page
 import { buildEvidence, parseReaderOutput, verifyReading, type Read, type Read1 } from "./reader.js";
 import { asksForForecast, asksForNow, isFollowUp, MAX_QUERY_CHARS, MAX_QUERY_WORDS, publicQuery } from "./query.js";
 
-export type Reserve = () => { ok: true } | { ok: false; freeAt: number | undefined };
+// A refusal may say why in its own words, for a caller whose share of the searches is smaller than the month's.
+export type Reserve = () => { ok: true } | { ok: false; freeAt: number | undefined; why?: string };
 
 export interface ResearchDeps {
   search: Search;
@@ -166,14 +167,14 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   const subject = request.subject ?? (follows ? request.topic! : query);
   let searches = 0;
   let stopped: Ended["result"] = "search_failed";
-  const answerLimit = (freeAt: number | undefined) => `I have used all ${RESEARCH_LIMITS.searchesPerWindow} searches for this month, so I did not look that up${freeAt ? `; the next one is free after ${stamp(freeAt)}` : ""}.`;
+  const answerLimit = (freeAt: number | undefined, why?: string) => `${why ? `I did not look that up: ${why}` : `I have used all ${RESEARCH_LIMITS.searchesPerWindow} searches for this month, so I did not look that up`}${freeAt ? `; the next one is free after ${stamp(freeAt)}` : ""}.`;
 
   const run = async (q: string, via: AbortSignal = signal): Promise<SearchResult[] | { stop: string }> => {
     if (searches >= RESEARCH_LIMITS.searchesPerTurn || q.length > MAX_QUERY_CHARS || q.trim().split(/\s+/).length > MAX_QUERY_WORDS) return { stop: "" };
     const taken = deps.reserve();
     if (!taken.ok) {
       stopped = "limit";
-      return { stop: answerLimit(taken.freeAt) };
+      return { stop: answerLimit(taken.freeAt, taken.why) };
     }
     searches++;
     await deps.progress?.(q, searches).catch(() => {});

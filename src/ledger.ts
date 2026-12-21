@@ -96,6 +96,8 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
+    // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat search.
+    if (!this.db.prepare("PRAGMA table_info(search_log)").all().some((column) => column.name === "routine")) this.db.exec("ALTER TABLE search_log ADD COLUMN routine INTEGER NOT NULL DEFAULT 0");
     this.migrateRoutines();
   }
 
@@ -157,6 +159,21 @@ export class Ledger {
   reserveSearch(now: number, limit: number, windowMs: number): boolean {
     this.db.prepare("DELETE FROM search_log WHERE at <= ?").run(now - windowMs);
     return this.db.prepare("INSERT INTO search_log (at) SELECT ? WHERE (SELECT COUNT(*) FROM search_log WHERE at > ?) < ?").run(now, now - windowMs, limit).changes === 1;
+  }
+
+  // A routine's search is taken only when the routines together have spent less than `routineLimit` and every search less than `limit`
+  // in the window, in one statement; a routine can never use the share left for questions.
+  reserveRoutineSearch(now: number, limit: number, routineLimit: number, windowMs: number): boolean {
+    this.db.prepare("DELETE FROM search_log WHERE at <= ?").run(now - windowMs);
+    return (
+      this.db
+        .prepare("INSERT INTO search_log (at, routine) SELECT ?, 1 WHERE (SELECT COUNT(*) FROM search_log WHERE at > ?) < ? AND (SELECT COUNT(*) FROM search_log WHERE at > ? AND routine = 1) < ?")
+        .run(now, now - windowMs, limit, now - windowMs, routineLimit).changes === 1
+    );
+  }
+
+  routineSearchesUsed(now: number, windowMs: number): number {
+    return Number(this.db.prepare("SELECT COUNT(*) AS n FROM search_log WHERE at > ? AND routine = 1").get(now - windowMs)!.n);
   }
 
   searchesUsed(now: number, windowMs: number): number {

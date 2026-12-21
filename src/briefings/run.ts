@@ -9,6 +9,7 @@ import { reasonOf, type SweepResult, type Tally } from "../record.js";
 import type { Chat } from "../telegram.js";
 import { assemble, collect, versionsOf, windowStart } from "./collect.js";
 import type { ReadDeps } from "./readers.js";
+import { webStep, type RoutineWeb } from "./web.js";
 import { renderBriefing, renderList, renderPlain, type Cited, type Rendered } from "./render.js";
 import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, scheduledOn } from "./time.js";
 import type { BriefingDef, BriefingSlot } from "./types.js";
@@ -31,6 +32,8 @@ export interface BriefDeps {
   // The key a snapshot is kept under (chat/scope.ts), chosen together with the writer, so a
   // briefing is indexed for the provider that wrote it even if the setting changes mid-run.
   scope?: string;
+  // How a routine with no saved sources may look its prompt up on the web; absent where nothing may (a preview).
+  web?: RoutineWeb;
 }
 
 export interface Due {
@@ -95,10 +98,16 @@ export function plainAddress(address: string): string {
   }
 }
 
-// A routine with no saved sources: one tool-free call from the prompt, the time and the first
-// lines of its own last messages. Nothing is fetched, so nothing is checked against a source and the
-// record says so.
+// A routine with no saved sources: its web run when its prompt calls for one (web.ts), otherwise one tool-free call from the
+// prompt, the time and the first lines of its own last messages. That call fetches nothing, so nothing is checked against a
+// source and the record says so.
 async function composePlain(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
+  const looked = await webStep(deps.web, deps.ledger, def, deps.now());
+  if (looked) {
+    const when = deps.now();
+    // A lookup's words are code's own, with links it wrote from pages it opened; a refusal is one line saying why.
+    return { ...renderPlain(def, looked.text, when), kind: "briefing", notReached: [], failed: [], sources: [], note: looked.line ? "not looked up" : "looked up on the web; every statement checked against the pages it opened" };
+  }
   if ("unavailable" in deps.writer) throw new Error(`the ${def.title} routine was not run: ${deps.writer.unavailable}`);
   const now = deps.now();
   const since = new Date(now.getTime() - LOG_DAYS * 86_400_000).toISOString();

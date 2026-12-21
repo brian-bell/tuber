@@ -56,7 +56,15 @@ which it turns off), a prompt of at most 1,500 characters, on or off, and up to 
 20. With sources, a routine is a briefing: Tuber reads the sources and writes up what is new, checking every claim
 against them (below). With none, one tool-free model call writes from the prompt, the time and the first lines of the
 routine's own last five messages; it fetches nothing, links nothing, and the message is recorded as not checked
-against sources. A run acts on nothing. Routines are kept in the ledger, so adding or changing one needs no
+against sources. A run acts on nothing.
+
+A routine with no sources may also look things up on the web at its time. If its prompt is one a public page would answer, such as
+"What is the weather in Boston right now?", it runs the same public lookup as a typed question: at most two searches and eight
+pages, only with `TUBER_SEARCH=on`, a Brave key and a ready model, never in a paid trial, and every statement checked against
+the pages it cites. If its prompt asks for the last 30 days, it runs the 30-day engine (when it is on and installed). Routines
+together spend at most 300 of the 900 searches allowed in 30 days, so your own questions keep the rest; the 30-day engine spends
+none. A run that cannot look anything up sends one line saying why. These runs start in the `tuber-brief` service, which has
+the bot's account, environment file and sockets, so updating needs no `deploy/setup.sh` run. Routines are kept in the ledger, so adding or changing one needs no
 update of the repository.
 
 Out of the box, from the rows a ledger already held, Tuber sends one technical briefing a day, Monday to Saturday, to your chat at

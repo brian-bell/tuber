@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { BuildService } from "./build/service.js";
 import { BriefingChat, NOT_TYPED } from "./briefings/chat.js";
-import { briefingScope, briefingWriter } from "./briefings/model.js";
+import { briefingScope, briefingWeb, briefingWriter } from "./briefings/model.js";
 import { assertPublic, resolveAll, type ProbeDeps } from "./briefings/probe.js";
 import { ChangeGate } from "./briefings/gate.js";
 import { parseCommand, type Command } from "./command.js";
@@ -177,6 +177,17 @@ export class Bot {
       statusDir: config.statusDir,
       read: { fetch: web?.fetch ?? fetch, page: web?.page ?? browserFetch(config.browserSocket) },
       writer: () => briefingWriter(config, ledger, (spec) => this.model(spec)),
+      web: () =>
+        briefingWeb(config, ledger, (spec) => this.model(spec), {
+          ...(web?.search ? { search: web.search } : {}),
+          ...(web?.researchPage ? { page: web.researchPage } : {}),
+          ...(web?.resolve ? { resolve: web.resolve } : {}),
+          ...(this.deps.last30?.engine ? { engine: this.deps.last30.engine } : {}),
+          ...(this.deps.last30?.installed ? { installed: this.deps.last30.installed } : {}),
+          ...(this.deps.last30?.fetch ?? web?.fetch ? { fetch: (this.deps.last30?.fetch ?? web?.fetch)! } : {}),
+          ...(this.deps.last30 && "google" in this.deps.last30 ? { google: this.deps.last30.google } : {}),
+          now: () => this.now,
+        }),
       fetch: web?.fetch ?? fetch,
       ...(web?.resolve ? { resolve: web.resolve } : {}),
       now: () => new Date(this.now),

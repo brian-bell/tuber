@@ -42,6 +42,7 @@ import { etLong, etParts, etShort } from "./time.js";
 import { slotView } from "./slots.js";
 import type { BriefingDef, Item, SourceDef } from "./types.js";
 import { verify } from "./verify.js";
+import type { RoutineWeb } from "./web.js";
 import { parseWriterOutput, writerPrompt } from "./writer.js";
 
 export interface ChatBriefingDeps {
@@ -54,6 +55,8 @@ export interface ChatBriefingDeps {
   // The writer is chosen when a briefing is made, so a model that has since failed
   // its check is not used.
   writer: () => BriefDeps["writer"];
+  // What a routine with no saved sources may look up, chosen when it runs.
+  web?: () => RoutineWeb;
   fetch: typeof fetch;
   resolve?: ProbeDeps["resolve"];
   now: () => Date;
@@ -255,7 +258,7 @@ export class BriefingChat {
   // --- running --------------------------------------------------------------
 
   private briefDeps(): BriefDeps {
-    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), now: this.deps.now, ...(this.deps.ownerId !== undefined ? { scope: this.deps.scope(this.deps.ownerId) } : {}) };
+    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), ...(this.deps.web ? { web: this.deps.web() } : {}), now: this.deps.now, ...(this.deps.ownerId !== undefined ? { scope: this.deps.scope(this.deps.ownerId) } : {}) };
   }
 
   // Sends one routine now and leaves its record, as the timer's run does.
