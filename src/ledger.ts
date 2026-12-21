@@ -96,8 +96,16 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
-    // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat search.
-    if (!this.db.prepare("PRAGMA table_info(search_log)").all().some((column) => column.name === "routine")) this.db.exec("ALTER TABLE search_log ADD COLUMN routine INTEGER NOT NULL DEFAULT 0");
+    // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat
+    // search. Inspected and altered under one write lock, since the bot and the timer open the ledger together and both may see the old table.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!this.db.prepare("PRAGMA table_info(search_log)").all().some((column) => column.name === "routine")) this.db.exec("ALTER TABLE search_log ADD COLUMN routine INTEGER NOT NULL DEFAULT 0");
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
     this.migrateRoutines();
   }
 

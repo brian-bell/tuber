@@ -10,7 +10,7 @@ import type { Chat } from "../telegram.js";
 import { assemble, collect, versionsOf, windowStart } from "./collect.js";
 import type { ReadDeps } from "./readers.js";
 import { webStep, type RoutineWeb } from "./web.js";
-import { renderBriefing, renderList, renderPlain, type Cited, type Rendered } from "./render.js";
+import { renderBriefing, renderList, renderLookup, renderPlain, type Cited, type Rendered } from "./render.js";
 import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, scheduledOn } from "./time.js";
 import type { BriefingDef, BriefingSlot } from "./types.js";
 import { verify } from "./verify.js";
@@ -74,6 +74,8 @@ export const slotsOf = (ledger: Ledger): BriefingSlot[] =>
     .map((def) => ({ name: def.name, days: def.days, time: def.time, ...(def.date ? { date: def.date } : {}), lastSent: ledger.lastBriefingSent(def.name) }));
 
 export interface Composed extends Rendered {
+  // Sent as plain text, split by Telegram's own rule, in place of the html.
+  plain?: string;
   kind: "briefing" | "list";
   notReached: string[];
   failed: string[];
@@ -102,11 +104,11 @@ export function plainAddress(address: string): string {
 // prompt, the time and the first lines of its own last messages. That call fetches nothing, so nothing is checked against a
 // source and the record says so.
 async function composePlain(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
-  const looked = await webStep(deps.web, deps.ledger, def, deps.now());
+  const looked = await webStep(deps.web, deps.ledger, def, deps.now);
   if (looked) {
-    const when = deps.now();
-    // A lookup's words are code's own, with links it wrote from pages it opened; a refusal is one line saying why.
-    return { ...renderPlain(def, looked.text, when), kind: "briefing", notReached: [], failed: [], sources: [], note: looked.line ? "not looked up" : "looked up on the web; every statement checked against the pages it opened" };
+    // A lookup's words are code's own, with links it wrote from pages it opened, and are sent whole. The record says only what the run showed.
+    const note = looked.line ? "not looked up" : looked.checked ? "looked up on the web; every statement checked against the pages or items it read" : "looked up on the web; nothing was checked, so no answer is stated";
+    return { ...renderLookup(def, looked.text, deps.now()), kind: "briefing", notReached: [], failed: [], sources: [], note };
   }
   if ("unavailable" in deps.writer) throw new Error(`the ${def.title} routine was not run: ${deps.writer.unavailable}`);
   const now = deps.now();
@@ -168,7 +170,7 @@ async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Ta
   const composed = await compose(deps, def);
   const ids: number[] = [];
   const scope = deps.scope ?? "";
-  const messageId = await deps.chat.sendMessage(deps.ownerId, composed.html, { html: true, ids });
+  const messageId = await deps.chat.sendMessage(deps.ownerId, composed.plain ?? composed.html, composed.plain === undefined ? { html: true, ids } : { plain: true, ids });
   // Saved only after the send: a briefing that did not go out is not one to dedupe against.
   const sentAt = deps.now().toISOString();
   deps.ledger.addBriefingLog({ name: def.name, day, sentAt, kind: composed.kind, entry: composed.entry });

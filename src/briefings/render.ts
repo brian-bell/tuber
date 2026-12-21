@@ -144,3 +144,17 @@ export function renderPlain(def: BriefingDef, text: string, now: Date): Rendered
     claims: sent.map((part) => ({ text: part, from: [] as string[] })),
   };
 }
+
+// A web run's words, sent whole as plain text: Telegram's own line splitting keeps its sources and every link, which a cut to one
+// message would remove. The log entry's links are the ones code wrote into it.
+export function renderLookup(def: BriefingDef, text: string, now: Date): Rendered & { plain: string } {
+  const head = `${def.title} — ${etLong(etParts(now).date)}`;
+  const first = text.split("\n").find((row) => row.trim())?.trim() ?? "";
+  const urls = text.match(/https:\/\/[^\s<>"']+/g) ?? [];
+  return {
+    plain: `${head}\n\n${text}`,
+    html: escapeHtml(`${head}\n\n${text}`),
+    entry: entryOf(first, urls, text, { versions: [], notReached: [] }),
+    claims: text.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean).map((part) => ({ text: part, from: [] as string[] })),
+  };
+}

@@ -124,7 +124,7 @@ export class BriefingChat {
     return [
       `${def.title} (${def.name}): ${def.enabled ? "on" : "off"}, ${when(def)}`,
       `Prompt: ${def.prompt}`,
-      def.sources.length ? `Sources (${def.sources.length}):` : "No sources: it writes from its prompt alone, with nothing checked against a source.",
+      def.sources.length ? `Sources (${def.sources.length}):` : "No sources: it writes from its prompt alone, with nothing checked against a source. If its prompt asks about something a public page would answer, or for the last 30 days, a run looks it up on the web or researches the last 30 days instead (at most 2 searches and 8 pages, from a share of the monthly searches), and says in one line when it cannot.",
       ...def.sources.map((source) => `• ${source.id}: ${source.label}${source.official ? "" : " (community)"}, ${source.url}`),
     ].join("\n");
   }
@@ -277,7 +277,7 @@ export class BriefingChat {
     const defs = this.defs();
     const existing = defs.find((def) => def.name === wanted || def.title.toLowerCase() === wanted);
     if (!existing) throw new ChangeError(`There is no routine named ${wanted}. The routines are ${defs.map((def) => def.name).join(", ") || "none yet"}.`);
-    return this.deps.gate.ask(`Run the ${existing.title} routine now?`, [existing.sources.length ? `It reads its ${existing.sources.length} sources and sends the result here once.` : "It writes from its prompt alone and sends the result here once."], () => this.run(existing.name));
+    return this.deps.gate.ask(`Run the ${existing.title} routine now?`, [existing.sources.length ? `It reads its ${existing.sources.length} sources and sends the result here once.` : "It writes from its prompt alone and sends the result here once. If its prompt asks about something a public page would answer, or for the last 30 days, your yes also lets it run that web lookup or 30-day research, spending up to 2 searches and 8 pages."], () => this.run(existing.name));
   }
 
   // --- lookups --------------------------------------------------------------

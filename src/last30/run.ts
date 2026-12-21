@@ -27,6 +27,8 @@ export interface Last30Outcome {
   text: string;
   // The topic, titles, dates and links as code wrote them, kept in the conversation; never what a model said.
   facts: string[];
+  // True only when the words are a written answer whose claims were checked against the items; a refusal or a bare list is not.
+  answered: boolean;
 }
 
 const message = (err: unknown) => (err instanceof Error ? err.message.split("\n")[0]!.slice(0, 120) : "it failed");
@@ -56,7 +58,7 @@ async function engineStep(deps: Last30Deps, topic: string, signal: AbortSignal):
 
 export async function lastThirtyDays(deps: Last30Deps, text: string, signal: AbortSignal): Promise<Last30Outcome> {
   const asked = publicTopic(text);
-  if ("refused" in asked) return { text: asked.refused, facts: [] };
+  if ("refused" in asked) return { text: asked.refused, facts: [], answered: false };
   const topic = asked.query;
   const started = deps.now();
   const hardEnd = Date.now() + (deps.totalMs ?? LAST30_LIMITS.totalMs) - LAST30_LIMITS.replyMs;
@@ -70,9 +72,9 @@ export async function lastThirtyDays(deps: Last30Deps, text: string, signal: Abo
   const head = `30-day research: "${topic}" (retrieved ${stamp(now)})`;
   const listed = (items: Found[]) => items.slice(0, 7).map((one) => `"${one.title.slice(0, 120)}" (${one.date.slice(0, 10)}) ${one.url}`);
 
-  if (found.length === 0) return { text: renderList(topic, found, notes, "Nothing came back for that topic."), facts: [head] };
+  if (found.length === 0) return { text: renderList(topic, found, notes, "Nothing came back for that topic."), facts: [head], answered: false };
   const room = hardEnd - Date.now();
-  const failure = (why: string) => ({ text: renderList(topic, found, notes, why), facts: [head, ...listed([...found].sort((a, b) => Date.parse(b.date) - Date.parse(a.date)))] });
+  const failure = (why: string) => ({ answered: false, text: renderList(topic, found, notes, why), facts: [head, ...listed([...found].sort((a, b) => Date.parse(b.date) - Date.parse(a.date)))] });
   if (room < 3_000) return failure("I ran out of time before the summary could be written.");
 
   const prepared = prepare(topic, found, now);
@@ -86,5 +88,5 @@ export async function lastThirtyDays(deps: Last30Deps, text: string, signal: Abo
   }
   if (!reading.lead && reading.claims.length === 0) return failure("Nothing the writer said held up against the items.");
   const cited = [...(reading.lead ? [reading.lead] : []), ...reading.claims].flatMap((claim) => claim.cites.map((n) => prepared.items[n - 1]!));
-  return { text: renderAnswer(topic, reading, notes), facts: [head, ...listed([...new Map(cited.map((one) => [one.url, one])).values()])] };
+  return { answered: true, text: renderAnswer(topic, reading, notes), facts: [head, ...listed([...new Map(cited.map((one) => [one.url, one])).values()])] };
 }
