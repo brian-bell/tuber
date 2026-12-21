@@ -399,7 +399,7 @@ ask() {
 }
 
 echo "Tokens and keys are hidden as you type; other answers are shown. Each is kept on this"
-echo "computer and sent only to its own service: reading-lite, Telegram or the model provider."
+echo "computer and sent only to its own service: reading-lite, Telegram or Cloudflare, which carries every model request."
 echo "Enter skips what you do not have."
 if [ -n "$given_token" ]; then
   store TUBER_READINGLITE_TOKEN "$given_token"
@@ -426,10 +426,13 @@ else
   [ "$(current TUBER_GOOGLE_CLIENT_ID)" = "$google_id" ] || store TUBER_GOOGLE_REFRESH_TOKEN ""
   [ -z "$(current TUBER_GOOGLE_CLIENT_ID)" ] || ask TUBER_GOOGLE_CLIENT_SECRET "Google OAuth client secret" secret
 fi
-ask ANTHROPIC_API_KEY "Anthropic API key" secret
-ask GEMINI_API_KEY "Google Gemini API key (optional)" secret
-ask OPENAI_API_KEY "OpenAI API key (optional)" secret
-ask XAI_API_KEY "xAI API key (optional)" secret
+# Cloudflare carries every model request: the account's ID, and a token scoped to the AI Gateway (named tuber
+# unless TUBER_CLOUDFLARE_GATEWAY says otherwise). No key of Anthropic, OpenAI, Google or xAI is asked for, and
+# one an earlier setup kept is removed, since nothing reads it.
+ask CLOUDFLARE_ACCOUNT_ID "Cloudflare account ID" plain
+ask TUBER_CLOUDFLARE_AI_TOKEN "Cloudflare AI Gateway token (scoped to the tuber gateway)" secret
+ask TUBER_CLOUDFLARE_GATEWAY "Cloudflare AI Gateway name (Enter keeps tuber)" plain
+[ ! -f "$ENV_FILE" ] || sed -i -E '/^(ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_GENERATIVE_AI_API_KEY|XAI_API_KEY|TUBER_COMPATIBLE_API_KEY|TUBER_COMPATIBLE_BASE_URL)=/d' "$ENV_FILE"
 
 # The owner's xAI key for X posts is a different key from the chat provider's and is kept apart from it: in a file only
 # root reads, which tuber-last30@.service loads as a credential for the 30-day engine's X search and nothing else. The
@@ -511,7 +514,7 @@ if [ -z "$KEEP" ] && [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -z "$(current
 fi
 
 # As tuber, never as root, like telegram_owner. check exits 3 when the chosen
-# model has no key, which is put to the owner: the bot never switches by itself.
+# model is no catalog id or has no gateway token, which is put to the owner: the bot never switches by itself.
 model_step() {
   sudo -u tuber "$OPT/node/bin/node" --disable-warning=ExperimentalWarning --env-file="$ENV_FILE" \
     "$OPT/releases/$HEAD_SHA/dist/src/setup-model.js" "$1"

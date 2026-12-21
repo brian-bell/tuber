@@ -4,8 +4,8 @@ import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
-import { suiteVersion } from "../src/model/checks.js";
-import type { ModelSpec } from "../src/model/providers.js";
+import { checkKey } from "../src/model/checks.js";
+import { parseSpec, type ModelSpec } from "../src/model/providers.js";
 import { config, FakeChat, Gmail, ledger, Library, OWNER } from "./fakes.js";
 import { loadSkills, SKILLS_DIR, type Library as Skills } from "../src/skills/registry.js";
 import { readJob } from "../src/record.js";
@@ -31,7 +31,7 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
   const library = options.library ?? new Library();
   const chat = new FakeChat();
   const store = ledger();
-  if (options.checked !== false) store.recordCheck("anthropic:claude-opus-5-5", suiteVersion(), true, "2026-12-15T00:00:00Z");
+  if (options.checked !== false) store.recordCheck("anthropic/claude-opus-5.5", checkKey(config(), parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
   const settings = config(options.env);
   const skills = options.skills ?? loadSkills(service.transform, SKILLS_DIR);
   const model = options.model ?? new MockLanguageModelV4();
@@ -240,7 +240,7 @@ test("a model that has not passed its check is not used", async () => {
   await bot.handle(chat.says("what is in my inbox?"));
 
   assert.equal(model.doGenerateCalls.length, 0);
-  assert.match(chat.texts[0]!, /^Model unavailable: anthropic:claude-opus-5-5 \(not checked\)/);
+  assert.match(chat.texts[0]!, /^Model unavailable: anthropic\/claude-opus-5.5 \(not checked\)/);
 });
 
 test("a model error says so and tries no other provider", async () => {
@@ -249,30 +249,30 @@ test("a model error says so and tries no other provider", async () => {
       throw new Error("overloaded");
     },
   });
-  const { bot, chat, store, asked } = setup({ model, env: { OPENAI_API_KEY: "sk-openai-test-000000" } });
+  const { bot, chat, store, asked } = setup({ model });
   // Another provider stands ready, so only the rule keeps it out.
-  store.recordCheck("openai:gpt-5.6-terra", suiteVersion(), true, "2026-12-15T00:00:00Z");
+  store.recordCheck("openai/gpt-5.6-terra", checkKey(config(), parseSpec("openai/gpt-5.6-terra")!), true, "2026-12-15T00:00:00Z");
 
   await bot.handle(chat.says("what is in my inbox?"));
 
   assert.deepEqual(chat.texts, ["Model unavailable: overloaded"]);
-  assert.deepEqual(asked, ["anthropic:claude-opus-5-5"]);
+  assert.deepEqual(asked, ["anthropic/claude-opus-5.5"]);
 });
 
-test("a provider without a key is not offered", async () => {
-  const { bot, chat, store } = setup();
+test("a model is not offered without a gateway token", async () => {
+  const { bot, chat, store } = setup({ env: { TUBER_CLOUDFLARE_AI_TOKEN: "" } });
 
-  await bot.handle(chat.says("model openai:gpt-5.6-terra"));
+  await bot.handle(chat.says("model openai/gpt-5.6-terra"));
 
-  assert.match(chat.texts[0]!, /no key for openai/);
+  assert.match(chat.texts[0]!, /no Cloudflare gateway token/);
   assert.equal(store.setting("model"), undefined);
 });
 
 test("a model that fails the check set does not become the setting", async () => {
   const model = callsThenSays("list_inbox", {}, "Nothing there.");
-  const { bot, chat, store } = setup({ model, env: { OPENAI_API_KEY: "sk-openai-test-000000" } });
+  const { bot, chat, store } = setup({ model });
 
-  await bot.handle(chat.says("model openai:gpt-5.6-terra"));
+  await bot.handle(chat.says("model openai/gpt-5.6-terra"));
 
   assert.match(chat.texts[0]!, /failed its check/);
   assert.equal(store.setting("model"), undefined);
@@ -362,9 +362,9 @@ test("links and status are answered while the model's check hangs at start", asy
   assert.equal(chat.texts.length, 3);
   assert.ok(chat.texts.some((text) => text.startsWith("[How to do great work]")));
   assert.ok(chat.texts.some((text) => text.startsWith("tuber ")));
-  assert.ok(chat.texts.includes("Model unavailable: anthropic:claude-opus-5-5 is still being checked. Links still import."));
+  assert.ok(chat.texts.includes("Model unavailable: anthropic/claude-opus-5.5 is still being checked. Links still import."));
   // The one check in flight is all that was asked of a provider.
-  assert.deepEqual(asked, ["anthropic:claude-opus-5-5"]);
+  assert.deepEqual(asked, ["anthropic/claude-opus-5.5"]);
 });
 
 test("a new bot token does not inherit the old bot's place in the updates", async () => {
@@ -388,9 +388,9 @@ const sent = (model: MockLanguageModelV4) => JSON.stringify(model.doGenerateCall
 
 function answering() {
   const model = new MockLanguageModelV4({ doGenerate: async () => says("Noted.") });
-  const made = setup({ model, env: { OPENAI_API_KEY: "sk-openai-test-000000" } });
-  for (const spec of ["anthropic:claude-sonnet-5-5", "openai:gpt-5.6-terra"]) {
-    made.store.recordCheck(spec, suiteVersion(), true, "2026-12-15T00:00:00Z");
+  const made = setup({ model });
+  for (const spec of ["anthropic/claude-sonnet-5.5", "openai/gpt-5.6-terra"]) {
+    made.store.recordCheck(spec, checkKey(config(), parseSpec(spec)!), true, "2026-12-15T00:00:00Z");
   }
   return made;
 }
@@ -408,7 +408,7 @@ test("a change of provider sends nothing said before it to the new one", async (
   };
   const late = bot.handle(chat.says("https://paulgraham.com/hwh.html"));
 
-  await bot.handle(chat.says("model openai:gpt-5.6-terra"));
+  await bot.handle(chat.says("model openai/gpt-5.6-terra"));
   library.lookup = lookup;
   finish();
   await late;
@@ -423,7 +423,7 @@ test("another model of the same provider keeps the conversation", async () => {
   const { bot, chat, model } = answering();
   await bot.handle(chat.says("my sister is called Ottoline"));
 
-  await bot.handle(chat.says("model anthropic:claude-sonnet-5-5"));
+  await bot.handle(chat.says("model anthropic/claude-sonnet-5.5"));
   await bot.handle(chat.says("what did I tell you?"));
 
   assert.match(sent(model), /Ottoline/);

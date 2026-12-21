@@ -21,11 +21,7 @@
     "eval:intent": "tsc -p tsconfig.json && node dist/test/intent.check.js"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.121",
-    "@ai-sdk/google": "^4.0.141",
-    "@ai-sdk/openai": "^4.0.136",
     "@ai-sdk/openai-compatible": "^3.0.106",
-    "@ai-sdk/xai": "^5.0.64",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@mozilla/readability": "^0.6.0",
     "ai": "^7.1.7",

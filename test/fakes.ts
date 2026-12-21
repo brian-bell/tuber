@@ -245,5 +245,5 @@ export function ledger(): Ledger {
 }
 
 export function config(env: NodeJS.ProcessEnv = {}): Config {
-  return loadConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000", TUBER_STATUS_DIR: mkdtempSync(join(tmpdir(), "tuber-status-")), ...env });
+  return loadConfig({ CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", TUBER_CLOUDFLARE_AI_TOKEN: "cf-gateway-test-000000", TUBER_STATUS_DIR: mkdtempSync(join(tmpdir(), "tuber-status-")), ...env });
 }

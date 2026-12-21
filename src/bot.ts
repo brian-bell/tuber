@@ -40,7 +40,7 @@ import { browserFetch, type Fetch } from "./repair/browser.js";
 import { unknownPicker } from "./repair/model-pick.js";
 import { Repairer } from "./repair/repairer.js";
 import type { ReadingLite } from "./readinglite.js";
-import { activeModel, modelLine, providerLine, statusReport, usableModel } from "./status.js";
+import { activeModel, modelLine, gatewayLine, statusReport, usableModel } from "./status.js";
 import { recordRun, SetupFault } from "./record.js";
 import { sweep } from "./sweep.js";
 import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
@@ -60,7 +60,7 @@ status: how I am doing
 sweep: take the newsletters out of your Gmail inbox now
 skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
 keep: whose mail is always imported; keep add <sender>, keep remove <sender>
-model: which model reads your messages; model <provider:name> changes it
+model: which model reads your messages; model <company/model> changes it
 /last30days <topic>: what happened with a topic in the last 30 days, from Reddit, Hacker News, GitHub, Polymarket, news and YouTube, with a link for each point; or ask in words, like "what happened with Home Assistant in the last 30 days?"
 /skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
 /build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>, /build diff <id>; where publishing is on, /build publish <id> <start of its digest> opens one draft pull request
@@ -912,10 +912,10 @@ export class Bot {
 
   private async chooseModel(wanted: string | undefined): Promise<string> {
     const { config, ledger } = this.deps;
-    if (!wanted) return `Model: ${modelLine(config, ledger)}\nProviders with a key: ${providerLine(config)}`;
+    if (!wanted) return `Model: ${modelLine(config, ledger)}\nCloudflare gateway: ${gatewayLine(config)}`;
     const spec = parseSpec(wanted);
-    if (!spec) return `I do not know the provider in ${wanted}.`;
-    if (!hasKey(config, spec.provider)) return `There is no key for ${spec.provider}, so ${spec.id} is not offered.`;
+    if (!spec) return `${wanted} is not a company/model setting.`;
+    if (!hasKey(config)) return `There is no Cloudflare gateway token, so ${spec.id} is not offered.`;
     if (!checkResult(config, ledger, spec)) {
       const { passed, results } = await this.qualify(spec);
       if (!passed) {
@@ -951,7 +951,7 @@ export class Bot {
   async checkActiveModel(): Promise<void> {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
-    if (!spec || !hasKey(config, spec.provider) || checkResult(config, ledger, spec) !== undefined) return;
+    if (!spec || !hasKey(config) || checkResult(config, ledger, spec) !== undefined) return;
     const { passed } = await this.qualify(spec);
     log(`check of ${spec.id}: ${passed ? "passed" : "failed"}`);
   }

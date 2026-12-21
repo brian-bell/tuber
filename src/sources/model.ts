@@ -12,7 +12,7 @@ export function captionModel(config: Config, ledger: Ledger): Model | string {
   // and failing each time would keep the post itself out of the inbox.
   if (config.trial) return "captions are not read while a paid trial's spending limit is on";
   const spec = parseSpec(activeModel(config, ledger));
-  if (!spec || !hasKey(config, spec.provider) || !checkResult(config, ledger, spec)) {
+  if (!spec || !hasKey(config) || !checkResult(config, ledger, spec)) {
     return `no model is ready to read frames (${modelLine(config, ledger)})`;
   }
   return createModel(config, spec, trialFetch(ledger, config.trial, spec.id));

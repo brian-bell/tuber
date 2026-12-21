@@ -6,16 +6,16 @@ import type { Ledger } from "./ledger.js";
 // it: reading-lite caps that by the day, with no total over days.
 
 // Microdollars.
-export const TRIAL_LIMIT = 1_200_000;
+export const TRIAL_LIMIT = 1_250_000;
 // Dollars per million tokens, in and out. A model missing here is not sent to.
 const PRICES: Record<string, [number, number]> = {
-  // A tenth over the list price, Anthropic's dearest geography.
-  "anthropic:claude-opus-5-5": [4.4, 22],
+  // A tenth over the list price, which also covers Cloudflare's 5 percent fee on credits.
+  "anthropic/claude-opus-5.5": [4.4, 22],
   // The price from January 2027, the higher of the two. Out is doubled because
   // this model has been reported to pass its documented output limit. The count
   // is therefore no proven maximum: only a key from a project with billing off
-  // bounds what Google charges.
-  "google:gemini-3.8-flash": [1.5, 15],
+  // bounds what Google charges. A twentieth over for Cloudflare's 5 percent fee on credits.
+  "google/gemini-3.8-flash": [1.575, 15.75],
 };
 // What a provider puts in front of the model beyond the bytes sent, its tool-use
 // instructions included.

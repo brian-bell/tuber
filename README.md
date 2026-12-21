@@ -30,9 +30,10 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
   ask for a deletion nor confirm one.
 - `status` shows the version, the model, the connection and when the token ends.
   The bot also warns you a week before it ends.
-- `model` shows which model reads other messages; `model provider:name` changes
-  it. Anything that is not one of these commands goes to that model. Changing
-  the provider starts a new conversation, so what you told one company is not sent
+- `model` shows which model reads other messages; `model company/model` changes
+  it, with a Cloudflare catalog id such as `anthropic/claude-opus-5.5`; a bare company name takes its
+  default model. Anything that is not one of these commands goes to that model. Changing
+  the company starts a new conversation, so what you told one company is not sent
   to another.
 - Ordinary messages are a conversation with that model, with no tools. See
   [Conversation](#conversation). `/new` starts a fresh one.
@@ -93,7 +94,7 @@ How one is made:
 5. One message is sent, then the dated log is saved.
 
 With no usable model, a trial, an answer that is not JSON, or nothing that checks
-out, the dated list of what the sources said is sent instead. No other provider is
+out, the dated list of what the sources said is sent instead. No other company is
 tried. A quiet week is one line and asks no model. Friday's sources include
 x.ai's changelog, which turns this machine away, so it shows as not reached and the
 feeds that replace it are used.
@@ -175,9 +176,10 @@ keeps 12 exchanges for 24 hours, on disk so a restart keeps them (`TUBER_CHAT_ME
 keeps them in memory only). A request carries at most 8 KiB of it, each turn with the time
 it was said. A reply to one of Tuber's answers also names that answer. What a request
 saved or looked up stays as its title, version, date, advisory numbers and link, never
-a summary. `/new` clears it and any question waiting for a yes. A provider change clears
-it for good: nothing carries to another provider, even back again, and a change of the
-model setting made outside the chat does the same. The model check runs the tool cases,
+a summary. `/new` clears it and any question waiting for a yes. A change of the model's company
+or of the gateway clears
+it for good: nothing carries to another company, even back again, and a change of the
+model setting made outside the chat does the same. A change of model within one company keeps it. The model check runs the tool cases,
 the routing policy (code, no model) and three tool-free chat cases through the same
 renderer and instructions chat uses, with its own output cap for each kind so the whole
 run stays under the trial limit; a change to any of them means each model passes its
@@ -202,9 +204,9 @@ does not, and it never runs in a paid trial. `TUBER_LAST30DAYS=off` turns it off
   one tool-free call writes from at most 60 numbered items. Code keeps a claim only when every figure and date in it
   stands in a cited item and writes every link. When the model fails or nothing it wrote holds up, the newest dated items
   are sent instead, marked as not summarized. The reply says which sources answered and which did not.
-- One 30-day question or lookup runs at a time; `/new` or a change of provider drops one that is running.
+- One 30-day question or lookup runs at a time; `/new` or a change of the model's company drops one that is running.
 - X posts come from xAI's search, which costs the xAI account, by an estimate not yet measured, 10 to 15 cents a question. Setup's "xAI key for X posts"
-  prompt takes a key made for this, separate from the chat provider's `XAI_API_KEY`; it is kept in
+  prompt takes a key made for this, separate from the chat model, which reaches xAI only through the Cloudflare gateway; it is kept in
   `/etc/tuber-last30/xai-key`, which only root reads, and goes only to a second, X-only run of the engine, which sends it to
   `api.x.ai` and nowhere else. xAI's model runs that one search; the engine's other model calls stay off. Enter `none` at the
   prompt to remove the key. The reply says how many X posts it read; with no key, or when xAI refuses or is slow, it goes out
@@ -221,7 +223,7 @@ paid trial; with it off the chat answers as before and says it cannot check live
 
 The lookup runs beside the chat for at most 90 seconds, so a later message is answered in its own order.
 The answer arrives as a reply to its question. After 30 seconds Tuber says it is reading further.
-`/new`, or a change of provider, drops a lookup that is still running: its answer is neither sent nor remembered.
+`/new`, or a change of the model's company, drops a lookup that is still running: its answer is neither sent nor remembered.
 
 - A tool-free chooser sees only your message, the time, the stored subject and, for a bare follow-up,
   your previous message. It decides whether to look and proposes at most 12 search words. Code rejects
@@ -489,10 +491,24 @@ machine's own loopback or private network addresses.
 
 ## The model
 
-The default is `anthropic:claude-opus-5-5` at low effort. `openai`, `google`,
-`xai` and one OpenAI-compatible address (`TUBER_COMPATIBLE_BASE_URL`) work the
-same way. A provider is offered only when its key is set and the model has passed
-`tuber-run check provider:model`. The check has three parts. A fixed set of
+Here a provider means the company that makes a model. Cloudflare carries every model
+request, through one AI Gateway and a token scoped to it; Tuber holds no key for
+Anthropic, OpenAI, Google or xAI. The default is `anthropic/claude-opus-5.5` at low
+effort, and `model <company>/<model>` takes any id in Cloudflare's catalog. An older
+setting such as `anthropic:claude-opus-5-5` reads as its catalog id. Setup asks for
+the Cloudflare account ID (`CLOUDFLARE_ACCOUNT_ID`, the same one the Jev observer
+uses), the gateway's token (`TUBER_CLOUDFLARE_AI_TOKEN`) and, if it is not `tuber`,
+the gateway's name (`TUBER_CLOUDFLARE_GATEWAY`). Models are paid from Cloudflare
+credits, which carry a 5 percent fee.
+
+Each request goes to `https://api.cloudflare.com/client/v4/accounts/<account>/ai/v1/chat/completions`
+with `cf-aig-gateway-id` naming the gateway, `cf-aig-allowed-providers` naming the
+model's own company so no other company's host answers, `cf-aig-max-attempts: 1` so the
+gateway never retries on another host, and `cf-aig-collect-log-payload: false` so the gateway
+logs the model, tokens, cost and time but not your words. Cloudflare sees every message
+sent to a model. A model is offered only when the gateway's account ID and token are set
+and the model has passed
+`tuber-run check company/model`. The check has three parts. A fixed set of
 messages is sent with the tools, and the tool the model picks is judged. The routing
 policy, which is code and decides which messages get tools, is run first, for free:
 if it sends a case the wrong way the check stops without asking the model. Then three
@@ -653,7 +669,7 @@ automatically activates a candidate.
 
 Shadow mode is off by default and unavailable in a paid trial. Enabling it
 authorizes an additional billable request to TypeSafe through Cloudflare for
-eligible messages, regardless of which provider handles the chat. The bot
+eligible messages, regardless of which company's model handles the chat. The bot
 sends the current owner's text, whether it is a reply, and the fixed questions.
 It supplies no previous topic, briefing names or chat history. Follow-ups may
 therefore differ from the synthetic experiment. The privacy filters cannot
@@ -671,7 +687,7 @@ forwards, inline bots, hidden links, multiline text, messages over 500
 characters, registered secrets and matches for the web privacy filters.
 It runs after reply delivery, with one request at a time, a five-second
 timeout, no retries and no queue. Busy observations are skipped. Resetting
-the conversation, switching providers or stopping the bot cancels pending
+the conversation, switching companies or stopping the bot cancels pending
 work. The observer never grants tools, executes an action or sends a reply.
 
 The default shadow policy requires an explicit 30-day window and prioritizes
@@ -875,12 +891,11 @@ Setup with `--trial` limits what trying the agent out can spend on model
 requests. It does not put a ceiling on a whole run.
 
 - Each model request is counted before it is sent, and one that could take the
-  count past 1.20 US dollars is not sent. Only the default Claude and Gemini
-  models have a price, so other models are refused. The Claude count is the most
+  count past 1.25 US dollars is not sent. Only the catalog ids
+  `anthropic/claude-opus-5.5` and `google/gemini-3.8-flash` have a price, so other
+  models are refused; each price includes Cloudflare's 5 percent fee. The Claude count is the most
   a request can cost. The Gemini count is not: that model has been reported to
-  pass its output limit, so use a key from a Google project with billing off,
-  which is not charged. Google may use what free requests carry to improve its
-  products.
+  pass its output limit, and the gateway's credits are charged for what it uses.
 - Imports are paid by reading-lite. Its daily spend cap, on your account's
   provider page, holds for each UTC day and for everything on your account.
   It has no total across days, so work still waiting can spend again each day.
@@ -907,7 +922,7 @@ You need Linux Mint 22 (or Ubuntu 24.04), and:
 
 - a reading-lite API token with read, write, import and delete access;
 - a bot token from Telegram's `@BotFather`;
-- an API key for at least one model provider, for anything but plain links;
+- a Cloudflare account with an AI Gateway named `tuber`, credits for it and a token scoped to it, for anything but plain links;
 - for newsletters, a [Google OAuth client](#the-google-sign-in).
 
 From a checkout of this repository:
@@ -922,10 +937,11 @@ skips, which leaves the bot off. Run it again at any time to change a value;
 Enter keeps the current one. The bot checks its model as it starts, and `status`
 shows the result.
 
-If the chosen model has no key, as when a trial's key was removed after the
-trial chose that provider, setup asks which model to use instead: Enter takes the
-default, or else the first provider with a key, and `s` keeps the choice. With no
-answer nothing changes, since the bot never switches provider by itself. Setup
+If the chosen model is not a catalog id, setup asks which model to use instead: Enter takes the
+default, and `s` keeps the choice. With no
+answer nothing changes, since the bot never switches company by itself. Without the
+gateway's account ID and token, Tuber has no model. After an update to this version the bot has
+no model until setup is run again to enter them. Setup
 ends by asking the browser service for `https://example.com/`, and says whether
 it opened.
 
@@ -995,7 +1011,7 @@ sudo -u tuber tuber-run status
 sudo -u tuber tuber-run import https://example.com/essay
 sudo -u tuber tuber-run repair https://readinglite.ai/readings/rd_...
 sudo -u tuber tuber-run repair https://readinglite.ai/inbox/in_...
-sudo -u tuber tuber-run check [provider:model]
+sudo -u tuber tuber-run check [company/model]
 sudo -u tuber tuber-run search-check
 sudo -u tuber tuber-run sweep newsletters [--list]
 sudo -u tuber tuber-run sweep videos

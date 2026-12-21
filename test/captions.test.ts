@@ -91,7 +91,7 @@ test("captions that could not be read for now fail the import, so a resend reads
 // Intent: a trial's limit refuses a frame request, so the post must be kept
 // rather than fail each time it is sent.
 test("during a paid trial no model is asked to read frames", () => {
-  const config = loadConfig({ TUBER_TRIAL: "on", ANTHROPIC_API_KEY: "sk-ant-test-000000", TUBER_READINGLITE_TOKEN: "rl_test_000000" });
+  const config = loadConfig({ TUBER_TRIAL: "on", CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", TUBER_CLOUDFLARE_AI_TOKEN: "cf-gateway-test-000000", TUBER_READINGLITE_TOKEN: "rl_test_000000" });
 
   assert.equal(captionModel(config, ledger()), "captions are not read while a paid trial's spending limit is on");
 });
@@ -99,10 +99,10 @@ test("during a paid trial no model is asked to read frames", () => {
 // Intent: the remit's "never print tokens": these programs read strangers'
 // pages and videos.
 test("yt-dlp and ffmpeg are run with no token or key in their environment", async (t) => {
-  process.env.ANTHROPIC_API_KEY = "sk-ant-test-000000";
+  process.env.TUBER_CLOUDFLARE_AI_TOKEN = "cf-gateway-test-000000";
   process.env.TUBER_READINGLITE_TOKEN = "rl_test_000000";
   t.after(() => {
-    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.TUBER_CLOUDFLARE_AI_TOKEN;
     delete process.env.TUBER_READINGLITE_TOKEN;
   });
 

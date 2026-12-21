@@ -403,20 +403,18 @@ async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<Ca
   return { message: check.message, passed, errored: false, detail };
 }
 
-// What a pass is bound to: the check set, and for a server of the owner's own,
-// which server and key answered it.
+// What a pass is bound to: the check set and the gateway that carried it.
 // A model that may read fetched public text is also judged as a reader; with search off, or in a paid
 // trial, which cannot search, the reader is never asked for and so is not part of what a pass covers.
 export const readerOn = (config: Config): boolean => config.search && config.searchEvidence === "excerpts";
 
 export function checkKey(config: Config, spec: ModelSpec): string {
   const version = `${suiteVersion()}${config.search && !config.trial ? "+search" : ""}${readerOn(config) ? "+reader" : ""}`;
-  if (spec.provider !== "compatible") return version;
-  const server = createHash("sha256")
-    .update(`${config.compatibleBaseUrl}\n${config.keys.compatible ?? ""}`)
+  const gateway = createHash("sha256")
+    .update(`${config.cloudflare.accountId ?? ""}\n${config.cloudflare.gatewayId}`)
     .digest("hex")
     .slice(0, 16);
-  return `${version}:${server}`;
+  return `${version}:${gateway}`;
 }
 
 export async function runChecks(

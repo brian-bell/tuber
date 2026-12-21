@@ -3,9 +3,10 @@ import type { Ledger } from "../ledger.js";
 import { parseSpec } from "../model/providers.js";
 import { activeModel } from "../status.js";
 
-// Who a conversation is held with: the provider and, for an owner's own server,
-// which server, since one label covers any address.
-export const chatIdentity = (config: Config, provider: string): string => `${provider}${provider === "compatible" ? `@${config.compatibleBaseUrl ?? ""}` : ""}`;
+// Who a conversation is held with: the model's company and the gateway that carries it. A
+// change of either starts a new conversation; a change of model within one company does not.
+export const chatIdentity = (config: Config, provider: string): string =>
+  `${provider}@${config.cloudflare.accountId ?? ""}/${config.cloudflare.gatewayId}`;
 
 // Moves the stored conversation to the identity in use now, forgetting the old one for
 // good. Run wherever the model can change or a run starts, not only at a chat message.
