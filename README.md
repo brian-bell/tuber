@@ -503,7 +503,7 @@ credits, which carry a 5 percent fee.
 Each request goes to `https://api.cloudflare.com/client/v4/accounts/<account>/ai/v1/chat/completions`
 with `cf-aig-gateway-id` naming the gateway, `cf-aig-allowed-providers` naming the
 model's own company (for Auto Router, every checked pool company) so no other company's host answers, `cf-aig-max-attempts: 1` so the
-gateway never retries on another host, and `cf-aig-collect-log-payload: false` so the gateway
+gateway never retries a fixed model on another host (Auto Router may fall back to another checked model, below), and `cf-aig-collect-log-payload: false` so the gateway
 logs the model, tokens, cost and time but not your words. Cloudflare sees every message
 sent to a model. A model is offered only when the gateway's account ID and token are set
 and the model has passed
@@ -955,8 +955,8 @@ shows the result.
 If the chosen model is not a catalog id, setup asks which model to use instead: Enter takes the
 default, and `s` keeps the choice. With no
 answer nothing changes, since the bot never changes the model by itself. Without the
-gateway's account ID and token, Tuber has no model. After an update to this version the bot has
-no model until setup is run again to enter them. Setup
+gateway's account ID and token, Tuber has no model, and setup asks for them. An install that already
+has them keeps its model across an update. Setup
 ends by asking the browser service for `https://example.com/`, and says whether
 it opened.
 

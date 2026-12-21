@@ -198,6 +198,9 @@ test("status shows a responder only for the gateway that received the request", 
   assert.match(modelLine(config(), store), /last answered by none yet/);
   store.setRoutedModel("0123456789abcdef0123456789abcdef/tuber", "anthropic/claude-haiku-5.5");
   assert.match(modelLine(config(), store), /last answered by anthropic\/claude-haiku-5\.5/);
+  // A late answer on the old gateway, after the current one's, changes nothing here.
+  store.setRoutedModel("0123456789abcdef0123456789abcdef/old", "anthropic/claude-opus-5.5");
+  assert.match(modelLine(config(), store), /last answered by anthropic\/claude-haiku-5\.5/);
 });
 
 // Intent: restarting after the upgrade keeps what was said and the briefings sent, as every restart does.

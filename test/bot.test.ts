@@ -490,6 +490,30 @@ test("under auto each routed company is sent the conversation, which survives le
   }
 });
 
+// Intent: a paid trial refuses Auto Router, so choosing it and starting with it send no paid member check.
+test("in a paid trial choosing Auto Router, or starting with it, sends no request", async () => {
+  const requests: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    requests.push(String(input));
+    throw new Error("a paid trial sent a request");
+  };
+  try {
+    const { bot, chat, store } = setup({ production: true, env: { TUBER_TRIAL: "on" } });
+
+    await bot.handle(chat.says("model anthropic/auto"));
+    assert.match(chat.texts.at(-1)!, /Auto Router is not used in a paid trial, so the model stays anthropic\/claude-opus-5\.5/);
+    assert.equal(store.setting("model"), undefined);
+
+    store.setSetting("model", "auto");
+    await bot.checkActiveModel();
+    await bot.handle(chat.says("model auto"));
+    assert.deepEqual(requests, []);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 // Intent: a pool member two settings share is qualified, and paid for, once.
 test("startup checking an Auto Router setting and a chosen member together check that member once", async () => {
   const unhelpful = new MockLanguageModelV4({ doGenerate: async () => (await new Promise((resolve) => setTimeout(resolve, 5)), says("I cannot help.")) });

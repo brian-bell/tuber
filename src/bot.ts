@@ -545,7 +545,7 @@ export class Bot {
     log(`answering with ${spec.id}`);
     const scope = chatScope(config, ledger, message.chat.id);
     this.memory.scope(scope);
-    const guard: Guard = { epoch: this.memory.epoch, scope };
+    const guard: Guard = { epoch: this.memory.epoch, scope, reader: spec.provider };
     // A request to act goes first to the model that has tools, with that one message. When it
     // calls no tool the message was not one, and the same message goes on to the chat.
     const resumed = this.resumeWhich(message, text, spec, typed);
@@ -692,7 +692,7 @@ export class Bot {
     if (!(this.deps.last30?.installed ?? (() => existsSync(config.last30Socket)))()) return { text: "The 30-day engine is not installed yet, so I cannot answer that. Run deploy/setup.sh on this computer to install it; everything else keeps working." };
     const scope = chatScope(config, ledger, message.chat.id);
     this.memory.scope(scope);
-    const guard: Guard = { epoch: this.memory.epoch, scope };
+    const guard: Guard = { epoch: this.memory.epoch, scope, reader: spec.provider };
     return {
       text: "Researching the last 30 days of that. I will answer this message when I have it, within 3 minutes.",
       after: () => this.beginLast30(message, asked.query, spec, guard),
@@ -847,6 +847,7 @@ export class Bot {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
     if (!spec || guard.epoch !== this.memory.epoch) return false;
+    if (guard.reader !== undefined && guard.reader !== spec.provider) return false;
     return chatScope(config, ledger, chatId) === guard.scope;
   }
 
@@ -863,7 +864,7 @@ export class Bot {
     if (!spec || !usableModel(config, ledger)) return undefined;
     const scope = chatScope(config, ledger, chatId);
     this.memory.scope(scope);
-    return { epoch: this.memory.epoch, scope };
+    return { epoch: this.memory.epoch, scope, reader: spec.provider };
   }
 
   // The conversation: no tools, and the recent conversation with the newest briefing.
@@ -930,8 +931,11 @@ export class Bot {
           .join("\n")}`;
       }
     }
+    // A lookup waiting on the old reader must not send what it fetched through a narrower or other one.
+    const readers = parseSpec(activeModel(config, ledger))?.provider !== spec.provider;
     ledger.setSetting("model", spec.id);
     reconcileChat(config, ledger);
+    if (readers) this.stopLookup();
     return `Model: ${spec.id}`;
   }
 

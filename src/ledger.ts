@@ -317,14 +317,14 @@ export class Ledger {
     this.db.prepare("DELETE FROM settings WHERE name = 'chat_session'").run();
   }
 
-  // The model Auto Router last answered with, for the gateway that received that request.
+  // The model Auto Router last answered with, for the gateway that received that request. Each
+  // gateway has its own, so a late answer on an old gateway never replaces the current one's.
   routedModel(gateway: string): string | undefined {
-    const held = this.setting("routed_model")?.split("\n");
-    return held?.[0] === gateway && held[1] ? held[1] : undefined;
+    return this.setting(`routed_model:${gateway}`) || undefined;
   }
 
   setRoutedModel(gateway: string, model: string | null): void {
-    this.setSetting("routed_model", `${gateway}\n${model ?? ""}`);
+    this.setSetting(`routed_model:${gateway}`, model ?? "");
   }
 
   slot(name: string, day: string): SlotRow | undefined {

@@ -38,6 +38,9 @@ export interface Turn {
 export interface Guard {
   epoch: number;
   scope: string;
+  // The company set that may read what the answer fetches (a fixed model's company, or "any"). A lookup
+  // that began under another is not sent on: the completed conversation is kept, the pending work is not.
+  reader?: string;
 }
 
 export class ChatMemory {

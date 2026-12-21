@@ -642,9 +642,16 @@ test("a slow lookup does not hold up the chat: a later message is answered in it
   assert.deepEqual(kept.map((turn) => turn.userMessage), [asked, asked + 2]);
 });
 
-test("/new while a lookup waits drops its result: nothing is sent and nothing is kept", async () => {
-  for (const reset of ["/new"] as const) {
+// Intent: a lookup's fetched text goes only to the readers it began with, so a change of reader company, or a
+// narrowing from every company to one, stops it; /new does too. The completed conversation is kept by a model change.
+test("/new, or a change of the reader's company, while a lookup waits drops its result: nothing is sent and nothing is kept", async () => {
+  for (const reset of ["/new", "company outside", "company command", "auto to one company"] as const) {
     const w = world({ GEMINI_API_KEY: "gemini-key-000000" });
+    if (reset === "auto to one company") {
+      const member = parseSpec("anthropic/claude-haiku-5.5")!;
+      w.store.recordCheck(member.id, checkKey(w.settings, member), true, "2026-12-15T00:00:00Z");
+      w.store.setSetting("model", "auto");
+    }
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     w.pages.set(NWS, async () => {
@@ -655,7 +662,11 @@ test("/new while a lookup waits drops its result: nothing is sent and nothing is
     await say(w, "what's the weather in Boston right now?");
     const sent = w.chat.sent.length;
 
-    await say(w, reset);
+    if (reset === "/new") await say(w, "/new");
+    else if (reset === "company outside") {
+      w.store.setSetting("model", "google/gemini-3.8-flash");
+      reconcileChat(w.settings, w.store);
+    } else await say(w, reset === "company command" ? "model google/gemini-3.8-flash" : "model anthropic/claude-opus-5.5");
     const after = w.chat.sent.length;
     release();
     await w.bot.idle();
