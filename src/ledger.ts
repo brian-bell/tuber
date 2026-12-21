@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -277,12 +278,27 @@ export class Ledger {
           .prepare("INSERT INTO settings (name, value) VALUES ('chat_epoch', '1') ON CONFLICT(name) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)")
           .run();
       }
+      this.db.prepare("DELETE FROM settings WHERE name = 'chat_session'").run();
       this.db.prepare("INSERT INTO settings (name, value) VALUES ('chat_identity', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value").run(identity);
       this.db.exec("COMMIT");
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  // The random id Auto Router is given for the conversation held now. It is made from nothing
+  // about the chat or the person, and a new conversation gets a new one.
+  chatSession(): string {
+    const held = this.setting("chat_session");
+    if (held) return held;
+    return this.renewChatSession();
+  }
+
+  renewChatSession(): string {
+    const id = randomUUID();
+    this.setSetting("chat_session", id);
+    return id;
   }
 
   slot(name: string, day: string): SlotRow | undefined {

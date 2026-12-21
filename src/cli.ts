@@ -15,8 +15,9 @@ import { googleAuth, signIn } from "./google.js";
 import { formatImport, Importer } from "./importer.js";
 import { Ledger } from "./ledger.js";
 import { errorText, log } from "./log.js";
-import { runChecks } from "./model/checks.js";
-import { createModel, parseSpec } from "./model/providers.js";
+import { runChecks, runPoolChecks } from "./model/checks.js";
+import { makeModel } from "./model/make.js";
+import { parseSpec } from "./model/providers.js";
 import { parseCommand } from "./command.js";
 import { editSenders, judgeWith } from "./newsletters.js";
 import { ReadingLiteClient, type ReadingLite } from "./readinglite.js";
@@ -34,7 +35,6 @@ import { activeModel, statusReport, usableModel } from "./status.js";
 import { listSweep, sweep } from "./sweep.js";
 import { TelegramClient } from "./telegram.js";
 import { traceChat } from "./receipt.js";
-import { trialFetch } from "./trial.js";
 import { sweepVideos } from "./videos.js";
 import { COMMIT } from "./version.js";
 
@@ -87,7 +87,7 @@ function repairer(config: Config, client: ReadingLite, importer: Importer, ledge
     fetchPage: browserFetch(config.browserSocket),
     pickUnknown: unknownPicker(
       () => usableModel(config, ledger),
-      (spec) => createModel(config, spec, trialFetch(ledger, config.trial, spec.id)),
+      (spec) => makeModel(config, ledger, spec),
     ),
   });
 }
@@ -122,7 +122,7 @@ function known(command: string | undefined, args: string[]): boolean {
 
 function judgeFor(config: Config, ledger: Ledger) {
   const id = activeModel(config, ledger);
-  return judgeWith(config, ledger, id, (spec) => createModel(config, spec, trialFetch(ledger, config.trial, spec.id)));
+  return judgeWith(config, ledger, id, (spec) => makeModel(config, ledger, spec));
 }
 
 // A sweep run by the timer: nobody is watching its log, so what changed, and what
@@ -181,7 +181,7 @@ async function brief(config: Config, ledger: Ledger, args: string[]): Promise<nu
     chat: send ? chat : undefined,
     ownerId: telegramOwnerId,
     read,
-    writer: briefingWriter(config, ledger, (spec) => createModel(config, spec, trialFetch(ledger, config.trial, spec.id))),
+    writer: briefingWriter(config, ledger, (spec) => makeModel(config, ledger, spec)),
     now,
     ...(telegramOwnerId !== undefined ? { scope: briefingScope(config, ledger, telegramOwnerId) } : {}),
   });
@@ -240,7 +240,10 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     if (command === "check") {
       const spec = parseSpec(argument ?? activeModel(config, ledger));
       if (!spec) throw new Error(`not a company/model setting: ${argument}`);
-      const { passed, results, usage } = await runChecks(config, createModel(config, spec, trialFetch(ledger, config.trial, spec.id)), spec, ledger);
+      if (spec.auto && config.trial) throw new Error("Auto Router is not used in a paid trial");
+      const { passed, results, usage } = spec.auto
+        ? await runPoolChecks(config, ledger, spec, (member) => makeModel(config, ledger, member), true)
+        : await runChecks(config, makeModel(config, ledger, spec), spec, ledger);
       for (const result of results) console.log(`${result.passed ? "pass" : "FAIL"}  ${result.message}  ->  ${result.detail}`);
       console.log(`${spec.id}: ${passed ? "passed" : "failed"} (${usage.input} tokens in, ${usage.output} out)`);
       return passed ? 0 : 1;

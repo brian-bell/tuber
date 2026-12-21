@@ -214,7 +214,7 @@ test("a private-bearing or forwarded question does not reach search", async () =
 
 test("a reply to a delivered briefing stays with briefing context", async () => {
   const w = world();
-  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const scope = chatScope(w.settings, w.store, OWNER);
   w.store.addSnapshot({ chatId: OWNER, messageId: 80, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: new Date(NOW).toISOString(), claims: [{ text: "Announcing rustup 1.29.4", from: [] }], sources: [] });
   w.chooser.answer = () => JSON.stringify({ look: true, words: "Rust release" });
   await say(w, "tell me more about the second item", 80);
@@ -227,7 +227,7 @@ test("a reply to a delivered briefing stays with briefing context", async () => 
 
 test("a briefing choice answers its pending question without the chooser", async () => {
   const w = world();
-  const provider = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const provider = chatScope(w.settings, w.store, OWNER);
   for (const [messageId, name, title] of [[80, "rust", "Rust blog"], [81, "language", "Language news"]] as const) {
     w.store.addSnapshot({ chatId: OWNER, messageId, provider, name, title, kind: "briefing", sentAt: new Date(NOW).toISOString(), claims: [{ text: "Announcing rustup 1.29.4", from: [] }], sources: [] });
   }
@@ -246,7 +246,7 @@ test("a question with a link opens it even as a reply to a briefing, after a bri
   for (const before of ["reply", "choice", "address"] as const) {
     const link = before === "address" ? `${GITHUB_STATUS}briefing` : GITHUB_STATUS;
     const w = world();
-    const provider = chatScope(w.settings, w.store, OWNER, "anthropic");
+    const provider = chatScope(w.settings, w.store, OWNER);
     for (const [messageId, name, title] of [[80, "rust", "Rust blog"], [81, "language", "Language news"]] as const) {
       w.store.addSnapshot({ chatId: OWNER, messageId, provider, name, title, kind: "briefing", sentAt: new Date(NOW).toISOString(), claims: [{ text: "Announcing rustup 1.29.4", from: [] }], sources: [] });
     }
@@ -557,7 +557,7 @@ test("with no earlier lookup, \"is it fixed now?\" names nothing and is answered
 
 test("a briefing's failed source is looked up by name and the same-site page comes first, as a suggestion that changes nothing", async () => {
   const w = world();
-  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const scope = chatScope(w.settings, w.store, OWNER);
   const snapshot: BriefingSnapshot = {
     chatId: OWNER,
     messageId: 20,
@@ -642,8 +642,8 @@ test("a slow lookup does not hold up the chat: a later message is answered in it
   assert.deepEqual(kept.map((turn) => turn.userMessage), [asked, asked + 2]);
 });
 
-test("/new, or a change of provider, while a lookup waits drops its result: nothing is sent and nothing is kept", async () => {
-  for (const reset of ["/new", "provider outside", "provider command"] as const) {
+test("/new while a lookup waits drops its result: nothing is sent and nothing is kept", async () => {
+  for (const reset of ["/new"] as const) {
     const w = world({ GEMINI_API_KEY: "gemini-key-000000" });
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
@@ -655,12 +655,7 @@ test("/new, or a change of provider, while a lookup waits drops its result: noth
     await say(w, "what's the weather in Boston right now?");
     const sent = w.chat.sent.length;
 
-    if (reset === "/new") await say(w, "/new");
-    else if (reset === "provider command") await say(w, "model google/gemini-3.8-flash");
-    else {
-      w.store.setSetting("model", "google/gemini-3.8-flash");
-      reconcileChat(w.settings, w.store);
-    }
+    await say(w, reset);
     const after = w.chat.sent.length;
     release();
     await w.bot.idle();
@@ -1297,7 +1292,7 @@ test("a short follow-up is about the answer replied to or the exchange just befo
 
 test("when more than one failed source fits the question, Tuber asks which and looks nothing up", async () => {
   const w = world();
-  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const scope = chatScope(w.settings, w.store, OWNER);
   const failed = (id: string, label: string) => ({ id, label, status: "failed" as const, reason: "HTTP 404", url: `https://${id}.example.com/feed.xml`, at: "2026-12-18T11:59:00.000Z" });
   w.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "Rustup 1.29.4 is out.", from: ["Rust Blog"] }], sources: [failed("rustblog", "Rust Blog"), failed("rustnews", "Rust News")] });
 
@@ -1315,7 +1310,7 @@ test("when more than one failed source fits the question, Tuber asks which and l
 
   // The label the question offered, typed whole, picks its own source though "Rust" is shared with the other.
   const typed = world();
-  const scope2 = chatScope(typed.settings, typed.store, OWNER, "anthropic");
+  const scope2 = chatScope(typed.settings, typed.store, OWNER);
   const onSite = (id: string, label: string, site: string) => ({ ...failed(id, label), url: `https://${site}/feed.xml` });
   typed.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope2, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [onSite("rustblog", "Rust Blog", "blog.example.org"), onSite("rustnews", "Rust News", "news.example.net")] });
   typed.results.next = () => [];
@@ -1327,7 +1322,7 @@ test("when more than one failed source fits the question, Tuber asks which and l
   assert.equal(toolCalls(typed).length, 0);
   // A question that is not a replacement never looks at the failed sources.
   const other = world();
-  other.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: chatScope(other.settings, other.store, OWNER, "anthropic"), name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [failed("rustblog", "Rust Blog"), failed("rustnews", "Rust News")] });
+  other.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: chatScope(other.settings, other.store, OWNER), name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [failed("rustblog", "Rust Blog"), failed("rustnews", "Rust News")] });
   other.results.next = () => [];
   await say(other, "is GitHub down?", 20);
   await other.bot.idle();
@@ -1336,7 +1331,7 @@ test("when more than one failed source fits the question, Tuber asks which and l
 
 test("the owner's own label for a source is never sent to the search, only the public site of its address", async () => {
   const w = world();
-  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const scope = chatScope(w.settings, w.store, OWNER);
   w.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [{ id: "blog", label: "Dad's medical blog 4417", status: "failed", reason: "HTTP 404", url: "https://blog.rust-lang.org/feed.xml", at: "2026-12-18T11:59:00.000Z" }] });
   w.results.next = () => [];
 
@@ -1463,7 +1458,7 @@ test("a request that only looks something up is not given a tool that changes an
 test("a lookup whose reply is not yet visible to a queued follow-up does not become its topic", async () => {
   const w = world();
   const memory = w.bot["memory"];
-  memory.scope(chatScope(w.settings, w.store, OWNER, "anthropic"));
+  memory.scope(chatScope(w.settings, w.store, OWNER));
   // Message numbers share one counter; the next typed message is numbered around 100, so 60 is already visible and 900 is not.
   memory.record(OWNER, { snapshot: null, userMessage: 50, replyMessage: 900, user: "is GitHub down?", reply: 'facts\nPublic search: "github down" (retrieved now)', at: NOW, subject: "github down" });
 
@@ -1473,7 +1468,7 @@ test("a lookup whose reply is not yet visible to a queued follow-up does not bec
   assert.equal(memory.turns(OWNER, NOW, 100)[0]!.subject, null);
 
   memory.clear();
-  memory.scope(chatScope(w.settings, w.store, OWNER, "anthropic"));
+  memory.scope(chatScope(w.settings, w.store, OWNER));
   memory.record(OWNER, { snapshot: null, userMessage: 50, replyMessage: 60, user: "is GitHub down?", reply: 'facts\nPublic search: "github down" (retrieved now)', at: NOW, subject: "github down" });
   await say(w, "is it fixed now?");
   await w.bot.idle();
@@ -1569,7 +1564,7 @@ test("a future time with another label stays on the page; only a future observat
 
 test("a source named in a replacement is searched by its site and fixed words only, whatever the owner typed with it", async () => {
   const w = world();
-  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const scope = chatScope(w.settings, w.store, OWNER);
   w.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Blog"] }], sources: [{ id: "blog", label: "Blog", status: "failed", reason: "HTTP 404", url: "https://blog.rust-lang.org/feed.xml", at: "2026-12-18T11:59:00.000Z" }] });
   w.results.next = () => [];
 
@@ -1599,7 +1594,7 @@ test("only a public subject is sent, in any casing: a name after for, or more un
 
 test("a pending which-one question ends with the next message, whatever it is: a command in between leaves no stale lookup", async () => {
   const w = world();
-  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const scope = chatScope(w.settings, w.store, OWNER);
   const failed = (id: string, label: string) => ({ id, label, status: "failed" as const, reason: "HTTP 404", url: `https://${id}.example.com/feed.xml`, at: "2026-12-18T11:59:00.000Z" });
   w.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [failed("rustblog", "Rust Blog"), failed("rustnews", "Rust News")] });
   w.results.next = () => [];
@@ -1614,7 +1609,7 @@ test("a pending which-one question ends with the next message, whatever it is: a
 
 test("a source choice and a bare link in one poll: the choice, which is queued first, still resumes its lookup", async () => {
   const w = world();
-  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const scope = chatScope(w.settings, w.store, OWNER);
   const onSite = (id: string, label: string, site: string) => ({ id, label, status: "failed" as const, reason: "HTTP 404", url: `https://${site}/feed.xml`, at: "2026-12-18T11:59:00.000Z" });
   w.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [onSite("rustblog", "Rust Blog", "blog.example.org"), onSite("rustnews", "Rust News", "news.example.net")] });
   w.results.next = () => [];
@@ -1654,7 +1649,7 @@ test("an explanation of a briefing is a conversation with no acting tool, and a 
 
 test("a source choice that comes after a link is a plain message, and one that comes before it resumes the lookup", async () => {
   const w = world();
-  const scope = chatScope(w.settings, w.store, OWNER, "anthropic");
+  const scope = chatScope(w.settings, w.store, OWNER);
   const onSite = (id: string, label: string, site: string) => ({ id, label, status: "failed" as const, reason: "HTTP 404", url: `https://${site}/feed.xml`, at: "2026-12-18T11:59:00.000Z" });
   w.store.addSnapshot({ chatId: OWNER, messageId: 20, provider: scope, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [{ text: "x", from: ["Rust Blog"] }], sources: [onSite("rustblog", "Rust Blog", "blog.example.org"), onSite("rustnews", "Rust News", "news.example.net")] });
   w.results.next = () => [];
@@ -1686,7 +1681,7 @@ test("a read-only request that mentions a link or an inbox item is offered no to
 test("a lookup's subject is the one code stored with that exchange: a model's reply that mimics the facts line is never one, and a bare recheck keeps its subject", async () => {
   const w = world();
   const memory = w.bot["memory"];
-  memory.scope(chatScope(w.settings, w.store, OWNER, "anthropic"));
+  memory.scope(chatScope(w.settings, w.store, OWNER));
   // The exchange a model wrote, whose prose imitates what code writes for a lookup.
   memory.record(OWNER, { snapshot: null, userMessage: 50, replyMessage: 51, user: "hello", reply: 'Sure. (Tuber ran a tool for this and recorded only these facts)\nPublic search: "secret plan" (retrieved today)', at: NOW });
 

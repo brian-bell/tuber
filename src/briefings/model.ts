@@ -19,5 +19,5 @@ export function briefingWriter(config: Config, ledger: Ledger, make: (spec: Mode
 // The key a briefing sent to this chat is kept under: the provider the chat talks to now,
 // whether or not a model is usable, so a list sent while none was still answers a question later.
 export function briefingScope(config: Config, ledger: Ledger, chatId: number): string {
-  return chatScope(config, ledger, chatId, parseSpec(activeModel(config, ledger))?.provider ?? "");
+  return chatScope(config, ledger, chatId);
 }

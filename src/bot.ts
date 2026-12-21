@@ -31,8 +31,9 @@ import { lastThirtyDays } from "./last30/run.js";
 import { publicTopic } from "./research/query.js";
 import type { GoogleCalls } from "./videos.js";
 import { runTurn, type AgentDeps } from "./model/agent.js";
-import { checkResult, runChecks } from "./model/checks.js";
-import { createModel, hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
+import { checkResult, runChecks, runPoolChecks } from "./model/checks.js";
+import { makeModel } from "./model/make.js";
+import { hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
 import { SkillError } from "./skills/runtime.js";
 import { listSkills, runNamed, type Library } from "./skills/registry.js";
 import { editSenders, judgeWith } from "./newsletters.js";
@@ -44,7 +45,6 @@ import { activeModel, modelLine, gatewayLine, statusReport, usableModel } from "
 import { recordRun, SetupFault } from "./record.js";
 import { sweep } from "./sweep.js";
 import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
-import { trialFetch } from "./trial.js";
 import { braveSearch, type Search } from "./research/brave.js";
 import { RESEARCH_LIMITS } from "./research/limits.js";
 import { modelReader } from "./research/reader.js";
@@ -191,7 +191,7 @@ export class Bot {
 
   private model(spec: ModelSpec): Model {
     if (this.deps.modelFor) return this.deps.modelFor(spec);
-    return createModel(this.deps.config, spec, trialFetch(this.deps.ledger, this.deps.config.trial, spec.id));
+    return makeModel(this.deps.config, this.deps.ledger, spec);
   }
 
   private agentDeps(typed: boolean): AgentDeps {
@@ -324,6 +324,7 @@ export class Bot {
         this.stopLookup();
         // In RAM mode what an earlier disk run left is part of the conversation too.
         this.disk.clear();
+        this.deps.ledger.renewChatSession();
         await send("Started a new conversation. I no longer carry what we said before; the briefings I sent stay available to reply to.");
         return;
       case "sweep":
@@ -538,8 +539,7 @@ export class Bot {
       return { text: `Model unavailable: ${modelLine(config, ledger)}. Links still import.` };
     }
     log(`answering with ${spec.id}`);
-    // Nothing said under another provider is carried to this one, even after a restart or a switch back.
-    const scope = chatScope(config, ledger, message.chat.id, spec.provider);
+    const scope = chatScope(config, ledger, message.chat.id);
     this.memory.scope(scope);
     const guard: Guard = { epoch: this.memory.epoch, scope };
     // A request to act goes first to the model that has tools, with that one message. When it
@@ -686,7 +686,7 @@ export class Bot {
     if ("refused" in asked) return { text: asked.refused };
     if (this.lookup) return { text: "I am still looking something up for you. Ask again once it answers." };
     if (!(this.deps.last30?.installed ?? (() => existsSync(config.last30Socket)))()) return { text: "The 30-day engine is not installed yet, so I cannot answer that. Run deploy/setup.sh on this computer to install it; everything else keeps working." };
-    const scope = chatScope(config, ledger, message.chat.id, spec.provider);
+    const scope = chatScope(config, ledger, message.chat.id);
     this.memory.scope(scope);
     const guard: Guard = { epoch: this.memory.epoch, scope };
     return {
@@ -843,7 +843,7 @@ export class Bot {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
     if (!spec || guard.epoch !== this.memory.epoch) return false;
-    return chatScope(config, ledger, chatId, spec.provider) === guard.scope;
+    return chatScope(config, ledger, chatId) === guard.scope;
   }
 
   // What Tuber saved or looked up, as the facts a later question may lean on: the person's own message
@@ -857,7 +857,7 @@ export class Bot {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
     if (!spec || !usableModel(config, ledger)) return undefined;
-    const scope = chatScope(config, ledger, chatId, spec.provider);
+    const scope = chatScope(config, ledger, chatId);
     this.memory.scope(scope);
     return { epoch: this.memory.epoch, scope };
   }
@@ -925,20 +925,16 @@ export class Bot {
           .join("\n")}`;
       }
     }
-    // What one company was told is not sent on to another: the setting change clears what the
-    // ledger holds and moves the scope, which clears the RAM store at the next message.
-    const switched = parseSpec(activeModel(config, ledger))?.provider !== spec.provider;
     ledger.setSetting("model", spec.id);
     reconcileChat(config, ledger);
-    if (switched) this.stopLookup();
-    return `Model: ${spec.id}${switched ? ". This starts a new conversation." : ""}`;
+    return `Model: ${spec.id}`;
   }
 
   private qualify(spec: ModelSpec): ReturnType<typeof runChecks> {
     let running = this.qualifying.get(spec.id);
     if (!running) {
       const { config, ledger } = this.deps;
-      running = (async () => runChecks(config, this.model(spec), spec, ledger))().finally(() =>
+      running = (async () => (spec.auto ? runPoolChecks(config, ledger, spec, (member) => this.model(member), false) : runChecks(config, this.model(spec), spec, ledger)))().finally(() =>
         this.qualifying.delete(spec.id),
       );
       this.qualifying.set(spec.id, running);

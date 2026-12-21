@@ -17,8 +17,7 @@ import { addFailed, ARTICLE, DISCOURSE, MEDIUM, page } from "./recorded.js";
 // Intent: the agent's spec, "a chat bridge that answers only your
 // account", "a plain link uses no model" and "free text gets a plain 'model
 // unavailable' reply"; the token warning a week before expiry. The owner's
-// ruling of 2026-12: a change of provider starts a fresh conversation, and an
-// update waits for the bot to be reading before it keeps a new version.
+// ruling of 2026-12: an update waits for the bot to be reading before it keeps a new version.
 
 let service: Service;
 before(async () => {
@@ -395,31 +394,31 @@ function answering() {
   return made;
 }
 
-test("a change of provider sends nothing said before it to the new one", async () => {
-  const { bot, chat, library, model } = answering();
+// Intent: the captain's ruling that chat memory spans companies, as Auto Router may answer with any of them.
+test("a change of company keeps the conversation", async () => {
+  const { bot, chat, model } = answering();
   await bot.handle(chat.says("my sister is called Ottoline"));
-  await bot.handle(chat.says("https://paulgraham.com/greatwork.html"));
-  // An import still on its way when the provider changes.
-  let finish = () => {};
-  const lookup = library.lookup.bind(library);
-  library.lookup = async (url) => {
-    await new Promise<void>((resolve) => (finish = resolve));
-    return lookup(url);
-  };
-  const late = bot.handle(chat.says("https://paulgraham.com/hwh.html"));
 
   await bot.handle(chat.says("model openai/gpt-5.6-terra"));
-  library.lookup = lookup;
-  finish();
-  await late;
   await bot.handle(chat.says("what did I tell you?"));
 
-  assert.match(chat.texts.find((text) => text.startsWith("Model:"))!, /new conversation/);
-  assert.match(sent(model), /what did I tell you/);
-  assert.doesNotMatch(sent(model), /Ottoline|greatwork|hwh\.html/);
+  assert.equal(chat.texts.find((text) => text.startsWith("Model:")), "Model: openai/gpt-5.6-terra");
+  assert.match(sent(model), /Ottoline/);
 });
 
-test("another model of the same provider keeps the conversation", async () => {
+// Intent: a random cf-aig-session-id per conversation, renewed by /new.
+test("/new renews the session id Auto Router is given", async () => {
+  const { bot, chat, store } = answering();
+  const first = store.chatSession();
+  await bot.handle(chat.says("my sister is called Ottoline"));
+  assert.equal(store.chatSession(), first);
+
+  await bot.handle(chat.says("/new"));
+
+  assert.notEqual(store.chatSession(), first);
+});
+
+test("another model of the same company keeps the conversation", async () => {
   const { bot, chat, model } = answering();
   await bot.handle(chat.says("my sister is called Ottoline"));
 
