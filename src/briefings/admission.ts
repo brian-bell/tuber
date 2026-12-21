@@ -26,14 +26,11 @@ export class QuestionHold {
     private readonly clock: () => number,
   ) {}
 
-  // Takes the hold, or renews the one already owned (a renewal is a new token for a new length). A failed write is logged and keeps
-  // whatever hold is owned already, which still stops a routine from starting but may not last as long as asked; true means this
-  // write succeeded.
+  // Takes the hold, or replaces the one already owned with a new token for a new length (the old token no longer names the row). A
+  // failed write is logged and keeps whatever hold is owned already; true means this write succeeded.
   take(ttlMs: number): boolean {
     try {
-      const next = this.ledger.holdWeb(this.service, "chat", this.clock(), ttlMs).token;
-      this.drop();
-      this.token = next;
+      this.token = this.ledger.holdWeb(this.service, "chat", this.clock(), ttlMs).token;
       return true;
     } catch (err) {
       log(`could not hold the ${this.service} for a question: ${errorText(err)}`);
@@ -41,16 +38,16 @@ export class QuestionHold {
     }
   }
 
-  // The move from waiting to using the service, beside the command queue: the hold is written for the whole active window and only
-  // then is a routine's run looked for, so a routine that took the service before the write is waited out and one that tries after it
-  // is refused. "unreserved" means no write for that window succeeded, so nothing may start; "cancelled" means the question ended
-  // meanwhile. A routine's own hold lapses by itself if its process died.
+  // The move from waiting to using the service, beside the command queue. While a routine's run holds the service this only reads. Once
+  // it is free the hold is written for the whole active window, and occupancy is read again because a routine on another connection
+  // may have taken the service between the read and the write. "unreserved" means no write for that window succeeded, so nothing may
+  // start; "cancelled" means the question ended meanwhile. A routine's own hold lapses by itself if its process died.
   async activate(ttlMs: number, cancel: AbortSignal): Promise<"ready" | "unreserved" | "cancelled"> {
     for (;;) {
+      while (this.ledger.routineHolding(this.service, this.clock()) && !cancel.aborted) await new Promise((resolve) => setTimeout(resolve, POLL_MS));
       if (cancel.aborted) return "cancelled";
       if (!this.take(ttlMs)) return "unreserved";
       if (!this.ledger.routineHolding(this.service, this.clock())) return "ready";
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
   }
 

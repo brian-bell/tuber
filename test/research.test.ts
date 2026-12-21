@@ -10,7 +10,7 @@ import { asksForCurrent, asksToAct, asksForLookup } from "../src/chat/route.js";
 import { chatScope, reconcileChat } from "../src/chat/scope.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
-import type { BriefingSnapshot, Ledger } from "../src/ledger.js";
+import { Ledger, type BriefingSnapshot } from "../src/ledger.js";
 import { checkKey, ROUTE_CASES } from "../src/model/checks.js";
 import { parseSpec, type ModelSpec } from "../src/model/providers.js";
 import { braveSearch, SearchError, type Search, type SearchResult } from "../src/research/brave.js";
@@ -69,11 +69,14 @@ interface World {
   // A tool the stand-in tool-route model calls whether or not it was offered, to show what the route does with it.
   attempt: { tool?: string; input?: object };
   library: Library;
+  // Another connection to the same ledger file, as the timer holds.
+  other: () => Ledger;
 }
 
 function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs?: number } = {}): World {
   const settings = config({ TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000", ...env });
-  const store = ledger();
+  const dir = mkdtempSync(join(tmpdir(), "tuber-test-"));
+  const store = Ledger.open(dir);
   store.recordCheck(spec.id, checkKey(settings, spec), true, "2026-12-15T00:00:00Z");
   store.recordCheck("google/gemini-3.8-flash", checkKey(settings, parseSpec("google/gemini-3.8-flash")!), true, "2026-12-15T00:00:00Z");
   const chat = new FakeChat();
@@ -140,7 +143,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
     ...(extra.deadlineMs === undefined ? {} : { deadlineMs: extra.deadlineMs }),
     ...(extra.pageMs === undefined ? {} : { pageMs: extra.pageMs }),
   });
-  return { bot, chat, store, settings, model, clock, searched, opened, readers, results, pages, reader, chooser, talk, attempt, library };
+  return { bot, chat, store, settings, model, clock, searched, opened, readers, results, pages, reader, chooser, talk, attempt, library, other: () => Ledger.open(dir) };
 }
 
 // Counts every write to a briefing's saved definition, so a test can show a lookup made none.
@@ -584,36 +587,15 @@ test("a question whose hold cannot be written at all is not looked up beside a r
   assert.doesNotMatch(w.chat.texts.at(-1)!, /already|in progress|could not reserve/i);
 });
 
-test("when the hold for the lookup's whole window cannot be written after a wait, the lookup does not start on the shorter hold it still owns, and that hold is released", async () => {
+test("a lookup waiting on a routine only reads, and when the hold it kept has shortened past what the lookup needs, a failed active write means it does not start", async () => {
   const w = world();
   const routine = w.store.holdWeb("browser", "routine", NOW, 240_000);
   const original = w.store.holdWeb.bind(w.store);
-  let calls = 0;
+  let writes = 0;
   (w.store as { holdWeb: unknown }).holdWeb = (...args: Parameters<typeof original>) => {
-    if ((args[1] as string) === "chat" && ++calls >= 2) throw new Error("database is locked");
-    return original(...args);
-  };
-  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
-  w.results.next = () => [result(GITHUB_STATUS)];
-  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
-  await say(w, "what does the GitHub status site say?");
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  w.store.releaseWeb("browser", "routine", "token" in routine ? routine.token : "");
-  await w.bot.idle();
-  assert.deepEqual([w.searched, w.opened], [[], []]);
-  assert.match(w.chat.texts.at(-1)!, /could not reserve the browser just now.*Ask again/);
-  assert.equal(w.store.setting("web_browser_chat_until"), "0", "the hold it owned was let go");
-});
-
-test("a routine that takes the browser on another connection after a question's first hold failed is waited out, not run beside", async () => {
-  const w = world();
-  const original = w.store.holdWeb.bind(w.store);
-  let routine: ReturnType<typeof original> | undefined;
-  let calls = 0;
-  (w.store as { holdWeb: unknown }).holdWeb = (...args: Parameters<typeof original>) => {
-    if ((args[1] as string) === "chat" && ++calls === 1) {
-      routine = original("browser", "routine", NOW, 240_000);
-      throw new Error("database is locked");
+    if ((args[1] as string) === "chat") {
+      writes++;
+      if (writes >= 2) throw new Error("database is locked");
     }
     return original(...args);
   };
@@ -621,12 +603,43 @@ test("a routine that takes the browser on another connection after a question's 
   w.results.next = () => [result(GITHUB_STATUS)];
   w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
   await say(w, "what does the GitHub status site say?");
-  await new Promise((resolve) => setTimeout(resolve, 600));
-  assert.ok(routine && "token" in routine, "the routine took the browser");
-  assert.deepEqual(w.searched, [], "no search while the routine runs");
-  w.store.releaseWeb("browser", "routine", routine && "token" in routine ? routine.token : "");
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.equal(writes, 1, "the wait wrote nothing beyond the first hold");
+  // 239 seconds on, the first hold has a second left, less than the lookup needs.
+  w.clock.at = NOW + 239_000;
+  w.store.releaseWeb("browser", "routine", "token" in routine ? routine.token : "");
   await w.bot.idle();
-  assert.deepEqual(w.searched.length, 1);
+  assert.equal(writes, 2, "the active write was tried once");
+  assert.deepEqual([w.searched, w.opened], [[], []]);
+  assert.match(w.chat.texts.at(-1)!, /could not reserve the browser just now.*Ask again/);
+  assert.equal(w.store.setting("web_browser_chat_until"), "0", "the hold it owned was let go");
+});
+
+test("a routine that takes the browser on a second connection just before the question's active write is waited out, not run beside", async () => {
+  const w = world();
+  const timer = w.other();
+  const original = w.store.holdWeb.bind(w.store);
+  let routine: ReturnType<typeof original> | undefined;
+  let writes = 0;
+  (w.store as { holdWeb: unknown }).holdWeb = (...args: Parameters<typeof original>) => {
+    if ((args[1] as string) === "chat") {
+      writes++;
+      if (writes === 1) throw new Error("database is locked");
+      // Free when the question looked, taken by the timer before its write lands.
+      if (writes === 2) routine = timer.holdWeb("browser", "routine", NOW, 240_000);
+    }
+    return original(...args);
+  };
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  await say(w, "what does the GitHub status site say?");
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.ok(routine && "token" in routine, "the timer's routine took the browser");
+  assert.deepEqual([w.searched, w.opened], [[], []], "nothing is spent or opened while the routine runs");
+  timer.releaseWeb("browser", "routine", routine && "token" in routine ? routine.token : "");
+  await w.bot.idle();
+  assert.equal(w.searched.length, 1);
 });
 
 test("a question about the weather is searched with its own public words, the page is read, and the answer links its source with when it was fetched", async () => {
