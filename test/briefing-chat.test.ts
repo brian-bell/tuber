@@ -9,7 +9,8 @@ import { ChangeGate } from "../src/briefings/gate.js";
 import { isPrivateAddress } from "../src/briefings/probe.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
-import { suiteVersion } from "../src/model/checks.js";
+import { checkKey } from "../src/model/checks.js";
+import { parseSpec } from "../src/model/providers.js";
 import { readJob } from "../src/record.js";
 import { FakeChat, config, ledger, Library, OWNER } from "./fakes.js";
 import { calls, says } from "./models.js";
@@ -63,7 +64,7 @@ function setup(model: MockLanguageModelV4 = new MockLanguageModelV4()) {
   };
   const chat = new FakeChat();
   const store = ledger();
-  store.recordCheck("anthropic:claude-opus-5-5", suiteVersion(), true, "2026-12-15T00:00:00Z");
+  store.recordCheck("anthropic/claude-opus-5.5", checkKey(config(), parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
   const settings = config();
   const library = new Library();
   const bot = new Bot({
@@ -396,7 +397,7 @@ test("release notes are summarized by the tool-less writer, with only claims the
 
 test("release notes with no model ready give the link and say they were not summarized", async () => {
   const { say, store } = setup(modelThat(["release_notes", { subject: "spring-boot" }]));
-  store.setSetting("model", "anthropic:claude-unchecked");
+  store.setSetting("model", "anthropic/claude-unchecked");
 
   assert.match(await say("what changed in spring boot?"), /Model unavailable/);
 });

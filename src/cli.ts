@@ -43,7 +43,7 @@ const USAGE = `usage: tuber <command>
   repair <reading link>   stage the text of a failed reading
   repair <inbox link>     read a staged X post or YouTube video again
   status                  show how the agent is set up
-  check [provider:model]  run the check set a model must pass
+  check [company/model] run the check set a model must pass
   search-check            try the search key and the public browser service,
                           whether or not search is on
   sweep newsletters       import the newsletters in your Gmail inbox
@@ -239,7 +239,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
 
     if (command === "check") {
       const spec = parseSpec(argument ?? activeModel(config, ledger));
-      if (!spec) throw new Error(`not a provider:model setting: ${argument}`);
+      if (!spec) throw new Error(`not a company/model setting: ${argument}`);
       const { passed, results, usage } = await runChecks(config, createModel(config, spec, trialFetch(ledger, config.trial, spec.id)), spec, ledger);
       for (const result of results) console.log(`${result.passed ? "pass" : "FAIL"}  ${result.message}  ->  ${result.detail}`);
       console.log(`${spec.id}: ${passed ? "passed" : "failed"} (${usage.input} tokens in, ${usage.output} out)`);

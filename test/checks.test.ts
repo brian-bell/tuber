@@ -14,7 +14,7 @@ import { calls, overloaded, says } from "./models.js";
 // passes a recorded check set", and the live check's promise of a few short
 // model turns under a stated cost.
 
-const spec = parseSpec("anthropic:claude-opus-5-5")!;
+const spec = parseSpec("anthropic/claude-opus-5.5")!;
 
 // What a model that follows the chat instructions says to each chat check.
 function chatAnswer(prompt: unknown[]): string {
@@ -95,7 +95,7 @@ test("the check set's requests, all reserved at their dearest price, fit a trial
     (body.includes('"tools"') ? sizes : chatSizes).push(Buffer.byteLength(body));
     return Response.json({ error: { type: "invalid_request_error", message: "no", code: 400 } }, { status: 400 });
   };
-  const keyed = config({ ANTHROPIC_API_KEY: "anthropic-key-000000", GEMINI_API_KEY: "gemini-key-000000" });
+  const keyed = config();
 
   for (const name of ["anthropic", "google"]) {
     const other = parseSpec(name)!;
@@ -106,7 +106,7 @@ test("the check set's requests, all reserved at their dearest price, fit a trial
   assert.equal(chatSizes.length, 2 * CHAT_CASES.length);
   const largest = Math.max(...sizes);
   const largestChat = Math.max(...chatSizes);
-  for (const model of ["anthropic:claude-opus-5-5", "google:gemini-3.8-flash"]) {
+  for (const model of ["anthropic/claude-opus-5.5", "google/gemini-3.8-flash"]) {
     const worst =
       CHECK_CASES.length * CHECK_STEPS * reservedCost(model, largest + 600, CHECK_OUTPUT_TOKENS)! +
       CHAT_CASES.length * reservedCost(model, largestChat, CHAT_CHECK_OUTPUT_TOKENS)!;
@@ -127,15 +127,15 @@ test("a second import, delete, briefing change or briefing run fails the model, 
   }
 });
 
-test("a pass for one compatible server does not cover another", async () => {
+// Intent: the plan's "the check key follows the gateway": a pass is bound to the gateway that carried it.
+test("a pass through one gateway does not cover another", async () => {
   const store = ledger();
-  const local = parseSpec("compatible:qwen3")!;
-  const at = (url: string) => config({ TUBER_COMPATIBLE_BASE_URL: url });
+  const at = (gateway: string) => config({ TUBER_CLOUDFLARE_GATEWAY: gateway });
 
-  await runChecks(at("http://192.168.1.20:11434/v1"), { model: model(), reasoning: undefined }, local, store);
+  await runChecks(at("tuber"), { model: model(), reasoning: "low" }, spec, store);
 
-  assert.equal(checkResult(at("http://192.168.1.20:11434/v1"), store, local), true);
-  assert.equal(checkResult(at("https://models.example.com/v1"), store, local), undefined);
+  assert.equal(checkResult(at("tuber"), store, spec), true);
+  assert.equal(checkResult(at("another"), store, spec), undefined);
 });
 
 test("a provider that does not answer leaves no verdict on the model", async () => {

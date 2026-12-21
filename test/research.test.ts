@@ -40,7 +40,7 @@ const NWS = "https://forecast.weather.gov/MapClick.php?lat=42.36&lon=-71.06";
 const GITHUB_STATUS = "https://www.githubstatus.com/";
 const NWS_HTML = fixture("research/nws-boston.html");
 const STATUS_HTML = fixture("research/githubstatus.html");
-const spec = parseSpec("anthropic:claude-opus-5-5")!;
+const spec = parseSpec("anthropic/claude-opus-5.5")!;
 
 const html = (title: string, ...paragraphs: string[]) => `<!doctype html><html><head><title>${title}</title></head><body><main>${paragraphs.map((text) => `<p>${text}</p>`).join("")}</main></body></html>`;
 const ATOM = `<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Rust Blog</title><entry><title>Announcing Rust 1.90.0</title><link href="https://blog.rust-lang.org/2026/12/11/Rust-1.90.0/"/><updated>2026-12-11T00:00:00Z</updated><summary>The Rust team has published a new release.</summary></entry></feed>`;
@@ -75,7 +75,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
   const settings = config({ TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000", ...env });
   const store = ledger();
   store.recordCheck(spec.id, checkKey(settings, spec), true, "2026-12-15T00:00:00Z");
-  store.recordCheck("google:gemini-3.8-flash", checkKey(settings, parseSpec("google:gemini-3.8-flash")!), true, "2026-12-15T00:00:00Z");
+  store.recordCheck("google/gemini-3.8-flash", checkKey(settings, parseSpec("google/gemini-3.8-flash")!), true, "2026-12-15T00:00:00Z");
   const chat = new FakeChat();
   const library = new Library();
   const clock = { at: NOW };
@@ -656,9 +656,9 @@ test("/new, or a change of provider, while a lookup waits drops its result: noth
     const sent = w.chat.sent.length;
 
     if (reset === "/new") await say(w, "/new");
-    else if (reset === "provider command") await say(w, "model google:gemini-3.8-flash");
+    else if (reset === "provider command") await say(w, "model google/gemini-3.8-flash");
     else {
-      w.store.setSetting("model", "google:gemini-3.8-flash");
+      w.store.setSetting("model", "google/gemini-3.8-flash");
       reconcileChat(w.settings, w.store);
     }
     const after = w.chat.sent.length;

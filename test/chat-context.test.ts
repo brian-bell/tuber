@@ -15,7 +15,7 @@ import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { Ledger, SNAPSHOT_KEEP } from "../src/ledger.js";
 import { renderBriefing, renderList } from "../src/briefings/render.js";
-import { CHECK_CASES, checkResult, suiteVersion } from "../src/model/checks.js";
+import { CHECK_CASES, checkKey, checkResult, suiteVersion } from "../src/model/checks.js";
 import { parseSpec } from "../src/model/providers.js";
 import type { ModelSpec } from "../src/model/providers.js";
 import { collect } from "../src/briefings/collect.js";
@@ -68,7 +68,7 @@ interface World {
 function world(): World {
   const dir = mkdtempSync(join(tmpdir(), "tuber-chat-"));
   const store = Ledger.open(dir);
-  for (const spec of ["anthropic:claude-opus-5-5", "anthropic:claude-sonnet-5-5", "openai:gpt-5.6-terra"]) store.recordCheck(spec, suiteVersion(), true, "2026-12-15T00:00:00Z");
+  for (const spec of ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "openai/gpt-5.6-terra"]) store.recordCheck(spec, checkKey(config(), parseSpec(spec)!), true, "2026-12-15T00:00:00Z");
   store.setSetting("briefings_seeded", "2026-12-23");
   for (const [name, title] of [["rustblog", "Rust blog"], ["langnews", "Language news"]] as const) {
     store.saveBriefing({ name, title, days: [3], time: "07:00", enabled: true, scope: "Rust language updates", sources: SOURCES });
@@ -101,7 +101,7 @@ function restart(w: World): void {
 
 // A bot over the world; a second one over the same world is a restart.
 function boot(w: World, env: NodeJS.ProcessEnv = {}): Bot {
-  const settings = config({ OPENAI_API_KEY: "sk-openai-test-000000", ...env });
+  const settings = config(env);
   return new Bot({
     config: settings,
     chat: w.chat,
@@ -362,11 +362,11 @@ test("nothing said under one provider reaches another, not even by switching bac
   const id = await brief(w, bot);
   await say(w, bot, "my sister is called Ottoline");
 
-  await say(w, bot, "model anthropic:claude-sonnet-5-5");
+  await say(w, bot, "model anthropic/claude-sonnet-5.5");
   await say(w, bot, "what did I tell you?");
   assert.match(lastChat(w), /Ottoline/);
 
-  assert.match(await say(w, bot, "model openai:gpt-5.6-terra"), /new conversation/);
+  assert.match(await say(w, bot, "model openai/gpt-5.6-terra"), /new conversation/);
   await say(w, bot, "what did I tell you?");
   assert.doesNotMatch(lastChat(w), /Ottoline/);
   // The briefing was written under the other provider, so a reply to it finds nothing here.
@@ -374,7 +374,7 @@ test("nothing said under one provider reaches another, not even by switching bac
   assert.doesNotMatch(lastChat(w), /Claim 1/);
   assert.match(lastChat(w), /no longer remembered/);
 
-  await say(w, bot, "model anthropic:claude-opus-5-5");
+  await say(w, bot, "model anthropic/claude-opus-5.5");
   bot = boot(w);
   await say(w, bot, "what did I tell you?");
   assert.doesNotMatch(lastChat(w), /Ottoline/);
@@ -409,7 +409,7 @@ test("a provider changed outside the chat starts a fresh conversation at the nex
   const w = world();
   await say(w, boot(w), "my sister is called Ottoline");
 
-  w.store.setSetting("model", "openai:gpt-5.6-terra");
+  w.store.setSetting("model", "openai/gpt-5.6-terra");
   await say(w, boot(w), "what did I tell you?");
 
   assert.doesNotMatch(lastChat(w), /Ottoline/);
@@ -554,7 +554,7 @@ test("the check set is versioned by the chat instructions, the routing policy an
 
 test("a pass recorded before the instructions or the routing changed is not a pass now", () => {
   const store = ledger();
-  const spec = parseSpec("anthropic:claude-opus-5-5")!;
+  const spec = parseSpec("anthropic/claude-opus-5.5")!;
   store.recordCheck(spec.id, suiteVersion(CHECK_CASES, "an older chat prompt"), true, "2026-12-15T00:00:00Z");
 
   assert.equal(checkResult(config(), store, spec), undefined);
@@ -651,8 +651,8 @@ test("a briefing is indexed for the provider it was made under, though the model
   const before = scopeOf(w, "anthropic");
   const sendMessage = w.chat.sendMessage.bind(w.chat);
   w.chat.sendMessage = async (...args: Parameters<typeof sendMessage>) => {
-    w.store.setSetting("model", "openai:gpt-5.6-terra");
-    reconcileChat(config({ OPENAI_API_KEY: "sk-openai-test-000000" }), w.store);
+    w.store.setSetting("model", "openai/gpt-5.6-terra");
+    reconcileChat(config(), w.store);
     return sendMessage(...args);
   };
 
@@ -666,14 +666,14 @@ test("a briefing is indexed for the provider it was made under, though the model
 // setting: the chat, setup, or the configured default or server.
 test("an A to B to A change, made outside any chat turn, still forgets what was kept under A", async () => {
   const w = world();
-  const settings = config({ OPENAI_API_KEY: "sk-openai-test-000000" });
+  const settings = config();
   await say(w, boot(w), "my sister is called Ottoline");
   const id = await brief(w, boot(w));
   const first = scopeOf(w, "anthropic");
 
-  w.store.setSetting("model", "openai:gpt-5.6-terra");
+  w.store.setSetting("model", "openai/gpt-5.6-terra");
   reconcileChat(settings, w.store);
-  w.store.setSetting("model", "anthropic:claude-opus-5-5");
+  w.store.setSetting("model", "anthropic/claude-opus-5.5");
   reconcileChat(settings, w.store);
   restart(w);
 
@@ -683,15 +683,19 @@ test("an A to B to A change, made outside any chat turn, still forgets what was 
   assert.match(lastChat(w), /no longer remembered/);
 });
 
-test("one compatible label is not one conversation: another server starts a fresh one", () => {
+// Intent: the plan's "memory follows the model's company and the gateway": a company change starts a
+// new conversation, a model change within one company does not, a gateway change does.
+test("one company's conversation is kept across its models and ended by another company or gateway", () => {
   const w = world();
-  const at = (url: string) => config({ TUBER_COMPATIBLE_BASE_URL: url });
-  const first = chatScope(at("http://192.168.1.20:11434/v1"), w.store, OWNER, "compatible");
+  const at = (gateway: string) => config({ TUBER_CLOUDFLARE_GATEWAY: gateway });
+  const first = chatScope(at("tuber"), w.store, OWNER, "anthropic");
 
-  assert.equal(chatScope(at("http://192.168.1.20:11434/v1"), w.store, OWNER, "compatible"), first);
-  const other = chatScope(at("https://models.example.com/v1"), w.store, OWNER, "compatible");
+  assert.equal(chatScope(at("tuber"), w.store, OWNER, parseSpec("anthropic/claude-sonnet-5.5")!.provider), first);
+  const other = chatScope(at("tuber"), w.store, OWNER, "openai");
   assert.notEqual(other, first);
-  assert.notEqual(chatScope(at("http://192.168.1.20:11434/v1"), w.store, OWNER, "compatible"), first);
+  const moved = chatScope(at("elsewhere"), w.store, OWNER, "openai");
+  assert.notEqual(moved, other);
+  assert.notEqual(chatScope(at("tuber"), w.store, OWNER, "openai"), moved);
 });
 
 // Intent: the approved disk choice limits retention to 24 hours, and /new clears the conversation.
@@ -959,12 +963,12 @@ test("in RAM mode a provider changed outside the chat, a /model switch and /new 
   await say(w, bot, "what did I tell you?");
   assert.match(lastChat(w), /Ottoline/);
 
-  w.store.setSetting("model", "openai:gpt-5.6-terra");
+  w.store.setSetting("model", "openai/gpt-5.6-terra");
   await say(w, bot, "what did I tell you?");
   assert.doesNotMatch(lastChat(w), /Ottoline/);
 
   await say(w, bot, "my cat is called Biscuit");
-  await say(w, bot, "model anthropic:claude-opus-5-5");
+  await say(w, bot, "model anthropic/claude-opus-5.5");
   await say(w, bot, "what did I tell you?");
   assert.doesNotMatch(lastChat(w), /Biscuit/);
 
@@ -1016,19 +1020,19 @@ test("what was forwarded or composed by an inline bot is answered but not kept",
 // Intent: the scope key's epoch means switching away and back never shows an index made in an earlier stay.
 test("a briefing indexed in one stay with a provider is not visible in the next stay with it", () => {
   const w = world();
-  const settings = config({ OPENAI_API_KEY: "sk-openai-test-000000" });
+  const settings = config();
   const move = (model: string) => {
     w.store.setSetting("model", model);
     reconcileChat(settings, w.store);
   };
-  move("anthropic:claude-opus-5-5");
-  move("openai:gpt-5.6-terra");
-  move("anthropic:claude-opus-5-5");
+  move("anthropic/claude-opus-5.5");
+  move("openai/gpt-5.6-terra");
+  move("anthropic/claude-opus-5.5");
   w.store.addSnapshot(snapshotOf({ provider: scopeOf(w, "anthropic") }));
   assert.equal(w.store.snapshots(OWNER, scopeOf(w, "anthropic"), "2000-01-01T00:00:00Z").length, 1);
 
-  move("openai:gpt-5.6-terra");
-  move("anthropic:claude-opus-5-5");
+  move("openai/gpt-5.6-terra");
+  move("anthropic/claude-opus-5.5");
 
   assert.equal(w.store.snapshots(OWNER, scopeOf(w, "anthropic"), "2000-01-01T00:00:00Z").length, 0);
 });
@@ -1088,7 +1092,7 @@ test("a question back is not answered after the provider changed between the que
   await brief(w, bot, "langnews");
   await say(w, bot, "what was in that digest?");
   assert.equal(chatCalls(w).length, 0);
-  w.store.setSetting("model", "openai:gpt-5.6-terra");
+  w.store.setSetting("model", "openai/gpt-5.6-terra");
 
   await say(w, bot, "the Rust one");
 

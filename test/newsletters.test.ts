@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { mailHeaders } from "../src/email.js";
-import { suiteVersion } from "../src/model/checks.js";
+import { checkKey } from "../src/model/checks.js";
+import { parseSpec } from "../src/model/providers.js";
 import { classify, editSenders, judgeWith, senders } from "../src/newsletters.js";
 import { config, ledger } from "./fakes.js";
 import { mail, newsletter, PARAGRAPH } from "./mail.js";
@@ -62,9 +63,9 @@ test("both lists start empty, are kept, edited by name and refuse an entry that 
 
 test("the model is told the sender and subject and nothing of the text", async () => {
   const kept = ledger();
-  kept.recordCheck("anthropic:claude-opus-5-5", suiteVersion(), true, "2026-12-15T00:00:00Z");
+  kept.recordCheck("anthropic/claude-opus-5.5", checkKey(config(), parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
   const model = new MockLanguageModelV4({ doGenerate: says("Newsletter.") });
-  const judge = judgeWith(config(), kept, "anthropic:claude-opus-5-5", () => ({ model, reasoning: "low" }));
+  const judge = judgeWith(config(), kept, "anthropic/claude-opus-5.5", () => ({ model, reasoning: "low" }));
 
   assert.equal(await judge!(mailHeaders(newsletter({ subject: "Spring sale" }))), "newsletter");
 
@@ -78,6 +79,6 @@ test("the model is told the sender and subject and nothing of the text", async (
 test("there is no judge without a key or a passed check", () => {
   const make = () => ({ model: new MockLanguageModelV4(), reasoning: "low" as const });
 
-  assert.equal(judgeWith(config(), ledger(), "anthropic:claude-opus-5-5", make), undefined);
-  assert.equal(judgeWith(config({ ANTHROPIC_API_KEY: "" }), ledger(), "anthropic:claude-opus-5-5", make), undefined);
+  assert.equal(judgeWith(config(), ledger(), "anthropic/claude-opus-5.5", make), undefined);
+  assert.equal(judgeWith(config({ ANTHROPIC_API_KEY: "" }), ledger(), "anthropic/claude-opus-5.5", make), undefined);
 });

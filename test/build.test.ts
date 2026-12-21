@@ -21,7 +21,8 @@ import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { Ledger } from "../src/ledger.js";
 import { checkExamples, loadSkills, SKILLS_DIR } from "../src/skills/registry.js";
-import { suiteVersion } from "../src/model/checks.js";
+import { checkKey } from "../src/model/checks.js";
+import { parseSpec } from "../src/model/providers.js";
 import { config, FakeChat, ledger as freshLedger, Library, OWNER } from "./fakes.js";
 import { startService, type Service } from "./skill-service.js";
 
@@ -378,7 +379,7 @@ test("a job running at a restart is stopped and told so, and a reopened service 
 
 test("the cursor is moved past a build update only after its job is saved, and an inline-bot message starts nothing", async () => {
   const { bot, chat, store, launched } = setup();
-  store.recordCheck("anthropic:claude-opus-5-5", suiteVersion(), true, "2026-12-15T00:00:00Z");
+  store.recordCheck("anthropic/claude-opus-5.5", checkKey(config(), parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
   const seen: number[] = [];
   const real = store.setSetting.bind(store);
   store.setSetting = (name, value) => {

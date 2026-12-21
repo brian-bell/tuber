@@ -95,6 +95,6 @@ export function judgeWith(
   modelFor: (spec: ModelSpec) => Model,
 ): ((headers: MailHeaders) => Promise<"newsletter" | "other">) | undefined {
   const spec = parseSpec(id);
-  if (!spec || !hasKey(config, spec.provider) || !checkResult(config, ledger, spec)) return undefined;
+  if (!spec || !hasKey(config) || !checkResult(config, ledger, spec)) return undefined;
   return (headers) => askModel(modelFor(spec), headers);
 }

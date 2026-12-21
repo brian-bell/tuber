@@ -19,7 +19,7 @@ import { fixture } from "./sources.js";
 // are answered meanwhile, and /new drops it.
 
 const NOW = Date.parse("2026-12-20T01:00:00.000Z");
-const spec = parseSpec("anthropic:claude-opus-5-5")!;
+const spec = parseSpec("anthropic/claude-opus-5.5")!;
 const NOT_TYPED = {
   forward_origin: { type: "user", date: 1797500000, sender_user: { id: 999, is_bot: false, first_name: "Ada" } },
   via_bot: { id: 1234, is_bot: true, first_name: "Quotes", username: "quotes_bot" },

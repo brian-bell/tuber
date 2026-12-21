@@ -1,20 +1,27 @@
-import { createAnthropic } from "@ai-sdk/anthropic";
-import { createGoogle } from "@ai-sdk/google";
-import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { createXai } from "@ai-sdk/xai";
 import type { LanguageModel } from "ai";
-import { isSecureUrl, type Config } from "../config.js";
+import type { Config } from "../config.js";
 
-export const PROVIDERS = ["anthropic", "openai", "google", "xai", "compatible"] as const;
-export type Provider = (typeof PROVIDERS)[number];
+// A provider is the company that makes the model: the part of a Cloudflare catalog id before
+// the slash. Every request goes through one Cloudflare AI Gateway, never to the company itself.
+export type Provider = string;
 
-const DEFAULT_MODELS: Partial<Record<Provider, string>> = {
-  anthropic: "claude-opus-5-5",
+const COMPANY = /^[a-z0-9][a-z0-9-]*$/;
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._@/-]*$/;
+
+// Each company's own default, for a setting that names only the company.
+const DEFAULT_MODELS: Record<string, string> = {
+  anthropic: "claude-opus-5.5",
   openai: "gpt-5.6-terra",
   google: "gemini-3.8-flash",
   xai: "grok-4.7",
 };
+// The companies offered by name alone, in the order status lists them.
+export const PROVIDERS = Object.keys(DEFAULT_MODELS);
+
+// How the gateway names a company in cf-aig-allowed-providers when it differs from the
+// company in the catalog id.
+const GATEWAY_PROVIDER: Record<string, string> = { google: "google-ai-studio" };
 
 export interface ModelSpec {
   provider: Provider;
@@ -22,53 +29,54 @@ export interface ModelSpec {
   id: string;
 }
 
+// A catalog id is company/model. An older setting, company:model with the model's version
+// dashed (anthropic:claude-opus-5-5), reads as its catalog id.
 export function parseSpec(spec: string): ModelSpec | null {
-  const colon = spec.indexOf(":");
-  const name = (colon < 0 ? spec : spec.slice(0, colon)).toLowerCase() as Provider;
-  if (!PROVIDERS.includes(name)) return null;
-  const model = colon < 0 ? DEFAULT_MODELS[name] : spec.slice(colon + 1);
-  return model ? { provider: name, model, id: `${name}:${model}` } : null;
+  const trimmed = spec.trim();
+  const slash = trimmed.indexOf("/");
+  const colon = trimmed.indexOf(":");
+  const legacy = slash < 0 && colon >= 0;
+  const cut = legacy ? colon : slash;
+  const provider = (cut < 0 ? trimmed : trimmed.slice(0, cut)).toLowerCase();
+  if (!COMPANY.test(provider)) return null;
+  let model = cut < 0 ? DEFAULT_MODELS[provider] : trimmed.slice(cut + 1);
+  if (legacy && model) model = model.replace(/(?<=\d)-(?=\d)/g, ".");
+  if (!model || !MODEL.test(model)) return null;
+  return { provider, model, id: `${provider}/${model}` };
 }
 
-export function hasKey(config: Config, provider: Provider): boolean {
-  // A compatible server on the owner's own network may want no key.
-  if (provider === "compatible") return Boolean(config.compatibleBaseUrl);
-  return Boolean(config.keys[provider]);
+export function hasKey(config: Config): boolean {
+  const { accountId, token } = config.cloudflare;
+  return Boolean(accountId && token);
 }
 
 export interface Model {
   model: Exclude<LanguageModel, string>;
-  // Not every compatible server accepts a reasoning setting.
-  reasoning: "low" | undefined;
+  reasoning: "low";
 }
 
-// Each provider is named directly: a bare model string would route through the
-// AI SDK's hosted gateway.
+// Sent on every model request: where it goes, and what the gateway may and may not do with it.
+// One attempt, so a failure is the model's own and no host of another company answers in its place;
+// no log of the words, so the gateway keeps the model, tokens, cost and time and not the message.
+export function gatewayHeaders(config: Config, spec: ModelSpec): Record<string, string> {
+  return {
+    "cf-aig-gateway-id": config.cloudflare.gatewayId,
+    "cf-aig-allowed-providers": GATEWAY_PROVIDER[spec.provider] ?? spec.provider,
+    "cf-aig-max-attempts": "1",
+    "cf-aig-collect-log-payload": "false",
+  };
+}
+
+export const gatewayBaseUrl = (accountId: string): string => `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1`;
+
 export function createModel(config: Config, spec: ModelSpec, fetchImpl?: typeof fetch): Model {
-  if (!hasKey(config, spec.provider)) throw new Error(`no key is set for ${spec.provider}`);
-  const common = fetchImpl ? { fetch: fetchImpl } : {};
-  const apiKey = config.keys[spec.provider]!;
-  switch (spec.provider) {
-    case "anthropic":
-      return { model: createAnthropic({ apiKey, ...common })(spec.model), reasoning: "low" };
-    case "openai":
-      return { model: createOpenAI({ apiKey, ...common })(spec.model), reasoning: "low" };
-    case "google":
-      return { model: createGoogle({ apiKey, ...common })(spec.model), reasoning: "low" };
-    case "xai":
-      return { model: createXai({ apiKey, ...common })(spec.model), reasoning: "low" };
-    case "compatible": {
-      // Checked here, not at load, so a bad address stops the model and not link imports.
-      if (apiKey && !isSecureUrl(config.compatibleBaseUrl!)) {
-        throw new Error("TUBER_COMPATIBLE_BASE_URL must be https to carry a key");
-      }
-      const provider = createOpenAICompatible({
-        name: "compatible",
-        baseURL: config.compatibleBaseUrl!,
-        ...(apiKey ? { apiKey } : {}),
-        ...common,
-      });
-      return { model: provider(spec.model), reasoning: undefined };
-    }
-  }
+  if (!hasKey(config)) throw new Error("no Cloudflare AI Gateway token is set");
+  const provider = createOpenAICompatible({
+    name: "cloudflare",
+    baseURL: gatewayBaseUrl(config.cloudflare.accountId!),
+    apiKey: config.cloudflare.token!,
+    headers: gatewayHeaders(config, spec),
+    ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  });
+  return { model: provider(spec.id), reasoning: "low" };
 }

@@ -135,7 +135,7 @@ export function parseCommand(text: string): Command {
     return { kind: "build", action: "start", ask };
   }
 
-  const model = /^\/?model(?:\s+(\S+:\S+|anthropic|openai|google|xai))?$/i.exec(trimmed);
+  const model = /^\/?model(?:\s+(\S+[:/]\S+|anthropic|openai|google|xai))?$/i.exec(trimmed);
   if (model) return { kind: "model", spec: model[1] };
 
   const deletion = /^\/?delete\s+(\S+)$/i.exec(trimmed);

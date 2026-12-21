@@ -10,7 +10,7 @@ import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { Ledger } from "../src/ledger.js";
-import { suiteVersion } from "../src/model/checks.js";
+import { checkKey } from "../src/model/checks.js";
 import { createModel, parseSpec } from "../src/model/providers.js";
 import { TRIAL_LIMIT, trialFetch } from "../src/trial.js";
 import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
@@ -19,7 +19,7 @@ import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
 // enforced limit on what it can spend and leaves everyday messages as they were.
 // The limit on model requests is this agent's; reading-lite caps imports by the day.
 
-const spec = parseSpec("anthropic:claude-opus-5-5")!;
+const spec = parseSpec("anthropic/claude-opus-5.5")!;
 const reserved = (store: Ledger) => Number(store.setting("trial_reserved") ?? 0);
 
 function spent(amount: number): Ledger {
@@ -46,10 +46,10 @@ const refused = () =>
 // Microdollars for a request of so many bytes that may answer with 1,000 tokens,
 // every byte counted as a token and 1,024 more.
 const TRIAL_COUNT = {
-  // $4.40 a million in, $22 out.
+  // $4.40 a million in, $22 out: a tenth over the list price, which covers Cloudflare's 5 percent fee.
   anthropic: (bytes: number) => Math.ceil((bytes + 1_024) * 4.4 + 1_000 * 22),
-  // $1.50 a million in, $7.50 out, for twice the 1,000 tokens.
-  google: (bytes: number) => Math.ceil((bytes + 1_024) * 1.5 + 2 * 1_000 * 7.5),
+  // $1.50 a million in, $7.50 out, for twice the 1,000 tokens, and 5 percent more for Cloudflare's fee.
+  google: (bytes: number) => Math.ceil((bytes + 1_024) * 1.5 * 1.05 + 2 * 1_000 * 7.5 * 1.05),
 };
 
 for (const [name, count] of Object.entries(TRIAL_COUNT)) {
@@ -60,7 +60,7 @@ for (const [name, count] of Object.entries(TRIAL_COUNT)) {
       sizes.push(Buffer.byteLength(String(init?.body)));
       return refused();
     };
-    const keyed = config({ ANTHROPIC_API_KEY: "anthropic-key-000000", GEMINI_API_KEY: "gemini-key-000000" });
+    const keyed = config();
     const ask = (store: Ledger) => {
       const { model } = createModel(keyed, other, trialFetch(store, true, other.id, send));
       return generateText({ model, prompt: "is my library connected?", maxOutputTokens: 1_000, maxRetries: 0 });
@@ -78,7 +78,7 @@ for (const [name, count] of Object.entries(TRIAL_COUNT)) {
 }
 
 test("a model the trial has no price for is not sent to", async () => {
-  const other = parseSpec("anthropic:claude-fable-5-2")!;
+  const other = parseSpec("anthropic/claude-fable-5.2")!;
   let sent = 0;
   const { model } = createModel(config(), other, trialFetch(spent(0), true, other.id, async () => ((sent += 1), refused())));
 
@@ -89,7 +89,7 @@ test("a model the trial has no price for is not sent to", async () => {
 test("a chat message is not sent to the model once the trial's limit is spent", async (t) => {
   const sent = counting(t, refused);
   const store = spent(TRIAL_LIMIT);
-  store.recordCheck(spec.id, suiteVersion(), true, "2026-12-15T00:00:00Z");
+  store.recordCheck(spec.id, checkKey(config(), parseSpec(spec.id)!), true, "2026-12-15T00:00:00Z");
   const settings = config({ TUBER_TRIAL: "on" });
   const library = new Library();
   const chat = new FakeChat();
@@ -126,7 +126,8 @@ test("the check command keeps to a trial's limit, and only ending the trial clea
       env: {
         PATH: process.env.PATH,
         TUBER_STATE_DIR: state,
-        ANTHROPIC_API_KEY: "anthropic-key-000000",
+        CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+        TUBER_CLOUDFLARE_AI_TOKEN: "cf-gateway-000000",
         ...(trial ? { TUBER_TRIAL: "on" } : {}),
       },
       encoding: "utf8",
@@ -140,7 +141,7 @@ test("the check command keeps to a trial's limit, and only ending the trial clea
   assert.equal(check.status, 1);
   assert.doesNotMatch(check.stderr, /DISPATCHED/);
   assert.match(check.stdout, /spending limit/);
-  assert.match(run("status", true).stdout, /\$1\.20 of \$1\.20/);
+  assert.match(run("status", true).stdout, /\$1\.25 of \$1\.25/);
   assert.doesNotMatch(run("status", false).stdout, /trial limit/);
-  assert.match(run("status", true).stdout, /\$0\.00 of \$1\.20/);
+  assert.match(run("status", true).stdout, /\$0\.00 of \$1\.25/);
 });

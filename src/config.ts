@@ -1,7 +1,8 @@
 import { registerSecret } from "./log.js";
 import { PLAYLIST_TITLE } from "./videos.js";
 
-export const DEFAULT_MODEL = "anthropic:claude-opus-5-5";
+export const DEFAULT_MODEL = "anthropic/claude-opus-5.5";
+export const DEFAULT_GATEWAY = "tuber";
 export const DEFAULT_READINGLITE_URL = "https://readinglite.ai";
 export const DEFAULT_TELEGRAM_URL = "https://api.telegram.org";
 // Few public instances still answer their API; this one did in December 2026.
@@ -17,8 +18,8 @@ export interface Config {
   telegramOwnerId: number | undefined;
   telegramUrl: string;
   defaultModel: string;
-  keys: Partial<Record<"anthropic" | "openai" | "google" | "xai" | "compatible", string>>;
-  compatibleBaseUrl: string | undefined;
+  // The one way to a model: a Cloudflare AI Gateway, by account, gateway name and a token scoped to it.
+  cloudflare: { accountId: string | undefined; gatewayId: string; token: string | undefined };
   // The owner's Google sign-in: see google.ts.
   google: { clientId: string | undefined; clientSecret: string | undefined; refreshToken: string | undefined };
   stateDir: string;
@@ -90,6 +91,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const owner = read("TUBER_TELEGRAM_OWNER_ID");
   if (owner && !/^\d+$/.test(owner)) throw new Error("TUBER_TELEGRAM_OWNER_ID must be a number");
 
+  const account = read("CLOUDFLARE_ACCOUNT_ID");
+  const gateway = read("TUBER_CLOUDFLARE_GATEWAY");
+  // Both go into the request's address, so a malformed value is refused rather than sent.
+  if (account && !/^[a-f0-9]{32}$/i.test(account)) throw new Error("CLOUDFLARE_ACCOUNT_ID must be the 32 hexadecimal characters of the account ID");
+  if (gateway && !/^[a-z0-9][a-z0-9_-]*$/i.test(gateway)) throw new Error("TUBER_CLOUDFLARE_GATEWAY must be a gateway name");
+
   const trial = read("TUBER_TRIAL");
   // Refused rather than read as off: a mistyped value must not spend freely.
   if (trial && trial !== "on") throw new Error("TUBER_TRIAL must be on, or not set");
@@ -122,14 +129,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     telegramOwnerId: owner ? Number(owner) : undefined,
     telegramUrl: secureUrl("TUBER_TELEGRAM_URL", read("TUBER_TELEGRAM_URL") ?? DEFAULT_TELEGRAM_URL),
     defaultModel: read("TUBER_MODEL") ?? DEFAULT_MODEL,
-    keys: {
-      anthropic: read("ANTHROPIC_API_KEY"),
-      openai: read("OPENAI_API_KEY"),
-      google: read("GOOGLE_GENERATIVE_AI_API_KEY") ?? read("GEMINI_API_KEY"),
-      xai: read("XAI_API_KEY"),
-      compatible: read("TUBER_COMPATIBLE_API_KEY"),
+    cloudflare: {
+      accountId: account,
+      gatewayId: gateway ?? DEFAULT_GATEWAY,
+      token: read("TUBER_CLOUDFLARE_AI_TOKEN"),
     },
-    compatibleBaseUrl: read("TUBER_COMPATIBLE_BASE_URL"),
     google: {
       clientId: read("TUBER_GOOGLE_CLIENT_ID"),
       clientSecret: read("TUBER_GOOGLE_CLIENT_SECRET"),
@@ -164,7 +168,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     publishPermitKey: read("TUBER_PUBLISH_PERMIT_KEY"),
   };
   const { clientSecret, refreshToken } = config.google;
-  for (const value of [config.readingLiteToken, config.telegramToken, config.publishPermitKey, config.braveKey, ...Object.values(config.keys), clientSecret, refreshToken]) {
+  for (const value of [config.readingLiteToken, config.telegramToken, config.publishPermitKey, config.braveKey, config.cloudflare.token, clientSecret, refreshToken]) {
     registerSecret(value);
   }
   return config;
