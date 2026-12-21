@@ -1754,7 +1754,7 @@ test("a slow lookup's answer is receipted as a late send under its own update, a
       "tuber_chat event=received route=free",
       "tuber_chat event=answer route=lookup",
       "tuber_chat event=send result=accepted timing=immediate",
-      "tuber_chat event=lookup result=answered opened=1 failed=0 slow=0",
+      "tuber_chat event=lookup result=answered opened=1 failed=0 slow=0 plain=0 browser=1",
       "tuber_chat event=send result=accepted timing=late",
       "tuber_chat event=end result=replied replies=2 failed=0",
     ],
@@ -1776,7 +1776,7 @@ test("a slow lookup's answer is receipted as a late send under its own update, a
     await dropped.bot.idle();
   });
   const mine = receipts(quiet).filter((line) => line.includes(` update=${question.update_id}`)).map((line) => line.replace(/ update=\d+/, ""));
-  assert.deepEqual(mine, ["tuber_chat event=received route=free", "tuber_chat event=answer route=lookup", "tuber_chat event=send result=accepted timing=immediate", "tuber_chat event=lookup result=dropped opened=0 failed=0 slow=0", "tuber_chat event=end result=replied replies=1 failed=0"]);
+  assert.deepEqual(mine, ["tuber_chat event=received route=free", "tuber_chat event=answer route=lookup", "tuber_chat event=send result=accepted timing=immediate", "tuber_chat event=lookup result=dropped opened=0 failed=0 slow=0 plain=0 browser=0", "tuber_chat event=end result=replied replies=1 failed=0"]);
   assert.doesNotMatch(receipts(quiet).join("\n"), /Boston|weather|forecast\.weather\.gov/);
 });
 
@@ -1802,19 +1802,21 @@ test("each message that reaches the model is receipted as chat, tools or lookup,
   assert.deepEqual(await scenario((w) => (w.attempt.tool = "status"), "what's the latest iPhone?"), ["event=answer route=tools"]);
   assert.deepEqual(
     await scenario((w) => (w.reader.answer = (evidence) => answers(claim("Boston Logan is Fair at 44°F.", idOf(evidence, "44°F"), idOf(evidence, "Last update")))), ask),
-    lookup("result=answered opened=1 failed=0 slow=0"),
+    lookup("result=answered opened=1 failed=0 slow=0 plain=0 browser=1"),
   );
-  assert.deepEqual(await scenario(() => {}, ask), lookup("result=unanswered opened=1 failed=0 slow=0"));
-  assert.deepEqual(await scenario((w) => w.pages.delete(NWS), ask), lookup("result=no_pages opened=0 failed=1 slow=0"));
-  assert.deepEqual(await scenario((w) => w.pages.set(NWS, () => new Promise<Page>(() => {})), ask, { pageMs: 50 }), lookup("result=no_pages opened=0 failed=1 slow=1"));
-  assert.deepEqual(await scenario((w) => (w.results.next = () => []), ask), lookup("result=no_results opened=0 failed=0 slow=0"));
+  assert.deepEqual(await scenario(() => {}, ask), lookup("result=unanswered opened=1 failed=0 slow=0 plain=0 browser=1"));
+  // TUBE-111: the receipt says how many opened pages the service read by a plain request; the rest are the browser's.
+  assert.deepEqual(await scenario((w) => w.pages.set(NWS, { ...pageAt(NWS, NWS_HTML), how: "plain" }), ask), lookup("result=unanswered opened=1 failed=0 slow=0 plain=1 browser=0"));
+  assert.deepEqual(await scenario((w) => w.pages.delete(NWS), ask), lookup("result=no_pages opened=0 failed=1 slow=0 plain=0 browser=0"));
+  assert.deepEqual(await scenario((w) => w.pages.set(NWS, () => new Promise<Page>(() => {})), ask, { pageMs: 50 }), lookup("result=no_pages opened=0 failed=1 slow=1 plain=0 browser=0"));
+  assert.deepEqual(await scenario((w) => (w.results.next = () => []), ask), lookup("result=no_results opened=0 failed=0 slow=0 plain=0 browser=0"));
   assert.deepEqual(await scenario(() => {}, "what's the weather in Boston for ada@example.com right now?"), ["event=answer route=chat"]);
-  assert.deepEqual(await scenario((w) => (w.results.next = () => new SearchError("the search provider says its limit is used up")), ask), lookup("result=search_failed opened=0 failed=0 slow=0"));
+  assert.deepEqual(await scenario((w) => (w.results.next = () => new SearchError("the search provider says its limit is used up")), ask), lookup("result=search_failed opened=0 failed=0 slow=0 plain=0 browser=0"));
   assert.deepEqual(
     await scenario((w) => {
       for (let i = 0; i < 900; i++) w.store.reserveSearch(NOW - 5 * 86_400_000 + i, 900, RESEARCH_LIMITS.windowMs);
     }, ask),
-    lookup("result=limit opened=0 failed=0 slow=0"),
+    lookup("result=limit opened=0 failed=0 slow=0 plain=0 browser=0"),
   );
-  assert.deepEqual(await scenario((w) => (w.results.next = () => new Promise(() => {})), ask, { deadlineMs: 25 }), lookup("result=deadline opened=0 failed=0 slow=0"));
+  assert.deepEqual(await scenario((w) => (w.results.next = () => new Promise(() => {})), ask, { deadlineMs: 25 }), lookup("result=deadline opened=0 failed=0 slow=0 plain=0 browser=0"));
 });

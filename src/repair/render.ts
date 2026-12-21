@@ -4,8 +4,7 @@ import { publicRequestGuard } from "../research/guard.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
 import { startPublicProxy } from "../research/proxy.js";
 import type { Page } from "./browser.js";
-
-const MAX_BODY_BYTES = 5 * 1024 * 1024;
+import { MAX_BODY_BYTES, readPlain } from "./plain.js";
 
 // How long the render still has, from its start. Undefined outside public-only mode, which waits as it always did.
 type Left = () => number | undefined;
@@ -40,9 +39,13 @@ export interface RenderOptions {
   startProxy?: typeof startPublicProxy;
   // Public-only mode takes the page as it stands this long after the render starts; the limit unless a test sets it.
   budgetMs?: number;
+  // Public-only mode tries a plain request first, this long; a test sets it.
+  plainMs?: number;
+  // A certificate authority the plain request trusts, for a test's own page.
+  plainCa?: string;
 }
 
-export async function render(address: string, executablePath: string, { publicOnly = false, signal, resolve = resolveAll, launch = (options) => chromium.launch(options), startProxy = startPublicProxy, budgetMs = RESEARCH_LIMITS.renderBudgetMs }: RenderOptions = {}): Promise<Page> {
+export async function render(address: string, executablePath: string, { publicOnly = false, signal, resolve = resolveAll, launch = (options) => chromium.launch(options), startProxy = startPublicProxy, budgetMs = RESEARCH_LIMITS.renderBudgetMs, plainMs = RESEARCH_LIMITS.plainMs, plainCa }: RenderOptions = {}): Promise<Page> {
   const url = new URL(address);
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("not a web link");
   if (publicOnly && url.protocol !== "https:") throw new Error("only https addresses are opened here");
@@ -61,6 +64,9 @@ export async function render(address: string, executablePath: string, { publicOn
   };
   signal?.addEventListener("abort", stop, { once: true });
   try {
+    // The time the plain request takes is part of the render's budget, so a page it cannot read has less left for the browser.
+    const plain = proxy && plainMs > 0 ? await readPlain(address, proxy.port, { signal, limitMs: Math.min(plainMs, left() ?? plainMs), ...(plainCa ? { ca: plainCa } : {}) }) : undefined;
+    if (plain) return plain;
     const starting = launch({
       executablePath,
       chromiumSandbox: true,
@@ -111,7 +117,7 @@ export async function render(address: string, executablePath: string, { publicOn
     // A page is read as it stands after its scripts ran; anything else as sent.
     const body = contentType === "text/html" || contentType === "application/xhtml+xml" ? await content(page, left) : await last.text();
     if (Buffer.byteLength(body) > MAX_BODY_BYTES) throw new Error("the page is too large");
-    return { status: last.status(), url: page.url(), contentType, body };
+    return { status: last.status(), url: page.url(), contentType, body, ...(publicOnly ? { how: "browser" as const } : {}) };
   } catch (err) {
     if (signal?.aborted) throw signal.reason;
     throw err;

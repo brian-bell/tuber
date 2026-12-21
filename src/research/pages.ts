@@ -14,6 +14,8 @@ export interface OpenedPage {
   // An ISO day or time the page gives for itself; absent when it gives none, which is not "today".
   published?: string;
   retrievedAt: number;
+  // Whether the page came from a plain request or from the browser, when the service says.
+  how?: "plain" | "browser";
   passages: string[];
   links?: { url: string; label: string }[];
 }
@@ -194,7 +196,7 @@ export async function openPage(fetchPage: Fetch, resolve: ProbeDeps["resolve"], 
     } else if (!TEXT.has(page.contentType)) return { failed: "it is not a web page" };
     else read = page.contentType === "text/plain" ? { title: "", passages: page.body.split("\n").map(clean).filter((line) => line.length >= MIN_PASSAGE).slice(0, MAX_PASSAGES) } : readHtml(page.body, retrievedAt, page.url);
     if (read.passages.length === 0) return { failed: "it had no readable text" };
-    return { page: { url: page.url, retrievedAt, ...read } };
+    return { page: { url: page.url, retrievedAt, ...(page.how ? { how: page.how } : {}), ...read } };
   } catch (err) {
     if (signal.aborted) throw err;
     return { failed: err instanceof Error ? err.message.split("\n")[0]!.slice(0, 160) : "it could not be opened" };

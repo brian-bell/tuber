@@ -1028,7 +1028,7 @@ journalctl -u 'tuber.service' --since '30 minutes ago' --grep '^tuber_chat '
   `replayed_ended`, `queue_full`, `pilot_used`, `pilot_expired`, `cancelled`,
   `cancel_unknown`, `cancel_ended` or `error`.
 - `event=answer route=chat|tools|lookup` says where a message that reached the model went.
-- `event=lookup result=… opened=N failed=N slow=N` says how a lookup ended: `answered`, `unanswered` (pages opened
+- `event=lookup result=… opened=N failed=N slow=N plain=N browser=N` says how a lookup ended: `answered`, `unanswered` (pages opened
   but nothing the reader could state), `no_pages`, `no_results`, `refused`, `limit`, `search_failed`, `deadline`
   or `dropped`; the counts are pages opened, pages that failed, and pages that were still loading when their time ran out.
 - `event=cursor result=advanced` says the saved cursor passed the update.
@@ -1037,8 +1037,12 @@ journalctl -u 'tuber.service' --since '30 minutes ago' --grep '^tuber_chat '
 - `event=end result=replied|send_failed|no_reply replies=N failed=N` closes the update
   when its handling and any slow answer it started are over.
 
-The public-only browser reads a page as it stands 6.5 seconds after it starts, so a page that never stops loading
-is read from what has loaded inside the lookup's 8-second page limit; repair and briefing reads still wait for the page to settle.
+The public-only service first reads a page with a plain request through its own public proxy (up to 3 seconds, at most 3
+redirects, each judged public, 5 MB, no cookies) and uses it when the text is in the answer; only a page that fails that,
+answers an error, is not text or looks like a shell for scripts goes on to Chromium. Chromium reads a page as it stands
+6.5 seconds after the service starts, so a page that never stops loading is read from what has loaded inside the lookup's
+8-second page limit; repair and briefing reads still wait for the page to settle. The lookup receipt's `plain=N browser=N`
+counts the opened pages read each way.
 
 No sender or chat id, name, message text, link, prompt, secret or error text is written.
 An update with `received` and no `end` was still running or the service stopped first.
