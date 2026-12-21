@@ -479,11 +479,10 @@ test("a typed lookup holds the browser against routines while it runs and lets g
   w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
   w.reader.hold = true;
   await say(w, "what does the GitHub status site say?");
-  assert.equal(w.store.holdWeb("routine", NOW, 240_000), undefined);
-  assert.equal(w.store.webHolder(NOW), "chat");
+  assert.deepEqual(w.store.holdWeb("routine", NOW, 240_000), { blocker: "chat" });
   await say(w, "/new");
   await w.bot.idle();
-  assert.ok(w.store.holdWeb("routine", NOW, 240_000));
+  assert.ok("token" in w.store.holdWeb("routine", NOW, 240_000));
 });
 
 test("a typed lookup that arrives while a routine's web run holds the browser waits for it, beside the queue, and then runs", async () => {
@@ -497,9 +496,34 @@ test("a typed lookup that arrives while a routine's web run holds the browser wa
   await say(w, "/status");
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.equal(w.chat.sent.some((message) => /\[1\]/.test(message.text)), false, "no answer while the routine holds the browser");
-  w.store.releaseWeb("routine", routine);
+  w.store.releaseWeb("routine", "token" in routine ? routine.token : "");
   await w.bot.idle();
   assert.ok(w.chat.sent.some((message) => /\[1\]|retrieved/.test(message.text)), w.chat.texts.at(-1));
+});
+
+test("a lookup cancelled while it waits for a routine reserves no search and opens nothing, and its wait does not use up its own deadline", async () => {
+  const cancelled = world();
+  const routine = cancelled.store.holdWeb("routine", NOW, 240_000);
+  cancelled.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  cancelled.results.next = () => [result(GITHUB_STATUS)];
+  cancelled.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  await say(cancelled, "what does the GitHub status site say?");
+  await say(cancelled, "/new");
+  cancelled.store.releaseWeb("routine", "token" in routine ? routine.token : "");
+  await cancelled.bot.idle();
+  assert.deepEqual([cancelled.searched, cancelled.opened, cancelled.store.searchesUsed(NOW, RESEARCH_LIMITS.windowMs)], [[], [], 0]);
+
+  // A 400 ms deadline is shorter than the 700 ms the routine holds the browser, yet the answer comes.
+  const waited = world({}, { deadlineMs: 400 });
+  const other = waited.store.holdWeb("routine", NOW, 240_000);
+  waited.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  waited.results.next = () => [result(GITHUB_STATUS)];
+  waited.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  await say(waited, "what does the GitHub status site say?");
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  waited.store.releaseWeb("routine", "token" in other ? other.token : "");
+  await waited.bot.idle();
+  assert.ok(waited.chat.sent.some((message) => /\[1\]|retrieved/.test(message.text)), waited.chat.texts.at(-1));
 });
 
 test("a question about the weather is searched with its own public words, the page is read, and the answer links its source with when it was fetched", async () => {

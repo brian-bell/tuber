@@ -42,8 +42,7 @@ const line = (text: string): WebResult => ({ text, line: true, note: "not looked
 // and a scheduled start can wait for the next poll.
 export class Deferred extends Error {
   readonly blocker: "chat" | "routine";
-  constructor(ledger: Ledger, now: number) {
-    const blocker = ledger.webHolder(now);
+  constructor(blocker: "chat" | "routine") {
     super(blocker === "chat" ? "a lookup of the owner's is in progress" : "another routine's lookup is in progress");
     this.blocker = blocker;
   }
@@ -64,7 +63,9 @@ const NOT_OPEN = /\b(?:don'?t|do not|never|without|no need to)\b[^.?!]*\b(?:open
 export function pageAsked(prompt: string): string | undefined {
   const link = extractUrls(prompt)[0];
   if (!link) return undefined;
-  const beside = prompt.replace(link, " ").replace(/\s+/g, " ").trim();
+  // Only the sentence that holds the link can ask about it: another sentence's question is about something else.
+  const sentence = prompt.split(/(?<=[.?!])\s+/).find((one) => one.includes(link)) ?? prompt;
+  const beside = sentence.replace(link, " ").replace(/\s+/g, " ").trim();
   return PAGE_ASK.test(beside) && !REMINDER.test(beside) && !NOT_OPEN.test(beside) ? link : undefined;
 }
 const asksToLook = (prompt: string): boolean => asksForCurrent(prompt) || EXPLICIT.test(prompt) || pageAsked(prompt) !== undefined;
@@ -84,14 +85,14 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     const asked = publicTopic(topic30);
     if ("refused" in asked) return line(`The ${name} routine was not looked up: ${asked.refused}`);
     const held = ledger.holdWeb("routine", live(), HOLD_MS);
-    if (!held) throw new Deferred(ledger, live());
+    if ("blocker" in held) throw new Deferred(held.blocker);
     try {
       const out = await lastThirtyDays({ ...web.last30, now: live, totalMs: LAST30_LIMITS.totalMs }, asked.query, AbortSignal.timeout(LAST30_LIMITS.totalMs));
       return { text: out.text, line: false, note: out.answered ? NOTE_CHECKED : NOTE_UNCHECKED, facts: out.facts };
     } catch (err) {
       return line(`The ${name} routine's 30-day look-up failed: ${errorText(err)}.`);
     } finally {
-      ledger.releaseWeb("routine", held);
+      ledger.releaseWeb("routine", held.token);
     }
   }
   if (web.searchBlocked || !web.choose || !web.lookup) return cannot(web.searchBlocked ?? "search is not set up");
@@ -121,7 +122,7 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     request = { text: prompt, question: prompt, query: proposed.query };
   }
   const held = ledger.holdWeb("routine", live(), HOLD_MS);
-  if (!held) throw new Deferred(ledger, live());
+  if ("blocker" in held) throw new Deferred(held.blocker);
   try {
     const out = await research(
       {
@@ -142,6 +143,6 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
   } catch (err) {
     return line(`The ${name} routine's look-up failed: ${errorText(err)}.`);
   } finally {
-    ledger.releaseWeb("routine", held);
+    ledger.releaseWeb("routine", held.token);
   }
 }

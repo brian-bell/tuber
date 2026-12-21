@@ -255,33 +255,37 @@ test("a lookup that was refused or found nothing is recorded as not checked, and
   assert.match(good.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.note ?? "", /every statement checked/);
 });
 
-test("an answer longer than one Telegram message is cut to one that stands alone: its cited link and sources stay, and the one sent id is the one indexed", async () => {
-  // Decision of the captain on the multipart card: the first message is a complete reply, so a failed later part cannot leave only headings.
+test("an answer whose first statement alone is longer than one Telegram message sends one short notice, never a cut statement", async () => {
+  // Decision of the captain on the multipart card: the first message is a complete reply, so no later part exists to fail.
   const w = world({}, THIRTY);
   longLead.text = "Home Assistant keeps shipping careful fixes for the people who run it at home. ".repeat(70);
   await runIt(w);
   longLead.text = "";
   assert.equal(w.chat.sent.length, 1);
   const message = w.chat.sent[0]!;
-  assert.ok(message.text.length <= 4096, `${message.text.length} characters`);
-  assert.match(message.text, /^Weather — /);
-  assert.match(message.text, /Home Assistant 2026\.12\.2, a critical security update, came out in December\./);
-  assert.ok(message.text.includes("critical-security-update-in-home-assistant-2026-12-2"), message.text.slice(-700));
-  assert.match(message.text, /Read 12 Reddit, 12 Hacker News, 10 GitHub, 10 news, 10 YouTube items\.\s*Polymarket had nothing\.$/);
+  assert.match(message.text, /^Weather — [^\n]+\n\nThe checked answer was too long to send in one message, so I sent none of it\.$/);
+  assert.doesNotMatch(message.text, /…|keeps shipping/);
   assert.deepEqual(w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.ids, [message.messageId]);
 });
 
-test("a shorter answer is sent as written, and statements are left out whole, from the end, with a line saying so", () => {
+test("a shorter answer is sent as written; a long public answer leaves out whole statements from the end, with only the sources the kept ones cite", () => {
   const head = "Weather — Fri, Dec 18";
-  const text = ["Lead sentence.", "  https://example.org/lead", "", `• one ${"a".repeat(80)}`, "  https://example.org/1", `• two ${"b".repeat(80)}`, "  https://example.org/2", "", "Sources: three pages"].join("\n");
+  const claim = (n: number) => `Claim ${n} is stated here with its figure ${n}0 [${n}]. ${"x".repeat(90)}`;
+  const source = (n: number) => `[${n}] Page ${n} — https://example.org/page-${n}`;
+  const text = ["Last 30 days: topic", "", claim(1), claim(2), claim(3), "", "Sources:", source(1), source(2), source(3)].join("\n");
   assert.equal(fitOneMessage(head, text, 4096), `${head}\n\n${text}`);
-  const cut = fitOneMessage(head, text, 260);
-  assert.ok(cut.length <= 260, cut);
-  assert.match(cut, /Lead sentence\.\n  https:\/\/example\.org\/lead/);
-  assert.doesNotMatch(cut, /bbbb|example\.org\/2/);
-  assert.match(cut, /one a+\n  https:\/\/example\.org\/1/);
-  assert.match(cut, /1 more statement was left out to fit one message\./);
-  assert.match(cut, /Sources: three pages$/);
+  const cut = fitOneMessage(head, text, 330);
+  assert.ok(cut.length <= 330, cut);
+  assert.match(cut, /^Weather — Fri, Dec 18\n\nLast 30 days: topic\n\nClaim 1 is stated here with its figure 10 \[1\]\. x{90}\n/);
+  assert.doesNotMatch(cut, /Claim 3|page-3/);
+  assert.match(cut, /\d more statements? (?:was|were) left out to fit one message\./);
+  assert.match(cut, /\[1\] Page 1 — https:\/\/example\.org\/page-1/);
+  assert.equal(fitOneMessage(head, text, 120), `${head}\n\nThe checked answer was too long to send in one message, so I sent none of it.`);
+  // A list answer's bare address stays with its entry.
+  const list = ["Last 30 days: topic", "", "Why. Newest items:", "", "Dec 1 · News · Item A", "https://example.org/a", `Dec 2 · News · Item B ${"y".repeat(100)}`, "https://example.org/b", "", "Read 3 items."].join("\n");
+  const shorter = fitOneMessage(head, list, 200);
+  assert.doesNotMatch(shorter, /Item B|example\.org\/b/);
+  assert.match(shorter, /Item A\nhttps:\/\/example\.org\/a/);
 });
 
 test("a run that began before the owner deleted or edited its routine does not bring back its history or undo the edit", async () => {
@@ -301,8 +305,29 @@ test("a run that began before the owner deleted or edited its routine does not b
     const log = w.store.briefingLog("weather", "2026-12-01T00:00:00Z");
     const held = w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z");
     if (change === "delete") assert.deepEqual([log.length, held.length, w.store.briefings().some((def) => def.name === "weather")], [0, 0, false]);
-    else assert.deepEqual([log.length, w.store.briefings().find((def) => def.name === "weather")!.title], [1, "Edited"]);
+    else assert.deepEqual([log.length, w.store.briefings().find((def) => def.name === "weather")!.title], [0, "Edited"]);
   }
+});
+
+test("a one-off routine replaced while its run is in progress is neither marked sent nor switched off by the run it replaced", async () => {
+  const w = world();
+  w.store.saveBriefing({ ...w.store.briefings().find((def) => def.name === "weather")!, date: "2026-12-18" });
+  const original = w.deps.web!.lookup!;
+  w.deps.web!.lookup = {
+    ...original,
+    search: async (query, signal) => {
+      w.store.deleteBriefing("weather");
+      w.store.saveBriefing(newBriefing({ name: "weather", title: "Weather again", days: [5], time: "15:00", date: "2026-12-18", prompt: "Remind me to bring an umbrella", sources: [], today: "2026-12-18" }));
+      return original.search(query, signal);
+    },
+  };
+  await runIt(w);
+  assert.equal(w.chat.sent.length, 1);
+  const replacement = w.store.briefings().find((def) => def.name === "weather")!;
+  assert.equal(replacement.title, "Weather again");
+  assert.equal(replacement.enabled, true);
+  assert.notEqual(w.store.slot("weather", "2026-12-18")?.state, "sent");
+  assert.equal(w.store.briefingLog("weather", "2026-12-01T00:00:00Z").length, 0);
 });
 
 test("the live clock stamps the search, and the page's retrieval time in the answer is the moment it was opened", async () => {
@@ -325,7 +350,7 @@ test("only what code wrote from the run is kept for later questions: no sentence
 });
 
 test("a link mentioned in a reminder, or one the prompt says not to open, is not opened", async () => {
-  for (const prompt of ["Remind me to read https://example.org/long-article this weekend", "Remind me about https://example.org/x but do not open it", "Can you remind me to read https://example.org/guide this weekend?", "What is on my list? Remind me to read https://example.org/guide this weekend"]) {
+  for (const prompt of ["Remind me to read https://example.org/long-article this weekend", "Remind me about https://example.org/x but do not open it", "Can you remind me to read https://example.org/guide this weekend?", "What is on my list? Remind me to read https://example.org/guide this weekend", "What time does the Louvre open today? My notes are at https://example.org/guide"]) {
     const w = world({}, prompt);
     w.deps.web!.choose = async () => ({ look: false, words: "" });
     await runIt(w);
@@ -344,32 +369,35 @@ test("chat comes first: a routine's web run waits while a question is being look
   assert.deepEqual([w.chat.sent.length, w.searched], [0, []]);
   assert.equal(w.store.slot("weather", "2026-12-18")?.attempts, 0);
   assert.equal(w.store.slot("weather", "2026-12-18")?.state, "trying");
-  w.store.releaseWeb("chat", chatHold);
+  w.store.releaseWeb("chat", chatHold.token);
   await runIt(w);
   assert.equal(w.chat.sent.length, 1);
   assert.equal(w.store.slot("weather", "2026-12-18")?.state, "sent");
   // The routine's own hold is let go when it ends, so the next run is not kept waiting.
-  assert.ok(w.store.holdWeb("routine", FRIDAY.getTime(), 1000));
+  assert.ok("token" in w.store.holdWeb("routine", FRIDAY.getTime(), 1000));
 });
 
 test("a second routine waits for the first, a question typed in chat takes the place, and a hold is let go only by the run that took it", () => {
   const store = ledger();
   const at = FRIDAY.getTime();
   const first = store.holdWeb("routine", at, 240_000);
-  assert.ok(first);
-  assert.equal(store.holdWeb("routine", at + 1, 240_000), undefined);
-  assert.equal(store.webHolder(at + 1), "routine");
-  store.releaseWeb("routine", first);
+  assert.ok("token" in first);
+  assert.deepEqual(store.holdWeb("routine", at + 1, 240_000), { blocker: "routine" });
+  store.releaseWeb("routine", first.token);
   const older = store.holdWeb("chat", at + 1, 240_000);
-  assert.equal(store.webHolder(at + 2), "chat");
+  assert.deepEqual(store.holdWeb("routine", at + 2, 240_000), { blocker: "chat" });
   // A newer question's hold, made while the older one was still ending, is not cleared by the older one's release.
   const newer = store.holdWeb("chat", at + 2, 240_000);
-  store.releaseWeb("chat", older);
-  assert.equal(store.holdWeb("routine", at + 3, 240_000), undefined);
-  store.releaseWeb("chat", newer);
-  assert.ok(store.holdWeb("routine", at + 4, 240_000));
-  // A hold whose process died lapses.
-  assert.ok(store.holdWeb("routine", at + 241_000, 240_000));
+  store.releaseWeb("chat", older.token);
+  assert.deepEqual(store.holdWeb("routine", at + 3, 240_000), { blocker: "chat" });
+  store.releaseWeb("chat", newer.token);
+  const later = store.holdWeb("routine", at + 4, 240_000);
+  assert.ok("token" in later);
+  // A hold whose process died lapses, and its late release does not clear the hold that replaced it.
+  const replaced = store.holdWeb("routine", at + 241_000, 240_000);
+  assert.ok("token" in replaced);
+  store.releaseWeb("routine", later.token);
+  assert.deepEqual(store.holdWeb("routine", at + 241_001, 240_000), { blocker: "routine" });
 });
 
 test("a run asked for in chat goes on beside the queue, and one that meets a question in progress says so and sends nothing", async () => {

@@ -520,3 +520,13 @@ test("loopback, private, link-local and reserved addresses are all private", () 
   }
   for (const address of ["93.184.216.34", "8.8.8.8", "172.32.0.1", "2606:4700:4700::1111"]) assert.equal(isPrivateAddress(address), false, address);
 });
+
+test("a forwarded /routine run of a routine with no sources runs nothing and reaches neither the model nor the web", async () => {
+  // Entry boundary: only the owner's own typed command is their word for a run.
+  const prompts: string[] = [];
+  const { forwarded, chat, store, bot, requested } = setup(modelThat(null, undefined, (prompt) => (prompts.push(prompt), "Stretch.")));
+  store.saveBriefing({ name: "stretch", title: "Stretch", days: [3], time: "07:00", enabled: true, prompt: "What is the weather in Boston today?", scope: "weather", created: "2026-12-01", sources: [] });
+  await forwarded("/routine run stretch");
+  await bot.idle();
+  assert.deepEqual([prompts.length, chat.sent.filter((message) => /Stretch —/.test(message.text)).length, requested.length], [0, 0, 0]);
+});

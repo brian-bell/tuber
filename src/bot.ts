@@ -735,7 +735,11 @@ export class Bot {
     const deadlineController = new AbortController();
     const deadline = deadlineController.signal;
     const totalMs = this.deps.last30?.totalMs ?? LAST30_LIMITS.totalMs;
-    const deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The 30-day question passed its deadline", "TimeoutError")), totalMs);
+    // The deadline starts when the browser and engine are free: time spent behind a routine's run is not the question's own.
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const startDeadline = () => {
+      deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The 30-day question passed its deadline", "TimeoutError")), totalMs);
+    };
     const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
     const chatId = message.chat.id;
     const release = currentTrace()?.hold() ?? (() => {});
@@ -743,7 +747,8 @@ export class Bot {
       let reply: string;
       let facts: string[] = [];
       try {
-        await this.routineDone(signal);
+        if (!(await this.routineDone(controller.signal))) return;
+        startDeadline();
         const out = await lastThirtyDays(
           {
             engine: this.deps.last30?.engine ?? engineClient(config.last30Socket, () => this.now),
@@ -777,7 +782,7 @@ export class Bot {
       .finally(() => {
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
-        this.deps.ledger.releaseWeb("chat", held);
+        this.deps.ledger.releaseWeb("chat", held.token);
         release();
       });
     this.running.add(done);
@@ -802,8 +807,11 @@ export class Bot {
 
   // A routine that began its web run first has the browser and the one engine connection; a question typed meanwhile waits for it
   // here, beside the queue, so no ordinary command waits. A routine's hold lapses by itself if its process died.
-  private async routineDone(signal: AbortSignal): Promise<void> {
-    while (this.deps.ledger.routineHolding(this.now) && !signal.aborted) await new Promise((resolve) => setTimeout(resolve, 250));
+  // False when the question was cancelled while it waited (the caller then reserves and requests nothing), whose time budget has not started.
+  private async routineDone(cancel: AbortSignal): Promise<boolean> {
+    const stop = AbortSignal.any([cancel, ...(this.stopping ? [this.stopping] : [])]);
+    while (this.deps.ledger.routineHolding(this.now) && !stop.aborted) await new Promise((resolve) => setTimeout(resolve, 250));
+    return !stop.aborted;
   }
 
   // Runs beside the queue: later messages are answered in their own order while this one waits for the web.
@@ -816,7 +824,10 @@ export class Bot {
     // never answers could be left pending with nothing else running to end it.
     const deadlineController = new AbortController();
     const deadline = deadlineController.signal;
-    const deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The lookup passed its deadline", "TimeoutError")), this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs);
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const startDeadline = () => {
+      deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The lookup passed its deadline", "TimeoutError")), this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs);
+    };
     const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
     const chatId = message.chat.id;
     const notice = setTimeout(() => {
@@ -838,7 +849,8 @@ export class Bot {
         receipt("lookup", trace.update, { result, opened: counts.opened, failed: counts.failed, slow: counts.slow, plain: counts.plain, browser: counts.opened - counts.plain });
       };
       try {
-        await this.routineDone(signal);
+        if (!(await this.routineDone(controller.signal))) return;
+        startDeadline();
         const out = await research(
           {
             search: web?.search ?? braveSearch(config.braveKey!),
@@ -884,7 +896,7 @@ export class Bot {
         clearTimeout(notice);
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
-        this.deps.ledger.releaseWeb("chat", held);
+        this.deps.ledger.releaseWeb("chat", held.token);
         release();
       });
     this.running.add(done);

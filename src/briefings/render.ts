@@ -149,36 +149,41 @@ export function renderPlain(def: BriefingDef, text: string, now: Date): Rendered
 // message would remove. What is kept for later questions is only what code wrote from the run (`facts`: query, titles, dates, links);
 // the model's own sentences are never kept, and a one-line refusal, which code wrote, is.
 const ONE_MESSAGE = 4096;
+const NO_FIT = "The checked answer was too long to send in one message, so I sent none of it.";
 
-// A web answer goes out as one message that stands alone, so a failed later send cannot leave the owner with a heading and no
-// answer, and a retry cannot repeat the research. Whole statements, each with its link lines, are left out from the end until the
-// answer and its closing sources paragraph fit; a first statement too long alone is cut at a word.
+// A web answer goes out as one message that stands alone, so a failed send cannot leave the owner with a heading and no answer, and a
+// retry cannot repeat the research. When it would pass the limit, whole statements (each with its link lines) are left out from the end
+// with a line saying so, and a numbered source is dropped only when no kept statement cites it. A first statement that cannot fit
+// alone is never cut at a word, which could change what a checked claim says: no answer is sent, and the notice says so.
 export function fitOneMessage(head: string, text: string, limit = ONE_MESSAGE): string {
   const whole = `${head}\n\n${text}`;
   if (whole.length <= limit) return whole;
   const split = text.lastIndexOf("\n\n");
-  const tail = split > 0 ? text.slice(split + 2) : "";
+  const tail = (split > 0 ? text.slice(split + 2) : "").split("\n");
   const groups: string[][] = [];
   for (const row of (split > 0 ? text.slice(0, split) : text).split("\n")) {
     if (row.trim() === "") continue;
-    if ((/^\s/.test(row) || /^[^•].*: https?:\/\/\S+$/.test(row)) && groups.length > 0) groups.at(-1)!.push(row);
+    // A link line belongs to the statement above it, whether indented, labelled, or a bare address in a list.
+    if ((/^\s/.test(row) || /^[^•].*: https?:\/\/\S+$/.test(row) || /^https?:\/\/\S+$/.test(row)) && groups.length > 0) groups.at(-1)!.push(row);
     else groups.push([row]);
   }
   // A 30-day answer's title line is kept whatever else is left out.
   const title = groups.length > 1 && /^Last 30 days: /.test(groups[0]![0]!) ? groups.shift()! : [];
-  const make = (kept: string[][], left: number, cut?: string): string => {
+  const make = (kept: string[][], left: number): string => {
+    const cited = new Set([...kept.flat().join("\n").matchAll(/\[(\d+)\]/g)].map((one) => one[1]));
+    let keep = true;
+    const sources = tail.filter((row) => {
+      const number = /^\[(\d+)\]/.exec(row)?.[1];
+      if (number !== undefined) keep = cited.has(number);
+      return keep;
+    });
     const note = left > 0 ? `${left} more statement${left === 1 ? " was" : "s were"} left out to fit one message.` : "";
-    return [head, "", ...title, "", ...(cut === undefined ? kept.flat() : [cut]), "", ...(note ? [note] : []), tail].join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    return [head, "", ...title, "", ...kept.flat(), "", ...(note ? [note] : []), ...sources].join("\n").replace(/\n{3,}/g, "\n\n").trim();
   };
   const kept = [...groups];
   while (kept.length > 1 && make(kept, groups.length - kept.length).length > limit) kept.pop();
-  const left = groups.length - kept.length;
-  if (make(kept, left).length <= limit) return make(kept, left);
-  // The first statement alone does not fit: its words are cut at the last space, and its link lines and sources paragraph stay.
-  const [words = "", ...links] = kept[0]!;
-  const room = limit - make([], left, ["…", ...links].join("\n")).length;
-  const first = words.slice(0, Math.max(0, room));
-  return make([], left, [`${first.slice(0, Math.max(first.lastIndexOf(" "), 0))}…`, ...links].join("\n"));
+  const fitted = make(kept, groups.length - kept.length);
+  return fitted.length <= limit ? fitted : `${head}\n\n${NO_FIT}`;
 }
 
 export function renderLookup(def: BriefingDef, text: string, now: Date, facts: string[], line: boolean): Rendered & { plain: string } {

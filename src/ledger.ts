@@ -180,20 +180,22 @@ export class Ledger {
   // takes its place; a routine's web run takes it only when neither a question nor another routine holds it, and otherwise waits. A hold
   // lapses after `ttlMs`, so a process that died holding one blocks nothing for long.
   // Returns the hold's token, which only its own release clears (a later question's hold is never cleared by an earlier one ending), or
-  // undefined when a routine was refused.
-  holdWeb(who: "chat" | "routine", now: number, ttlMs: number): string | undefined {
+  // who held it when a routine was refused, read in the same transaction as the refusal.
+  holdWeb(who: "chat", now: number, ttlMs: number): { token: string };
+  holdWeb(who: "routine", now: number, ttlMs: number): { token: string } | { blocker: "chat" | "routine" };
+  holdWeb(who: "chat" | "routine", now: number, ttlMs: number): { token: string } | { blocker: "chat" | "routine" } {
     const token = randomUUID();
     const value = `${now + ttlMs}|${token}`;
     if (who === "chat") {
       this.setSetting("web_chat_until", value);
-      return token;
+      return { token };
     }
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const busy = ["web_chat_until", "web_routine_until"].some((name) => this.holdUntil(name) > now);
-      if (!busy) this.setSetting("web_routine_until", value);
+      const blocker = this.holdUntil("web_chat_until") > now ? "chat" : this.holdUntil("web_routine_until") > now ? "routine" : undefined;
+      if (!blocker) this.setSetting("web_routine_until", value);
       this.db.exec("COMMIT");
-      return busy ? undefined : token;
+      return blocker ? { blocker } : { token };
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -209,14 +211,10 @@ export class Ledger {
     return this.holdUntil("web_routine_until") > now;
   }
 
-  // Who holds the browser and engine now, so a routine that waited can say whose lookup it waited for.
-  webHolder(now: number): "chat" | "routine" {
-    return this.holdUntil("web_chat_until") > now ? "chat" : "routine";
-  }
-
-  releaseWeb(who: "chat" | "routine", token: string | undefined): void {
+  // One conditional write, so a hold another connection took after this one lapsed is never cleared.
+  releaseWeb(who: "chat" | "routine", token: string): void {
     const name = who === "chat" ? "web_chat_until" : "web_routine_until";
-    if (token !== undefined && (this.setting(name) ?? "").split("|")[1] === token) this.setSetting(name, "0");
+    this.db.prepare("UPDATE settings SET value = '0' WHERE name = ? AND value LIKE ?").run(name, `%|${token}`);
   }
 
   // A routine's search is taken only when the routines together have spent less than `routineLimit` and every search less than `limit`

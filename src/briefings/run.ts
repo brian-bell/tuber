@@ -169,6 +169,10 @@ function finishOnce(ledger: Ledger, def: BriefingDef): void {
 function current(ledger: Ledger, def: BriefingDef): BriefingDef | undefined {
   return ledger.briefings().find((one) => one.name === def.name);
 }
+// A slot is marked only for the routine the run began with: a deleted one's replacement of the same name has its own day to send.
+function mark(ledger: Ledger, def: BriefingDef, day: string, state: Parameters<Ledger["setSlot"]>[2], attempts: number, at: string): void {
+  if (unchanged(ledger, def)) ledger.setSlot(def.name, day, state, attempts, at);
+}
 function unchanged(ledger: Ledger, def: BriefingDef): boolean {
   const now = current(ledger, def);
   return now !== undefined && JSON.stringify(now) === JSON.stringify(def);
@@ -182,8 +186,8 @@ async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Ta
   const messageId = await deps.chat.sendMessage(deps.ownerId, composed.plain ?? composed.html, composed.plain === undefined ? { html: true, ids } : { plain: true, ids });
   // Saved only after the send: a briefing that did not go out is not one to dedupe against.
   const sentAt = deps.now().toISOString();
-  // The message is out; a routine the owner removed meanwhile gets no history or reply index back.
-  if (!current(deps.ledger, def)) return;
+  // The message is out; a routine the owner removed, replaced or edited meanwhile gets no history or reply index from it.
+  if (!unchanged(deps.ledger, def)) return;
   deps.ledger.addBriefingLog({ name: def.name, day, sentAt, kind: composed.kind, entry: composed.entry });
   // Indexed by every number Telegram gave the message, so a reply to any part finds it.
   // The message is already out: a failure to index it is logged, never a reason to send it again.
@@ -231,13 +235,13 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
     tried++;
     try {
       await deliver(deps, def, day, tally);
-      deps.ledger.setSlot(def.name, day, "sent", attempts, deps.now().toISOString());
+      mark(deps.ledger, def, day, "sent", attempts, deps.now().toISOString());
       finishOnce(deps.ledger, def);
       sent++;
     } catch (err) {
       // Chat has the browser: the slot stays open and the next poll tries again, without using one of its attempts.
       if (err instanceof Deferred) {
-        deps.ledger.setSlot(def.name, day, "trying", attempts - 1, now.toISOString());
+        mark(deps.ledger, def, day, "trying", attempts - 1, now.toISOString());
         tried--;
         log(`the ${def.name} routine waits: ${err.message}`);
         tally.add("waiting", `The ${def.title} routine is waiting: ${err.message}`);
@@ -246,7 +250,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
       log(`the ${def.name} briefing failed: ${errorText(err)}`);
       tally.add("problem", `The ${def.title} briefing could not be sent: ${reasonOf(err)}`);
       if (attempts >= MAX_ATTEMPTS) {
-        deps.ledger.setSlot(def.name, day, "failed", attempts, deps.now().toISOString());
+        mark(deps.ledger, def, day, "failed", attempts, deps.now().toISOString());
         finishOnce(deps.ledger, def);
         await deps.chat?.sendMessage(deps.ownerId!, `The ${def.title} briefing for ${etLong(day)} was not sent: ${errorText(err)}`, { plain: true }).catch(() => undefined);
       }
@@ -265,7 +269,7 @@ export async function runNow(deps: BriefDeps, def: BriefingDef, tally: Tally): P
   await deliver(deps, def, today.date, tally);
   const state = deps.ledger.slot(def.name, today.date)?.state;
   if (scheduledOn(def, today.date) && today.minutes >= parseClock(def.time) - OPENS_BEFORE_MIN && (state === undefined || state === "trying")) {
-    deps.ledger.setSlot(def.name, today.date, "sent", (deps.ledger.slot(def.name, today.date)?.attempts ?? 0) + 1, now.toISOString());
+    mark(deps.ledger, def, today.date, "sent", (deps.ledger.slot(def.name, today.date)?.attempts ?? 0) + 1, now.toISOString());
   }
   if (def.date && def.date <= today.date) finishOnce(deps.ledger, def);
   tally.slots = slotsOf(deps.ledger);
