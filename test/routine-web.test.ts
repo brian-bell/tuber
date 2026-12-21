@@ -280,6 +280,28 @@ test("an answer longer than one Telegram message goes out in parts, each indexed
   assert.deepEqual(w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.ids, w.chat.sent.map((part) => part.messageId));
 });
 
+test("an answer whose later part fails to send is not sent again: the first part is the reply and the searches are not repeated", async () => {
+  // Decision of the captain on the multipart card: the first message is a complete reply.
+  const w = world({}, THIRTY);
+  longLead.text = "Home Assistant keeps shipping careful fixes for the people who run it at home. ".repeat(70);
+  const send = w.chat.sendMessage.bind(w.chat);
+  w.chat.sendMessage = async (chatId, text, options = {}) => {
+    const parts = splitMessage(text);
+    for (const [i, part] of parts.entries()) {
+      if (i === 1) throw new Error("Telegram refused the second part");
+      options.ids?.push(await send(chatId, part, { ...options, ids: undefined }));
+    }
+    return 0;
+  };
+  await runIt(w);
+  longLead.text = "";
+  assert.equal(w.chat.sent.length, 1);
+  assert.equal(w.store.briefingLog("weather", "2026-12-01T00:00:00Z").length, 1);
+  assert.equal(w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.ids?.length, 1);
+  await runIt(w);
+  assert.equal(w.chat.sent.length, 1, "the slot is done; nothing is sent again");
+});
+
 test("the live clock stamps the search, and the page's retrieval time in the answer is the moment it was opened", async () => {
   const w = world();
   await runIt(w);

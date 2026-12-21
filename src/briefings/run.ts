@@ -169,7 +169,16 @@ async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Ta
   const composed = await compose(deps, def);
   const ids: number[] = [];
   const scope = deps.scope ?? "";
-  const messageId = await deps.chat.sendMessage(deps.ownerId, composed.plain ?? composed.html, composed.plain === undefined ? { html: true, ids } : { plain: true, ids });
+  let messageId: number;
+  try {
+    messageId = await deps.chat.sendMessage(deps.ownerId, composed.plain ?? composed.html, composed.plain === undefined ? { html: true, ids } : { plain: true, ids });
+  } catch (err) {
+    // A web answer opens with its whole reply, so once its first part is out the later parts are extras: sending again would repeat
+    // the searches and the part the owner already has.
+    if (composed.plain === undefined || ids.length === 0) throw err;
+    log(`the ${def.name} answer went out in part; a later part was not sent: ${errorText(err)}`);
+    messageId = ids.at(-1)!;
+  }
   // Saved only after the send: a briefing that did not go out is not one to dedupe against.
   const sentAt = deps.now().toISOString();
   deps.ledger.addBriefingLog({ name: def.name, day, sentAt, kind: composed.kind, entry: composed.entry });
