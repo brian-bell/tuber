@@ -93,18 +93,21 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS briefing_slots (name TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (name, day));
       ${CHAT_SCHEMA}
       CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
-      CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL, routine INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
     // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat
-    // search. Inspected and altered under one write lock, since the bot and the timer open the ledger together and both may see the old table.
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      if (!this.db.prepare("PRAGMA table_info(search_log)").all().some((column) => column.name === "routine")) this.db.exec("ALTER TABLE search_log ADD COLUMN routine INTEGER NOT NULL DEFAULT 0");
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
+    // search. A new ledger is made with it; an old one is altered under one write lock after a recheck, since the bot and the timer open
+    // the ledger together and both may see the old table, and a current ledger takes no lock.
+    if (this.lacksRoutineColumn()) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        if (this.lacksRoutineColumn()) this.db.exec("ALTER TABLE search_log ADD COLUMN routine INTEGER NOT NULL DEFAULT 0");
+        this.db.exec("COMMIT");
+      } catch (err) {
+        this.db.exec("ROLLBACK");
+        throw err;
+      }
     }
     this.migrateRoutines();
   }
@@ -167,6 +170,34 @@ export class Ledger {
   reserveSearch(now: number, limit: number, windowMs: number): boolean {
     this.db.prepare("DELETE FROM search_log WHERE at <= ?").run(now - windowMs);
     return this.db.prepare("INSERT INTO search_log (at) SELECT ? WHERE (SELECT COUNT(*) FROM search_log WHERE at > ?) < ?").run(now, now - windowMs, limit).changes === 1;
+  }
+
+  private lacksRoutineColumn(): boolean {
+    return !this.db.prepare("PRAGMA table_info(search_log)").all().some((column) => column.name === "routine");
+  }
+
+  // Who is using the browser and the 30-day engine, shared by the bot and the timer through this file. A question typed in chat always
+  // takes its place; a routine's web run takes it only when neither a question nor another routine holds it, and otherwise waits. A hold
+  // lapses after `ttlMs`, so a process that died holding one blocks nothing for long.
+  holdWeb(who: "chat" | "routine", now: number, ttlMs: number): boolean {
+    if (who === "chat") {
+      this.setSetting("web_chat_until", String(now + ttlMs));
+      return true;
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const busy = ["web_chat_until", "web_routine_until"].some((name) => Number(this.setting(name) ?? 0) > now);
+      if (!busy) this.setSetting("web_routine_until", String(now + ttlMs));
+      this.db.exec("COMMIT");
+      return !busy;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  releaseWeb(who: "chat" | "routine"): void {
+    this.setSetting(who === "chat" ? "web_chat_until" : "web_routine_until", "0");
   }
 
   // A routine's search is taken only when the routines together have spent less than `routineLimit` and every search less than `limit`

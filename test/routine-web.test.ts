@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Ledger } from "../src/ledger.js";
+import { stamp } from "../src/chat/context.js";
+import { splitMessage } from "../src/telegram.js";
 import { MockLanguageModelV4 } from "ai/test";
 import { briefingWeb } from "../src/briefings/model.js";
 import { newBriefing } from "../src/briefings/edit.js";
@@ -43,6 +45,7 @@ const THIRTY = "What happened with Home Assistant in the last 30 days?";
 const youtube = JSON.parse(last30Fixture("last30/youtube-home-assistant.json")) as { search: unknown; videos: unknown };
 
 const chooserFails = { on: false };
+const longLead = { text: "" };
 const idOf = (evidence: string, phrase: string): string => {
   const line = evidence.split("\n").find((row) => /^S\d+\.\d+: /.test(row) && row.includes(phrase));
   assert.ok(line, `no passage holds "${phrase}"`);
@@ -101,7 +104,7 @@ function world(env: NodeJS.ProcessEnv = {}, prompt = WEATHER, installed = true):
       if (system.includes("name Reddit communities")) return says('{"subreddits": ["homeassistant"]}');
       if (system.includes("summarize what happened")) {
         const number = /^\[(\d+)\] .*Critical security update in Home Assistant 2026\.12\.2/m.exec(text)![1];
-        return says(JSON.stringify({ lead: { text: "Home Assistant 2026.12.2, a critical security update, came out in December.", cites: [Number(number)] }, claims: [] }));
+        return says(JSON.stringify({ lead: { text: `Home Assistant 2026.12.2, a critical security update, came out in December. ${longLead.text}`, cites: [Number(number)] }, claims: [] }));
       }
       written.push(text);
       return says("Unchecked words from memory.");
@@ -245,31 +248,113 @@ test("a lookup that was refused or found nothing is recorded as not checked, and
   const held = w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z");
   assert.equal(held.length, 1);
   assert.doesNotMatch(held[0]!.note ?? "", /checked against/);
-  assert.match(held[0]!.note ?? "", /nothing was checked/);
+  assert.match(held[0]!.note ?? "", /^not looked up/);
 
   const good = world();
   await runIt(good);
   assert.match(good.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.note ?? "", /every statement checked/);
 });
 
-test("a long answer keeps its sources and every link whole, split by Telegram's own rule and indexed by every part", async () => {
-  const w = world();
-  const filler = Array.from({ length: 60 }, (_, i) => `Boston weather note ${i} with a high near ${i} and enough words to make a long passage.`);
-  w.deps.web!.lookup = { ...w.deps.web!.lookup!, page: async (url) => (w.opened.push(url), { url, body: NWS_HTML.replace("</body>", `${filler.map((row) => `<p>${row}</p>`).join("")}</body>`), contentType: "text/html", status: 200 }) };
+test("an answer longer than one Telegram message goes out in parts, each indexed, with its sources and every link whole", async () => {
+  // A 30-day answer whose written lead runs past one message; the engine's items give it links.
+  const w = world({}, THIRTY);
+  longLead.text = "Home Assistant keeps shipping careful fixes for the people who run it at home. ".repeat(70);
+  // Telegram's own rule, at the boundary the real client has.
+  const send = w.chat.sendMessage.bind(w.chat);
+  w.chat.sendMessage = async (chatId, text, options = {}) => {
+    let last = 0;
+    for (const part of splitMessage(text)) {
+      assert.ok(part.length <= 4096);
+      last = await send(chatId, part, { ...options, ids: undefined });
+      options.ids?.push(last);
+    }
+    return last;
+  };
   await runIt(w);
-  const sent = w.chat.sent[0]!;
-  assert.equal(sent.plain, true);
-  assert.match(sent.text, /\nSources:\n\[1\] /);
-  assert.ok(sent.text.includes(NWS));
-  const held = w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z");
-  assert.deepEqual(held[0]!.ids, [sent.messageId]);
+  assert.ok(w.chat.sent.length >= 2, `${w.chat.sent.length} parts`);
+  assert.ok(w.chat.sent.every((part) => part.plain));
+  longLead.text = "";
+  const whole = w.chat.sent.map((part) => part.text).join("\n");
+  assert.ok(whole.includes("critical-security-update-in-home-assistant-2026-12-2"), "the cited link is kept");
+  assert.ok(whole.length > 4096);
+  assert.deepEqual(w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!.ids, w.chat.sent.map((part) => part.messageId));
 });
 
-test("the live clock stamps the search and the page, not the moment the run began", async () => {
+test("the live clock stamps the search, and the page's retrieval time in the answer is the moment it was opened", async () => {
   const w = world();
   await runIt(w);
   const rows = w.store.database.prepare("SELECT at FROM search_log").all().map((row) => Number(row.at));
   assert.deepEqual(rows, [FRIDAY.getTime() + 60_000]);
+  assert.ok(w.chat.sent[0]!.text.includes(`retrieved ${stamp(FRIDAY.getTime() + 60_000)}`), w.chat.sent[0]!.text);
+  assert.ok(!w.chat.sent[0]!.text.includes(`retrieved ${stamp(FRIDAY.getTime())}`));
+});
+
+test("only what code wrote from the run is kept for later questions: no sentence the model wrote is in the log or the reply index", async () => {
+  const w = world();
+  await runIt(w);
+  const held = w.store.snapshots(OWNER, "", "2026-12-01T00:00:00Z")[0]!;
+  assert.ok(held.claims.length > 0);
+  assert.ok(held.claims.every((claim) => !/Fair at 44/.test(claim.text)), JSON.stringify(held.claims));
+  const lead = w.store.briefingLog("weather", "2026-12-01T00:00:00Z")[0]!.entry.lead;
+  assert.doesNotMatch(lead, /Fair at 44/);
+});
+
+test("a link mentioned in a reminder, or one the prompt says not to open, is not opened", async () => {
+  for (const prompt of ["Remind me to read https://example.org/long-article this weekend", "Remind me about https://example.org/x but do not open it"]) {
+    const w = world({}, prompt);
+    w.deps.web!.choose = async () => ({ look: false, words: "" });
+    await runIt(w);
+    assert.deepEqual([w.opened, w.searched], [[], []], prompt);
+    assert.equal(w.written.length, 1, prompt);
+  }
+  const off = world({ TUBER_SEARCH: "", TUBER_BRAVE_API_KEY: "" }, "Remind me to read https://example.org/long-article this weekend");
+  await runIt(off);
+  assert.equal(off.written.length, 1);
+});
+
+test("chat comes first: a routine's web run waits while a question is being looked up, keeps its attempts, and runs when it ends", async () => {
+  const w = world();
+  w.store.holdWeb("chat", FRIDAY.getTime(), 3_600_000);
+  for (let poll = 0; poll < 5; poll++) await runIt(w).catch(() => undefined);
+  assert.deepEqual([w.chat.sent.length, w.searched], [0, []]);
+  assert.equal(w.store.slot("weather", "2026-12-18")?.attempts, 0);
+  assert.equal(w.store.slot("weather", "2026-12-18")?.state, "trying");
+  w.store.releaseWeb("chat");
+  await runIt(w);
+  assert.equal(w.chat.sent.length, 1);
+  assert.equal(w.store.slot("weather", "2026-12-18")?.state, "sent");
+  // The routine's own hold is let go when it ends, so the next run is not kept waiting.
+  assert.equal(w.store.holdWeb("routine", FRIDAY.getTime(), 1000), true);
+});
+
+test("a question typed in chat is never kept waiting by a routine's hold, and a second routine waits for the first", () => {
+  const store = ledger();
+  const at = FRIDAY.getTime();
+  assert.equal(store.holdWeb("routine", at, 240_000), true);
+  assert.equal(store.holdWeb("routine", at + 1, 240_000), false);
+  assert.equal(store.holdWeb("chat", at + 1, 240_000), true);
+  store.releaseWeb("routine");
+  assert.equal(store.holdWeb("routine", at + 2, 240_000), false);
+  // A hold whose process died lapses.
+  assert.equal(store.holdWeb("routine", at + 241_000, 240_000), true);
+});
+
+test("a run asked for in chat goes on beside the queue, and one that meets a question in progress says so and sends nothing", async () => {
+  const jobs: Promise<unknown>[] = [];
+  const busy = chatWorld(false, (job) => jobs.push(job));
+  busy.w.store.holdWeb("chat", FRIDAY.getTime(), 3_600_000);
+  const said = await busy.routines.run("weather");
+  assert.match(said, /Running the Weather routine/);
+  await Promise.all(jobs);
+  assert.equal(busy.w.chat.sent.length, 1);
+  assert.match(busy.w.chat.sent[0]!.text, /not run: a lookup of yours is in progress/);
+  assert.deepEqual([busy.w.searched, busy.w.opened], [[], []]);
+
+  const free = chatWorld(false, (job) => jobs.push(job));
+  assert.match(await free.routines.run("weather"), /Running the Weather routine/);
+  await Promise.all(jobs);
+  assert.deepEqual(free.w.searched, ["Boston weather"]);
+  assert.match(free.w.chat.sent[0]!.text, /Boston Logan is Fair at 44°F/);
 });
 
 test("a link in the prompt is opened as a typed link is, with no search and no chooser", async () => {
@@ -359,7 +444,7 @@ test("a ledger from the previous release, whose search log has no routine column
 });
 
 // What reaches the web: only a source-less routine, and only through the owner's own typed yes.
-function chatWorld(sources: boolean) {
+function chatWorld(sources: boolean, background?: (job: Promise<unknown>) => void) {
   const w = world();
   if (sources) w.store.saveBriefing({ ...w.store.briefings()[0]!, name: "feed", title: "Feed", sources: [{ id: "f", label: "Feed", kind: "feed", url: "https://feeds.example.org/rust.xml", official: true }] });
   const gate = new ChangeGate(() => FRIDAY.getTime());
@@ -371,6 +456,7 @@ function chatWorld(sources: boolean) {
     read: { fetch: async () => new Response("<rss><channel></channel></rss>"), page: undefined },
     writer: () => w.deps.writer,
     web: () => w.deps.web!,
+    ...(background ? { background } : {}),
     fetch,
     now: () => FRIDAY,
     gate,
@@ -423,7 +509,7 @@ test("a ledger opened at once by several processes, each seeing the old search l
 test("a lookup's words are kept whole however long: the sources at the end and every link stay", () => {
   const body = Array.from({ length: 40 }, (_, i) => `Statement ${i} about Boston weather with a figure of ${i} degrees. [1]`).join("\n\n");
   const text = `${body}\n\nSources:\n[1] Boston (weather.gov; published 2026-12-18)\n${NWS}`;
-  const out = renderLookup(newBriefing({ name: "w", days: [5], time: "15:00", prompt: WEATHER, sources: [], today: "2026-12-17" }), text, FRIDAY);
+  const out = renderLookup(newBriefing({ name: "w", days: [5], time: "15:00", prompt: WEATHER, sources: [], today: "2026-12-17" }), text, FRIDAY, ["Public search: \"Boston weather\"", `"Boston" (published 2026-12-18) ${NWS}`], false);
   assert.ok(out.plain.length > 2_000);
   assert.ok(out.plain.endsWith(NWS));
   assert.deepEqual(out.entry.links, [NWS]);

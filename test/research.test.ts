@@ -472,6 +472,23 @@ test("another message is answered while the chosen lookup waits, and new drops i
   assert.equal(w.chat.sent.length, sent, w.chat.texts.at(-1));
 });
 
+test("a typed lookup holds the browser against routines while it runs and lets go when it ends, and a routine's hold never stops it", async () => {
+  const w = world();
+  w.store.holdWeb("routine", NOW, 240_000);
+  w.chooser.answer = () => JSON.stringify({ look: true, words: "GitHub status" });
+  w.results.next = () => [result(GITHUB_STATUS)];
+  w.pages.set(GITHUB_STATUS, pageAt(GITHUB_STATUS, STATUS_HTML));
+  w.reader.hold = true;
+  await say(w, "what does the GitHub status site say?");
+  assert.equal(w.store.holdWeb("routine", NOW, 240_000), false);
+  assert.equal(w.store.setting("web_chat_until") !== "0", true);
+  await say(w, "/new");
+  await w.bot.idle();
+  assert.equal(w.store.setting("web_chat_until"), "0");
+  w.store.releaseWeb("routine");
+  assert.equal(w.store.holdWeb("routine", NOW, 240_000), true);
+});
+
 test("a question about the weather is searched with its own public words, the page is read, and the answer links its source with when it was fetched", async () => {
   const w = world();
   w.reader.answer = (evidence) => answers(claim("The forecast for Saturday in Boston is increasing clouds with a high near 40.", idOf(evidence, "high near 40")));

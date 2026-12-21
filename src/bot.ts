@@ -111,6 +111,9 @@ export interface BotDeps {
   now?: () => number;
 }
 
+// How long a question in chat holds the browser and the 30-day engine against a routine, if its process dies; it is released when the answer is sent.
+const WEB_HOLD_MS = 4 * 60_000;
+
 class NotSetUp extends SetupFault {
   constructor() {
     super("Gmail is not set up. Run the setup script again to sign in to Google.");
@@ -191,6 +194,11 @@ export class Bot {
       fetch: web?.fetch ?? fetch,
       ...(web?.resolve ? { resolve: web.resolve } : {}),
       now: () => new Date(this.now),
+      // A run asked for in chat goes on beside the queue, so later messages are answered meanwhile.
+      background: (job) => {
+        this.running.add(job);
+        void job.finally(() => this.running.delete(job));
+      },
       gate: this.changes,
       scope: (chatId) => briefingScope(config, ledger, chatId),
     });
@@ -722,6 +730,8 @@ export class Bot {
     const { config } = this.deps;
     const controller = new AbortController();
     this.lookup = { controller };
+    // A routine's web run waits while this one runs (chat first).
+    this.deps.ledger.holdWeb("chat", this.now, WEB_HOLD_MS);
     const deadlineController = new AbortController();
     const deadline = deadlineController.signal;
     const totalMs = this.deps.last30?.totalMs ?? LAST30_LIMITS.totalMs;
@@ -766,6 +776,7 @@ export class Bot {
       .finally(() => {
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
+        this.deps.ledger.releaseWeb("chat");
         release();
       });
     this.running.add(done);
@@ -793,6 +804,7 @@ export class Bot {
     const { config, ledger, web } = this.deps;
     const controller = new AbortController();
     this.lookup = { controller };
+    ledger.holdWeb("chat", this.now, WEB_HOLD_MS);
     // A held timer, not AbortSignal.timeout: that one never keeps the process alive, so a lookup waiting on a page that
     // never answers could be left pending with nothing else running to end it.
     const deadlineController = new AbortController();
@@ -864,6 +876,7 @@ export class Bot {
         clearTimeout(notice);
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
+        this.deps.ledger.releaseWeb("chat");
         release();
       });
     this.running.add(done);

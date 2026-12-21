@@ -37,12 +37,13 @@ import {
 } from "./lookup.js";
 import { ProbeError, resolveAll, type ProbeDeps } from "./probe.js";
 import type { ReadDeps } from "./readers.js";
+import { errorText } from "../log.js";
 import { runNow, type BriefDeps } from "./run.js";
 import { etLong, etParts, etShort } from "./time.js";
 import { slotView } from "./slots.js";
 import type { BriefingDef, Item, SourceDef } from "./types.js";
 import { verify } from "./verify.js";
-import type { RoutineWeb } from "./web.js";
+import { Deferred, type RoutineWeb } from "./web.js";
 import { parseWriterOutput, writerPrompt } from "./writer.js";
 
 export interface ChatBriefingDeps {
@@ -55,6 +56,8 @@ export interface ChatBriefingDeps {
   // The writer is chosen when a briefing is made, so a model that has since failed
   // its check is not used.
   writer: () => BriefDeps["writer"];
+  // Takes a job that goes on beside the command queue.
+  background?: (job: Promise<unknown>) => void;
   // What a routine with no saved sources may look up, chosen when it runs.
   web?: () => RoutineWeb;
   fetch: typeof fetch;
@@ -261,11 +264,23 @@ export class BriefingChat {
     return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), ...(this.deps.web ? { web: this.deps.web() } : {}), now: this.deps.now, ...(this.deps.ownerId !== undefined ? { scope: this.deps.scope(this.deps.ownerId) } : {}) };
   }
 
-  // Sends one routine now and leaves its record, as the timer's run does.
+  // Sends one routine now and leaves its record, as the timer's run does. A routine with no sources may look things up, which takes up to
+  // minutes, so it goes on beside the command queue and says so; a run that finds a question of the owner's in progress is not made.
   async run(name: string): Promise<string> {
     const def = this.def(name);
-    await recordRun(this.deps.statusDir, "briefings", (tally) => runNow(this.briefDeps(), def, tally));
-    return `Ran the ${def.title} routine.`;
+    const job = recordRun(this.deps.statusDir, "briefings", (tally) => runNow(this.briefDeps(), def, tally));
+    if (def.sources.length > 0 || !this.deps.background) {
+      await job;
+      return `Ran the ${def.title} routine.`;
+    }
+    this.deps.background(
+      job.catch((err) =>
+        this.deps.chat
+          .sendMessage(this.deps.ownerId, err instanceof Deferred ? `The ${def.title} routine was not run: a lookup of yours is in progress. Ask again once it answers.` : `The ${def.title} routine could not be run: ${errorText(err)}`, { plain: true })
+          .catch(() => undefined),
+      ),
+    );
+    return `Running the ${def.title} routine; it arrives here when it is done.`;
   }
 
   // Asked for in words, a run is a question first, since it sends a message and, with sources,

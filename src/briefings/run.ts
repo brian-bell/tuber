@@ -9,7 +9,7 @@ import { reasonOf, type SweepResult, type Tally } from "../record.js";
 import type { Chat } from "../telegram.js";
 import { assemble, collect, versionsOf, windowStart } from "./collect.js";
 import type { ReadDeps } from "./readers.js";
-import { webStep, type RoutineWeb } from "./web.js";
+import { Deferred, webStep, type RoutineWeb } from "./web.js";
 import { renderBriefing, renderList, renderLookup, renderPlain, type Cited, type Rendered } from "./render.js";
 import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, scheduledOn } from "./time.js";
 import type { BriefingDef, BriefingSlot } from "./types.js";
@@ -107,8 +107,7 @@ async function composePlain(deps: BriefDeps, def: BriefingDef): Promise<Composed
   const looked = await webStep(deps.web, deps.ledger, def, deps.now);
   if (looked) {
     // A lookup's words are code's own, with links it wrote from pages it opened, and are sent whole. The record says only what the run showed.
-    const note = looked.line ? "not looked up" : looked.checked ? "looked up on the web; every statement checked against the pages or items it read" : "looked up on the web; nothing was checked, so no answer is stated";
-    return { ...renderLookup(def, looked.text, deps.now()), kind: "briefing", notReached: [], failed: [], sources: [], note };
+    return { ...renderLookup(def, looked.text, deps.now(), looked.facts, looked.line), kind: "briefing", notReached: [], failed: [], sources: [], note: looked.note };
   }
   if ("unavailable" in deps.writer) throw new Error(`the ${def.title} routine was not run: ${deps.writer.unavailable}`);
   const now = deps.now();
@@ -224,6 +223,13 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
       finishOnce(deps.ledger, def);
       sent++;
     } catch (err) {
+      // Chat has the browser: the slot stays open and the next poll tries again, without using one of its attempts.
+      if (err instanceof Deferred) {
+        deps.ledger.setSlot(def.name, day, "trying", attempts - 1, now.toISOString());
+        tried--;
+        log(`the ${def.name} routine waits: ${err.message}`);
+        continue;
+      }
       log(`the ${def.name} briefing failed: ${errorText(err)}`);
       tally.add("problem", `The ${def.title} briefing could not be sent: ${reasonOf(err)}`);
       if (attempts >= MAX_ATTEMPTS) {

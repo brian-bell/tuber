@@ -63,7 +63,7 @@ A routine with no sources may also look things up on the web at its time. If its
 pages, only with `TUBER_SEARCH=on`, a Brave key and a ready model, never in a paid trial, and every statement checked against
 the pages it cites. If its prompt asks for the last 30 days, it runs the 30-day engine (when it is on and installed). Routines
 together spend at most 300 of the 900 searches allowed in 30 days, so your own questions keep the rest; the 30-day engine spends
-none. A run that cannot look anything up sends one line saying why. These runs start in the `tuber-brief` service (the timer) or in the bot (`/routine run` after your typed yes); both use the `tuber`
+none. A run that cannot look anything up sends one line saying why. Chat comes first: while a question you typed is being looked up, a routine's web run waits for the next poll without using an attempt, and a `/routine run` then says so and does nothing. These runs start in the `tuber-brief` service (the timer) or in the bot (the typed `/routine run`, which runs at once and goes on beside the command queue, or "run the Go routine" in words, after your typed yes); both use the `tuber`
 account, the same environment file and the group-owned browser and engine sockets, so updating needs no `deploy/setup.sh` run. Routines are kept in the ledger, so adding or changing one needs no
 update of the repository.
 
@@ -142,7 +142,7 @@ Fixed `/routine` commands (`/brief` is the same command) use no model:
 | --- | --- |
 | `/routine list` | each routine, whether it is on, its time, the next one and the last sent |
 | `/routine show <name>` | its prompt and sources; `/routine log <name>` lists what it last sent |
-| `/routine run <name>` | asks, then runs it after your typed yes, logs it and records the run like the timer's; with no sources, a prompt a public page would answer or that asks for the last 30 days can use a web lookup or 30-day research for that run |
+| `/routine run <name>` | runs it at once, since you typed it, logs it and records the run like the timer's; with no sources, a prompt a public page would answer or that asks for the last 30 days can use a web lookup or 30-day research for that run, which goes on beside the command queue. Asking in words ("run the Go routine") puts a question first and runs only after your typed yes |
 | `/routine time <name> <day> <h:mm am\|pm>` | moves it, for example `/routine time rust wed 8:00 am`; the day may be left out |
 | `/routine time <name> on <date> <h:mm am\|pm>` | makes it a one-day routine, for example `on dec 25 9am`, `on tomorrow 9am` or `on 2026-12-25 9am`; it turns off after that day and a past date is refused |
 | `/routine on <name>`, `/routine off <name>` (or `resume`, `pause`) | turns it on or off |

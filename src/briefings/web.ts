@@ -12,7 +12,6 @@ import type { Choice } from "../research/chooser.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
 import { research, type ResearchDeps } from "../research/run.js";
 import type { Ledger } from "../ledger.js";
-import { assertPublic } from "./probe.js";
 import type { BriefingDef } from "./types.js";
 
 export interface RoutineWeb {
@@ -31,15 +30,40 @@ export interface WebResult {
   text: string;
   // One line, because nothing was looked up.
   line: boolean;
-  // Whether the words are statements checked against pages or items the run read, and not a refusal, a failure or a bare list.
-  checked: boolean;
+  // What the log and the reply index say of this run: only what it showed.
+  note: string;
+  // The titles, dates and links code wrote from what the run read: all that is kept of it for later questions. The answer's own words never are.
+  facts: string[];
 }
 
-const line = (text: string): WebResult => ({ text, line: true, checked: false });
+const line = (text: string): WebResult => ({ text, line: true, note: "not looked up", facts: [] });
+
+// A routine's web run waits when a question typed in chat holds the browser and engine, or another routine does: chat comes first
+// and a scheduled start can wait for the next poll.
+export class Deferred extends Error {
+  constructor() {
+    super("a lookup of the owner's is in progress");
+  }
+}
+const HOLD_MS = 4 * 60_000;
+
+const NOTE_CHECKED = "looked up on the web; every statement checked against the pages or items it read";
+const NOTE_UNCHECKED = "looked up on the web; nothing was checked, so no answer is stated";
+const NOTE_NONE = "not looked up: no search or page answered";
 
 // A prompt that asks in words for a lookup, which a run that cannot search must say it did not do, not answer from memory.
 const EXPLICIT = /^\s*(?:please\s+)?(?:look\s*up|search(?:\s+the\s+web)?\s+for|google|find\s+out)\b/i;
-const asksToLook = (prompt: string): boolean => asksForCurrent(prompt) || EXPLICIT.test(prompt) || extractUrls(prompt).length > 0;
+// A link counts only when the prompt asks about the page: a question or a request to read or summarize it, not a reminder that mentions
+// one, and never one that says not to open it.
+const PAGE_ASK = /^\s*(?:please\s+)?(?:what|who|when|where|why|how|is|are|does|do|did|has|have|can|will|summari[sz]e|read|check|tell|show|give)\b|\?\s*$/i;
+const NOT_OPEN = /\b(?:don'?t|do not|never|without|no need to)\b[^.?!]*\b(?:open|read|visit|fetch|follow|click|look)/i;
+export function pageAsked(prompt: string): string | undefined {
+  const link = extractUrls(prompt)[0];
+  if (!link) return undefined;
+  const beside = prompt.replace(link, " ").replace(/\s+/g, " ").trim();
+  return PAGE_ASK.test(beside) && !NOT_OPEN.test(beside) ? link : undefined;
+}
+const asksToLook = (prompt: string): boolean => asksForCurrent(prompt) || EXPLICIT.test(prompt) || pageAsked(prompt) !== undefined;
 
 export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: BriefingDef, clock: () => Date): Promise<WebResult | undefined> {
   if (!web) return undefined;
@@ -55,26 +79,24 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     if (web.last30Blocked || !web.last30) return line(`The ${name} routine asks for the last 30 days, which I did not look up: ${web.last30Blocked ?? "the 30-day engine is not set up"}.`);
     const asked = publicTopic(topic30);
     if ("refused" in asked) return line(`The ${name} routine was not looked up: ${asked.refused}`);
+    if (!ledger.holdWeb("routine", live(), HOLD_MS)) throw new Deferred();
     try {
       const out = await lastThirtyDays({ ...web.last30, now: live, totalMs: LAST30_LIMITS.totalMs }, asked.query, AbortSignal.timeout(LAST30_LIMITS.totalMs));
-      return { text: out.text, line: false, checked: out.answered };
+      return { text: out.text, line: false, note: out.answered ? NOTE_CHECKED : NOTE_UNCHECKED, facts: out.facts };
     } catch (err) {
       return line(`The ${name} routine's 30-day look-up failed: ${errorText(err)}.`);
+    } finally {
+      ledger.releaseWeb("routine");
     }
   }
   if (web.searchBlocked || !web.choose || !web.lookup) return cannot(web.searchBlocked ?? "search is not set up");
 
-  const url = extractUrls(prompt)[0];
+  const url = pageAsked(prompt);
   let request: { text: string; question: string; query?: string; url?: string };
   if (url) {
-    try {
-      await assertPublic(url, { resolve: web.lookup.resolve });
-    } catch (err) {
-      return line(`The ${name} routine could not open the link in its prompt: ${errorText(err)}.`);
-    }
-    const question = prompt.replace(url, "").trim() || prompt;
-    // A link needs no search, so what it or the words beside it hold keeps nothing from being opened, as for a typed question.
-    request = { text: prompt, question, url };
+    // Research's own public-address check runs when the page is opened, inside the lookup's deadline. A link needs no search, so what it or
+    // the words beside it hold keeps nothing from being opened, as for a typed question.
+    request = { text: prompt, question: prompt.replace(url, "").trim() || prompt, url };
   } else {
     if (ledger.routineSearchesUsed(began, RESEARCH_LIMITS.windowMs) >= RESEARCH_LIMITS.routineSearchesPerWindow) {
       return cannot(`routines have used their ${RESEARCH_LIMITS.routineSearchesPerWindow} searches for this month`);
@@ -93,6 +115,7 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
     if (!proposed || "refused" in proposed) return line(`The ${name} routine was not looked up: ${proposed && "refused" in proposed ? proposed.refused : "I could not make a public search for it."}`);
     request = { text: prompt, question: prompt, query: proposed.query };
   }
+  if (!ledger.holdWeb("routine", live(), HOLD_MS)) throw new Deferred();
   try {
     const out = await research(
       {
@@ -108,8 +131,11 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
       request,
       AbortSignal.timeout(RESEARCH_LIMITS.deadlineMs),
     );
-    return { text: out.text, line: false, checked: out.ended.result === "answered" };
+    const note = out.ended.result === "answered" ? NOTE_CHECKED : out.ended.opened > 0 ? NOTE_UNCHECKED : NOTE_NONE;
+    return { text: out.text, line: false, note, facts: out.facts };
   } catch (err) {
     return line(`The ${name} routine's look-up failed: ${errorText(err)}.`);
+  } finally {
+    ledger.releaseWeb("routine");
   }
 }

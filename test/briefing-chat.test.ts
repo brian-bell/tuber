@@ -357,7 +357,7 @@ test("/routine run runs a routine without asking the model to choose it", async 
 
 test("a routine with no sources runs one tool-free call that sees its prompt and its last five first lines, strips addresses and says it was not checked", async () => {
   const prompts: string[] = [];
-  const { say, chat, store } = setup(modelThat(null, undefined, (prompt) => {
+  const { say, chat, store, bot } = setup(modelThat(null, undefined, (prompt) => {
     prompts.push(prompt);
     return "Stand up and stretch for a minute.\n\nMore at https://example.org/stretch or www.example.com/x today.";
   }));
@@ -367,6 +367,7 @@ test("a routine with no sources runs one tool-free call that sees its prompt and
   }
 
   await say("/routine run stretch");
+  await bot.idle();
 
   assert.equal(prompts.length, 1);
   assert.match(prompts[0]!, /Your last 5 messages began:[\s\S]*Earlier line 6[\s\S]*Earlier line 2/);
