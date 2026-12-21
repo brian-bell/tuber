@@ -39,7 +39,15 @@ export interface BriefingDef {
   // HH:MM, America/New_York.
   time: string;
   enabled: boolean;
+  // What the routine does each time: at most 1,500 characters. Replaces the scope of a briefing.
+  prompt: string;
+  // The same words as prompt, written with every save because the previous release reads this field.
   scope: string;
+  // With a date the routine goes out once, on that date (YYYY-MM-DD, New York), then turns off.
+  // The previous release reads days and time, so they still name that day's weekday and the time.
+  date?: string;
+  // The New York day the routine was made. A slot before it was never due, so it is never missed.
+  created?: string;
   sources: SourceDef[];
 }
 
@@ -64,6 +72,7 @@ export interface BriefingSlot {
   name: string;
   days: number[];
   time: string;
+  date?: string;
   // When the last briefing of this name went out; null before the first.
   lastSent: string | null;
 }

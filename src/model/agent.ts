@@ -26,7 +26,7 @@ export interface AgentDeps {
   status: () => Promise<string>;
   briefings: BriefingChat;
   // False when the message was forwarded or composed by an inline bot: it may be
-  // looked up from, but it cannot propose a change, send a briefing or ask to
+  // looked up from, but it cannot propose a change, run a routine or ask to
   // delete a reading.
   typed?: boolean;
 }
@@ -99,8 +99,8 @@ export function liveHandlers(deps: AgentDeps, outputs: string[], failures: strin
     return model;
   };
   return {
-    propose_briefing_change: (input) => refusal(once(() => deps.briefings.propose(input, typed))),
-    run_briefing: (input) => refusal(once(() => deps.briefings.runBriefing(input, typed))),
+    propose_routine_change: (input) => refusal(once(() => deps.briefings.propose(input, typed))),
+    run_routine: (input) => refusal(once(() => deps.briefings.runRoutine(input, typed))),
     latest_version: ({ subject }) => refusal(async () => remember(lookup(await deps.briefings.latestVersion(subject)), versionFacts)),
     release_notes: ({ subject, version }) => refusal(async () => remember(lookup(await deps.briefings.releaseNotes(subject, version)), notesFacts)),
     advisories: ({ ecosystem, package: name }) => refusal(async () => remember(lookup(await deps.briefings.advisories(ecosystem, name)), (found) => advisoryFacts(found, name))),
@@ -161,11 +161,13 @@ export function liveHandlers(deps: AgentDeps, outputs: string[], failures: strin
 // turn, no briefing text, no question it put to the owner. When it calls no tool the
 // message was not a request for one, and the answer is undefined: the caller hands the
 // same message to the chat. `facts` collects what the tools looked up or saved.
-export async function runTurn(model: Model, deps: AgentDeps, text: string, facts: string[] = [], readOnly = false): Promise<string | undefined> {
+// `routine` is the name of the routine whose message this one replies to, written by code: the
+// model sees that name and the one message, not what the routine said.
+export async function runTurn(model: Model, deps: AgentDeps, text: string, facts: string[] = [], readOnly = false, routine?: string): Promise<string | undefined> {
   // What tools produced is sent as code wrote it, not as the model retells it.
   const outputs: string[] = [];
   const failures: string[] = [];
-  const messages: ModelMessage[] = [{ role: "user", content: text }];
+  const messages: ModelMessage[] = [{ role: "user", content: routine ? `(This replies to a message from the routine named ${routine}.)\n${text}` : text }];
   try {
     const result = await generateText({
       model: model.model,

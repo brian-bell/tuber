@@ -64,9 +64,9 @@ model: which model reads your messages; model <company/model> changes it; model 
 /last30days <topic>: what happened with a topic in the last 30 days, from Reddit, Hacker News, GitHub, Polymarket, news and YouTube, with a link for each point; or ask in words, like "what happened with Home Assistant in the last 30 days?"
 /skill list: the skills installed; /skill run <name> <text> runs one and shows a preview
 /build <what you want>: ask Claude Code to write a new skill, checked offline and kept as a local patch; /build status <id>, /build cancel <id>, /build diff <id>; where publishing is on, /build publish <id> <start of its digest> opens one draft pull request
-/brief: the briefings, when they go out, and how to change them; or just say it, like "move Rust to 8am"
+/routine (or /brief): the routines, when they go out, and how to change them; or just say it, like "move Rust to 8am"
 /new: start a fresh conversation; I forget what we said and drop any question waiting for a yes
-Anything else is a conversation with the model; reply to a briefing to ask about it. Where search is on, questions that public pages answer better can be looked up and answered with links.`;
+Anything else is a conversation with the model; reply to a routine's message to ask about it. Where search is on, questions that public pages answer better can be looked up and answered with links.`;
 
 // What the chat did with a message: what to send, and how to remember it once it is sent.
 interface Answer {
@@ -356,7 +356,7 @@ export class Bot {
         return;
       }
       case "brief": {
-        // The question a /brief remove puts is answered by the next message.
+        // The question a /routine remove puts is answered by the next message.
         const sent = await send(await this.briefings.command(command.brief));
         this.changes.asked(sent);
         return;
@@ -561,13 +561,20 @@ export class Bot {
       try { pageQuestion = new URL(url).host !== new URL(config.readingLiteUrl).host && !mayAct(text, this.briefings.defs().map((def) => def.name)); } catch { pageQuestion = false; }
     }
     if (pageQuestion && this.lookup) return routed("lookup", { text: "I am still looking something up for you. Ask again once it answers." });
-    if (!pageQuestion && isOperational(text, this.briefings.defs().map((def) => def.name), message.reply_to_message !== undefined)) {
+    // The routine whose message this replies to, from what was kept of it; the tool route is told its name and nothing else of it.
+    const replied = message.reply_to_message;
+    const repliedRoutine = replied
+      ? ledger.snapshots(message.chat.id, scope, new Date(this.now - 7 * 86_400_000).toISOString()).find((held) => held.messageId === replied.message_id || held.ids?.includes(replied.message_id))?.name
+      : undefined;
+    // In a reply to a routine's message, "it" and "this" name that routine.
+    const routineNames = [...this.briefings.defs().map((def) => def.name), ...(repliedRoutine ? ["it", "this", "that"] : [])];
+    if (!pageQuestion && isOperational(text, routineNames, message.reply_to_message !== undefined)) {
       const facts: string[] = [];
-      const done = await runTurn(this.model(spec, message.chat.id), this.agentDeps(typed), text, facts, !mayAct(text, this.briefings.defs().map((def) => def.name)));
+      const done = await runTurn(this.model(spec, message.chat.id), this.agentDeps(typed), text, facts, !mayAct(text, routineNames), repliedRoutine);
       if (done !== undefined) return routed("tools", { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) });
     }
     if (BROWSE_CAPABILITY.test(text)) return routed("chat", await this.converse(message, text, spec, scope, typed, waiting, guard));
-    const briefingReply = message.reply_to_message && ledger.snapshots(message.chat.id, scope, new Date(this.now - 7 * 86_400_000).toISOString()).some((held) => held.messageId === message.reply_to_message!.message_id || held.ids?.includes(message.reply_to_message!.message_id));
+    const briefingReply = repliedRoutine !== undefined;
     const webAnswer = !pageQuestion && (waiting || briefingReply) ? undefined : await this.planBrowse(message, text, spec, typed, guard, pageQuestion ? url : undefined);
     if (webAnswer && "chatReason" in webAnswer) {
       const answer = await this.converse(message, text, spec, scope, typed, waiting, guard, webAnswer.chatReason !== "");

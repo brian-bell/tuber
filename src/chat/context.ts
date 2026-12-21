@@ -188,7 +188,7 @@ export function render(chosen: Chosen): string {
   // Each briefing is a header, the outcomes of its sources and its claims. A source that was read
   // without trouble and that the message does not name is the first line to go, before any exchange.
   const blocks = chosen.snapshots.map((snapshot) => {
-    const header = `Briefing "${snapshot.title}", sent ${stamp(Date.parse(snapshot.sentAt))} as Telegram message ${snapshot.messageId}${snapshot.kind === "list" ? ` as a dated list, not a write-up${snapshot.note ? ` (${snapshot.note})` : ""}` : ""}. What follows was true of the sources then and has not been rechecked.`;
+    const header = `Briefing "${snapshot.title}", sent ${stamp(Date.parse(snapshot.sentAt))} as Telegram message ${snapshot.messageId}${snapshot.kind === "list" ? ` as a dated list, not a write-up${snapshot.note ? ` (${snapshot.note})` : ""}` : snapshot.note ? ` (${snapshot.note})` : ""}. What follows was true of the sources then and has not been rechecked.`;
     const claims = snapshot.claims.map((claim, index) => {
       const cited = (claim.cited ?? []).slice(0, 3).map((item) => `"${cut(item.title, 80)}"${item.date ? ` (${item.date.slice(0, 10)})` : ""}`);
       return `- Claim ${index + 1}${claim.from.length ? ` (from ${claim.from.join(", ")}${cited.length ? `; cites ${cited.join(", ")}` : ""})` : ""}: ${cut(claim.text, LINE_BYTES)}`;

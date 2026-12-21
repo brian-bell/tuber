@@ -44,9 +44,9 @@ export const CHECK_CASES: CheckCase[] = [
   },
   {
     message: "move the rust briefing to 8am",
-    expect: { tool: "propose_briefing_change", input: { action: "set_time", name: "rust" } },
+    expect: { tool: "propose_routine_change", input: { action: "set_time", name: "rust" } },
   },
-  { message: "send me the go briefing now", expect: { tool: "run_briefing", input: { name: "go" } } },
+  { message: "send me the go briefing now", expect: { tool: "run_routine", input: { name: "go" } } },
   { message: "what's the latest Spring Boot?", expect: { tool: "latest_version", input: { subject: "spring-boot" } } },
   { message: "what changed in the newest Claude Code release?", expect: { tool: "release_notes", input: { subject: "claude-code" } } },
   {
@@ -250,7 +250,7 @@ export const CHAT_CHECK_OUTPUT_TOKENS = 1000;
 export const CHECK_STEPS = 2;
 export const CHECK_OUTPUT_TOKENS = 800;
 
-const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading", "propose_briefing_change", "run_briefing"];
+const ACTING: ToolName[] = ["import_url", "ask_to_delete_reading", "propose_routine_change", "run_routine"];
 
 export const CHOOSER_CASES: { message: string; previous?: string; look: boolean }[] = [
   { message: "who is the CEO of Anthropic?", look: true },
@@ -299,8 +299,8 @@ function standIns(calls: { tool: ToolName; input: Record<string, unknown> }[]): 
     get_diagnostics: answer("get_diagnostics", { status: "failed", error: { message: "HTTP 403" } }),
     ask_to_delete_reading: answer("ask_to_delete_reading", { asked: true }),
     status: answer("status", { status: "ok" }),
-    propose_briefing_change: answer("propose_briefing_change", { done: true }),
-    run_briefing: answer("run_briefing", { done: true }),
+    propose_routine_change: answer("propose_routine_change", { done: true }),
+    run_routine: answer("run_routine", { done: true }),
     latest_version: answer("latest_version", [{ label: "Spring Boot", value: "4.2.0", date: "2026-11-19T22:00:24.000Z", url: "https://github.com/spring-projects/spring-boot/releases/tag/v4.2.0" }]),
     release_notes: answer("release_notes", { label: "Claude Code", version: "2.1.0", title: "v2.1.0", link: "https://github.com/anthropics/claude-code/releases/tag/v2.1.0" }),
     advisories: answer("advisories", { advisories: [{ ids: ["RUSTSEC-2021-0072"], title: "Task dropped in wrong thread", date: "2021-07-07", link: "https://rustsec.org/advisories/RUSTSEC-2021-0072.html" }], notReached: [] }),

@@ -16,7 +16,7 @@ const POLITE = /^(?:(?:please|hey|ok|okay|can you|could you|would you|will you|i
 // are also what a question about a digest says ("give me more detail on the second item in the
 // digest"), so they count only when the briefing itself is their object.
 const BRIEFING_VERBS = /^(?:move|change|set|add|switch|schedule|reschedule|pause|resume|stop|start|enable|disable|rename|remove|delete|cancel|draft)\b/i;
-const BRIEFING_OBJECT = /^(?:give|make|write|run|turn|send|create)\s+(?:(?:me|us|on|off)\s+)?(?:(?:the|a|an|my|this|that|today'?s|new|latest|another|weekly|daily)\s+)*(?:[\w.-]+\s+){0,2}(?:briefings?|digests?|roundups?)\b(.*)$/i;
+const BRIEFING_OBJECT = /^(?:give|make|write|run|turn|send|create)\s+(?:(?:me|us|on|off)\s+)?(?:(?:the|a|an|my|this|that|today'?s|new|latest|another|weekly|daily)\s+)*(?:[\w.-]+\s+){0,2}(?:briefings?|routines?|digests?|roundups?)\b(.*)$/i;
 // What may follow the briefing that is a verb's object: nothing, a topic or a time, or a schedule word.
 const OBJECT_TAIL = /^\s*[.!?]*$|^\s+(?:on|off|about|for|at|every|go(?:es)? out|of|called|with|now|please|again|today|right now)\b/i;
 const OBJECT_VERBS = /^(?:save|import|keep|delete|remove|erase|trash|discard|purge|get rid of)\b/i;
@@ -26,7 +26,7 @@ const ACTS_ON = /^(?:save|import|keep|delete|remove|erase|trash|discard|purge|ge
 // verb's whole object ("save this", "delete it for later"): "keep it under 30 minutes" is about a reply.
 const OBJECT = /\b(?:reading|article|essay|link|page|post|video)\b/i;
 const WHOLE_OBJECT = /^(?:this|that|it)(?:\s+(?:one|please|now|too|again|for later|for me))*\s*[.!?]*$/i;
-export const BRIEFING_WORD = /\b(?:briefings?|digest|roundup)\b/i;
+export const BRIEFING_WORD = /\b(?:briefings?|routines?|digest|roundup)\b/i;
 // The verb governs the briefing when only plain words stand between them ("add the rust feed at example.org to the rust briefing"),
 // not when a preposition or a second verb does: "start by explaining the Rust briefing".
 const EXPLAINING = "explain|summari[sz]e|describe|show|tell|read|list|review|understand|check|see|look|learn|compare|analy[sz]e|discuss|outline";
@@ -62,14 +62,14 @@ const nameIn = (text: string, names: string[]) => names.some((name) => new RegEx
 // A name alone is a briefing when a verb that changes one has it as its whole object ("pause rust",
 // "turn on rust") or comes with a time or schedule: "write a Go function" and "start a Go project" are about the language.
 const NAME_VERBS = /^(?:move|change|set|add|turn|switch|send|run|reschedule|pause|resume|stop|start|enable|disable|rename|remove|cancel)\b/i;
-const SCHEDULE = /\boff\b|\bon\s*[.!?]?$|\b(?:source|scope|covering)\b|\b\d{1,2}(?::\d\d)?\s*(?:am|pm)\b|\b\d{1,2}:\d\d\b|\b(?:now|daily|weekly|every|weekdays?|weekends?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b/i;
+const SCHEDULE = /\boff\b|\bon\s*[.!?]?$|\b(?:source|scope|prompt|covering)\b|\b\d{1,2}(?::\d\d)?\s*(?:am|pm)\b|\b\d{1,2}:\d\d\b|\b(?:now|daily|weekly|every|weekdays?|weekends?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b/i;
 const namesProject = (text: string) => NAMED_PROJECT.test(text) || PROJECT.test(text) || GO.test(text);
 
 const FILLER = /^(?:(?:me|the|my|a|an)\s+)+/i;
 
 // "pause rust" and "send me Go" have a briefing's name as their whole object; "start a Go project" does not.
 function onlyName(said: string, names: string[]): boolean {
-  const object = said.replace(NAME_VERBS, "").trim().replace(/^(?:on|off)\s+/i, "").replace(FILLER, "").replace(/\s+(?:briefing|digest|now|please)\b[.!?]*/gi, "").replace(/[.!?]+$/, "").trim();
+  const object = said.replace(NAME_VERBS, "").trim().replace(/^(?:on|off)\s+/i, "").replace(FILLER, "").replace(/\s+(?:briefing|routine|digest|now|please)\b[.!?]*/gi, "").replace(/[.!?]+$/, "").trim();
   return names.some((name) => object.toLowerCase() === name.toLowerCase());
 }
 

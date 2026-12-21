@@ -2,7 +2,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Bot } from "./bot.js";
-import { DEFAULT_BRIEFINGS } from "./briefings/defaults.js";
 import { plan, runDue, runNow, compose, type BriefDeps } from "./briefings/run.js";
 import { etParts, WEEKDAYS } from "./briefings/time.js";
 import { briefingWriter, briefingScope } from "./briefings/model.js";
@@ -51,9 +50,9 @@ const USAGE = `usage: tuber <command>
       [--notify]          also send what changed to the Telegram chat
   sweep videos            import the videos in your YouTube playlist and
       [--notify]          remove those saved; --notify also tells the chat
-  brief due [--notify]    send the briefings whose time has come
-  brief run <name>        send one briefing now; --print shows it, sending nothing
-  brief list              the briefings, their times and when each last went
+  brief due [--notify]    send the routines whose time has come
+  brief run <name>        run one routine now; --print shows it, sending nothing
+  brief list              the routines, their times and when each last went
   skip [add|remove <sender>]
                           whose mail sweeps leave in your inbox
   keep [add|remove <sender>]
@@ -163,12 +162,11 @@ async function sweepAndTell(
 
 async function brief(config: Config, ledger: Ledger, args: string[]): Promise<number> {
   const now = () => new Date();
-  ledger.seedBriefings(DEFAULT_BRIEFINGS, etParts(now()).date);
   const defs = ledger.briefings();
   const [action, name, flag] = args;
   if (action === "list") {
     for (const def of defs) {
-      const days = def.days.map((day) => WEEKDAYS[day]).join(",");
+      const days = def.date ?? def.days.map((day) => WEEKDAYS[day]).join(",");
       console.log(`${def.name}  ${def.enabled ? "on" : "off"}  ${days} ${def.time} ET  last sent ${ledger.lastBriefingSent(def.name) ?? "never"}  ${def.title}`);
     }
     return 0;
@@ -204,7 +202,7 @@ async function brief(config: Config, ledger: Ledger, args: string[]): Promise<nu
     return 0;
   }
   const def = defs.find((entry) => entry.name === name?.toLowerCase());
-  if (!def) throw new Error(`no briefing named ${name}; the briefings are ${defs.map((entry) => entry.name).join(", ")}`);
+  if (!def) throw new Error(`no routine named ${name}; the routines are ${defs.map((entry) => entry.name).join(", ")}`);
   if (flag === "--print") {
     console.log((await compose(deps(false), def)).html);
     return 0;
