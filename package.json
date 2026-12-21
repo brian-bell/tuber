@@ -13,7 +13,12 @@
     "check:unit-probe": "tsc -p tsconfig.json && node dist/test/unit-probe.check.js",
     "check:skill-unit": "tsc -p tsconfig.json && node dist/test/installed-unit.check.js",
     "check:rollout": "tsc -p tsconfig.json && node dist/test/rollout.check.js",
-    "check:publish-unit": "tsc -p tsconfig.json && node dist/test/installed-publisher.check.js"
+    "check:publish-unit": "tsc -p tsconfig.json && node dist/test/installed-publisher.check.js",
+    "experiment:clef": "tsc -p tsconfig.json && node dist/test/clef.check.js",
+    "experiment:clef2": "tsc -p tsconfig.json && node dist/test/clef2.check.js",
+    "experiment:jev": "tsc -p tsconfig.json && node dist/test/clef.check.js --jev",
+    "experiment:jev2": "tsc -p tsconfig.json && node dist/test/clef2.check.js --jev",
+    "eval:intent": "tsc -p tsconfig.json && node dist/test/intent.check.js"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.121",

@@ -33,6 +33,13 @@ the tests; `npm run build` only builds.
   sign-in. Code makes the query from the topic. One tool-free call that sees only the topic names the Reddit
   communities, and one tool-free call writes from the numbered items. Code keeps a claim only when every figure and date
   in it stands in a cited item, and writes every link. There is no provider fallback.
+- The Jev shadow observer (`src/intent/shadow.ts`) is off unless `TUBER_JEV_SHADOW=on` with a Cloudflare account ID and
+  token in the bot's environment, and never in a paid trial. It is a third-party model path outside the three chat routes:
+  after a reply is sent, one tool-free request at a time (five seconds, no retries, no queue) sends only the owner's own typed,
+  single-line free-text message of at most 500 characters, whether it replies, and fixed questions to `api.cloudflare.com`.
+  Commands, confirmations, forwards, inline bots, captions, hidden links, secrets and web-privacy matches are never sent. Its
+  answer changes no reply and runs no tool; the journal keeps only `tuber_shadow` receipts of ids, routes and numbers. There is no
+  fallback. `tuber.service` has no IP filter, so it can already reach that host; the only gate is the setting and keys.
 - The tool route's model never edits the briefings and never sends one. Its
   `propose_briefing_change` and `run_briefing` only put a question; a change or a
   one-off run happens only when the owner's own next typed message is yes, and a
