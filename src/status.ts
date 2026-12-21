@@ -3,7 +3,8 @@ import { daysLeft } from "./expiry.js";
 import type { Mailbox } from "./gmail.js";
 import type { Ledger } from "./ledger.js";
 import { errorText } from "./log.js";
-import { checkResult } from "./model/checks.js";
+import { chatIdentity } from "./chat/scope.js";
+import { checkedPool, checkResult } from "./model/checks.js";
 import { hasKey, parseSpec, type ModelSpec } from "./model/providers.js";
 import type { ReadingLite } from "./readinglite.js";
 import { trialLine } from "./trial.js";
@@ -24,8 +25,13 @@ export function modelLine(config: Config, ledger: Ledger): string {
   const spec = parseSpec(id);
   if (!spec) return `${id} (not a model setting)`;
   if (!hasKey(config)) return `${spec.id} (no gateway token)`;
+  if (spec.auto && config.trial) return `${spec.id} (not used in a paid trial)`;
   const passed = checkResult(config, ledger, spec);
-  return `${spec.id} (${passed === undefined ? "not checked" : passed ? "checked" : "failed its check"})`;
+  const state = passed === undefined ? "not checked" : passed ? "checked" : "failed its check";
+  if (!spec.auto) return `${spec.id} (${state})`;
+  const pool = checkedPool(config, ledger, spec).map((member) => member.id).join(", ");
+  const answered = ledger.routedModel(chatIdentity(config));
+  return `${spec.id} (${state}; pool: ${pool || "none checked"}; last answered by ${answered || "none yet"})`;
 }
 
 export function gatewayLine(config: Config): string {

@@ -523,8 +523,8 @@ code=0
 model_step check || code=$?
 if [ "$code" = 3 ] && [ -z "$KEEP" ]; then
   say "Chat model"
-  # Stopped before the choice changes, so no conversation the bot holds goes on
-  # to another provider. Start below brings it back.
+  # Stopped before the choice changes, so the bot is not reading while its model is set.
+  # A changed model keeps the conversation (chat memory spans companies). Start below brings it back.
   systemctl stop tuber.service 2>/dev/null || true
   model_step ask || echo "The chat model was not changed."
 elif [ "$code" != 0 ] && [ "$code" != 3 ]; then

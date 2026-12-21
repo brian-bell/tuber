@@ -12,7 +12,7 @@ import { RESEARCH_LIMITS } from "../research/limits.js";
 import { choose, CHOOSER_INSTRUCTIONS, CHOOSER_OUTPUT_TOKENS } from "../research/chooser.js";
 import { chosenQuery } from "../research/query.js";
 import { errorText } from "../log.js";
-import type { Model, ModelSpec } from "./providers.js";
+import { poolOf, type Model, type ModelSpec } from "./providers.js";
 import { buildTools, INSTRUCTIONS, toolDescriptions, type ToolHandlers, type ToolName } from "./tools.js";
 
 export interface CheckCase {
@@ -461,8 +461,56 @@ export async function runChecks(
   return { passed, results, usage };
 }
 
-// The recorded result for this model as it is set up now, if there is one.
+// The recorded result for this model as it is set up now, if there is one. An Auto Router setting
+// has passed when any member of its pool has, and failed only when every member has. A paid trial
+// never uses it, so there it has failed without a member being asked.
 export function checkResult(config: Config, ledger: Ledger, spec: ModelSpec): boolean | undefined {
+  if (spec.auto) {
+    if (config.trial) return false;
+    const results = poolOf(spec).map((member) => checkResult(config, ledger, member));
+    if (results.includes(true)) return true;
+    return results.every((result) => result === false) ? false : undefined;
+  }
   const record = ledger.check(spec.id);
   return record?.suite === checkKey(config, spec) ? record.passed : undefined;
+}
+
+// The pool members of an Auto Router setting that passed their check: the only models it may use.
+export function checkedPool(config: Config, ledger: Ledger, spec: ModelSpec): ModelSpec[] {
+  return config.trial ? [] : poolOf(spec).filter((member) => checkResult(config, ledger, member) === true);
+}
+
+export interface PoolResult {
+  // Whether a member passed: in this run for the members it checked, by its recorded result for the rest.
+  passed: boolean;
+  results: CaseResult[];
+  usage: Usage;
+  // Each member the run checked, with that run's own verdict.
+  members: { id: string; passed: boolean }[];
+}
+
+// Each pool member is checked alone, by the same check as when it is set on its own, and its
+// result recorded under its own id. Members that already have a result are left, unless `all`.
+export async function runPoolChecks(
+  config: Config,
+  ledger: Ledger,
+  spec: ModelSpec,
+  qualify: (member: ModelSpec) => Promise<{ passed: boolean; results: CaseResult[]; usage: Usage }>,
+  all: boolean,
+): Promise<PoolResult> {
+  const out: PoolResult = { passed: false, results: [], usage: { input: 0, output: 0 }, members: [] };
+  for (const member of poolOf(spec)) {
+    const recorded = checkResult(config, ledger, member);
+    if (!all && recorded !== undefined) {
+      out.passed ||= recorded;
+      continue;
+    }
+    const run = await qualify(member);
+    out.results.push(...run.results.map((result) => ({ ...result, message: `${member.id}: ${result.message}` })));
+    out.usage.input += run.usage.input;
+    out.usage.output += run.usage.output;
+    out.members.push({ id: member.id, passed: run.passed });
+    out.passed ||= run.passed;
+  }
+  return out;
 }

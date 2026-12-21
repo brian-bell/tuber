@@ -91,7 +91,7 @@ function world(): World {
 // A scripted answer as long and as plain as a model's: several sentences, a figure and a closing question.
 const chatReply = (n: number) => `Chat reply ${n}. That is the short answer, in a sentence. The longer one has a few details, such as version 1.29.4 and a date, and a question to finish: do you want more?`;
 
-const scopeOf = (w: World, provider: string) => chatScope(config(), w.store, OWNER, provider);
+const scopeOf = (w: World) => chatScope(config(), w.store, OWNER);
 
 // The process is gone and the files are not: the ledger is opened again from its file.
 function restart(w: World): void {
@@ -146,7 +146,7 @@ test("a briefing is indexed by its Telegram message with what it claimed and wha
 
   const id = await brief(w, bot);
 
-  const [snapshot] = w.store.snapshots(OWNER, scopeOf(w, "anthropic"), "2026-12-01T00:00:00Z");
+  const [snapshot] = w.store.snapshots(OWNER, scopeOf(w), "2026-12-01T00:00:00Z");
   assert.equal(snapshot!.messageId, id);
   assert.equal(snapshot!.chatId, OWNER);
   assert.equal(snapshot!.sentAt, "2026-12-23T12:05:00.000Z");
@@ -356,35 +356,23 @@ test("after a restart the turns are still there on disk, and gone with the proce
   assert.doesNotMatch(lastChat(ram), /Ottoline/);
 });
 
-test("nothing said under one provider reaches another, not even by switching back or restarting", async () => {
+// Intent: the captain's ruling that chat memory spans companies: what was said, and a briefing sent, stay
+// available after the model moves to another company and back.
+test("what was said and a briefing sent are kept when the model changes company", async () => {
   const w = world();
-  let bot = boot(w);
+  const bot = boot(w);
   const id = await brief(w, bot);
   await say(w, bot, "my sister is called Ottoline");
 
-  await say(w, bot, "model anthropic/claude-sonnet-5.5");
+  assert.equal(await say(w, bot, "model openai/gpt-5.6-terra"), "Model: openai/gpt-5.6-terra");
   await say(w, bot, "what did I tell you?");
   assert.match(lastChat(w), /Ottoline/);
-
-  assert.match(await say(w, bot, "model openai/gpt-5.6-terra"), /new conversation/);
-  await say(w, bot, "what did I tell you?");
-  assert.doesNotMatch(lastChat(w), /Ottoline/);
-  // The briefing was written under the other provider, so a reply to it finds nothing here.
   await say(w, bot, "why did reddit fail?", id);
-  assert.doesNotMatch(lastChat(w), /Claim 1/);
-  assert.match(lastChat(w), /no longer remembered/);
+  assert.match(lastChat(w), /Claim 1/);
 
   await say(w, bot, "model anthropic/claude-opus-5.5");
-  bot = boot(w);
-  await say(w, bot, "what did I tell you?");
-  assert.doesNotMatch(lastChat(w), /Ottoline/);
-  // Switching back does not bring the old briefing's index back either, kept under the earlier setting...
-  await say(w, bot, "why did reddit fail?", id);
-  assert.match(lastChat(w), /no longer remembered/);
-  // ...but a briefing delivered now is indexed under the provider in use.
-  const fresh = await brief(w, bot);
-  await say(w, bot, "why did reddit fail?", fresh);
-  assert.match(lastChat(w), /Claim 1/);
+  await say(w, boot(w), "what did I tell you?");
+  assert.match(lastChat(w), /Ottoline/);
 });
 
 test("a slow reply that is overtaken by /new leaves nothing remembered", async () => {
@@ -405,14 +393,15 @@ test("a slow reply that is overtaken by /new leaves nothing remembered", async (
   assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
 });
 
-test("a provider changed outside the chat starts a fresh conversation at the next message", async () => {
+// Intent: the captain's ruling that chat memory spans companies, whoever changes the setting.
+test("a company changed outside the chat keeps the conversation at the next message", async () => {
   const w = world();
   await say(w, boot(w), "my sister is called Ottoline");
 
   w.store.setSetting("model", "openai/gpt-5.6-terra");
   await say(w, boot(w), "what did I tell you?");
 
-  assert.doesNotMatch(lastChat(w), /Ottoline/);
+  assert.match(lastChat(w), /Ottoline/);
 });
 
 test("a yes or no that nothing was waiting for is answered but not kept as conversation", async () => {
@@ -643,59 +632,19 @@ test("a snapshot is kept per scope: another bot's entry with the same message nu
   assert.equal(store.snapshots(OWNER, "bot-b/1/anthropic/0", "2000-01-01T00:00:00Z")[0]!.claims[0]!.text, "B's claim.");
 });
 
-// Intent: the plan's "binds the writer and its scope together": a model switch while a
-// briefing is being written or sent must not move its index to the other provider.
-test("a briefing is indexed for the provider it was made under, though the model changes while it is sent", async () => {
-  const w = world();
-  const bot = boot(w);
-  const before = scopeOf(w, "anthropic");
-  const sendMessage = w.chat.sendMessage.bind(w.chat);
-  w.chat.sendMessage = async (...args: Parameters<typeof sendMessage>) => {
-    w.store.setSetting("model", "openai/gpt-5.6-terra");
-    reconcileChat(config(), w.store);
-    return sendMessage(...args);
-  };
-
-  await say(w, bot, "/brief run rustblog");
-
-  assert.equal(w.store.snapshots(OWNER, before, "2026-12-01T00:00:00Z").length, 1);
-  assert.equal(w.store.snapshots(OWNER, scopeOf(w, "openai"), "2026-12-01T00:00:00Z").length, 0);
-});
-
-// Intent: the plan's fresh start "even after restart or switch-back", whoever changes the
-// setting: the chat, setup, or the configured default or server.
-test("an A to B to A change, made outside any chat turn, still forgets what was kept under A", async () => {
-  const w = world();
-  const settings = config();
-  await say(w, boot(w), "my sister is called Ottoline");
-  const id = await brief(w, boot(w));
-  const first = scopeOf(w, "anthropic");
-
-  w.store.setSetting("model", "openai/gpt-5.6-terra");
-  reconcileChat(settings, w.store);
-  w.store.setSetting("model", "anthropic/claude-opus-5.5");
-  reconcileChat(settings, w.store);
-  restart(w);
-
-  assert.notEqual(scopeOf(w, "anthropic"), first);
-  assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
-  await say(w, boot(w), "why did reddit fail?", id);
-  assert.match(lastChat(w), /no longer remembered/);
-});
-
-// Intent: the plan's "memory follows the model's company and the gateway": a company change starts a
-// new conversation, a model change within one company does not, a gateway change does.
-test("one company's conversation is kept across its models and ended by another company or gateway", () => {
+// Intent: the captain's ruling that chat memory spans companies: a change of model, even to another
+// company's, keeps the conversation, and a change of gateway still ends it.
+test("a conversation is kept across every company's models and ended only by another gateway", () => {
   const w = world();
   const at = (gateway: string) => config({ TUBER_CLOUDFLARE_GATEWAY: gateway });
-  const first = chatScope(at("tuber"), w.store, OWNER, "anthropic");
+  const first = chatScope(at("tuber"), w.store, OWNER);
 
-  assert.equal(chatScope(at("tuber"), w.store, OWNER, parseSpec("anthropic/claude-sonnet-5.5")!.provider), first);
-  const other = chatScope(at("tuber"), w.store, OWNER, "openai");
-  assert.notEqual(other, first);
-  const moved = chatScope(at("elsewhere"), w.store, OWNER, "openai");
-  assert.notEqual(moved, other);
-  assert.notEqual(chatScope(at("tuber"), w.store, OWNER, "openai"), moved);
+  w.store.setSetting("model", "openai/gpt-6-luna");
+  reconcileChat(at("tuber"), w.store);
+  assert.equal(chatScope(at("tuber"), w.store, OWNER), first);
+  const moved = chatScope(at("elsewhere"), w.store, OWNER);
+  assert.notEqual(moved, first);
+  assert.notEqual(chatScope(at("tuber"), w.store, OWNER), moved);
 });
 
 // Intent: the approved disk choice limits retention to 24 hours, and /new clears the conversation.
@@ -955,27 +904,18 @@ test("a message gets the time now, so the age of a recalled fact is not a guess"
 
 const turnsHeld = (bot: Bot): number => Number((bot as unknown as { memory: { db: Ledger["database"] } }).memory.db.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n);
 
-// Intent: the plan's provider isolation and `/new` hold for the RAM option as for the disk one.
-test("in RAM mode a provider changed outside the chat, a /model switch and /new each leave nothing to carry", async () => {
+// Intent: `/new` clears the conversation for the RAM option as for the disk one, and a company change does not.
+test("in RAM mode /new leaves nothing to carry and a /model switch to another company leaves it", async () => {
   const w = world();
   const bot = boot(w, { TUBER_CHAT_MEMORY: "ram" });
   await say(w, bot, "my sister is called Ottoline");
+  await say(w, bot, "model openai/gpt-5.6-terra");
   await say(w, bot, "what did I tell you?");
   assert.match(lastChat(w), /Ottoline/);
 
-  w.store.setSetting("model", "openai/gpt-5.6-terra");
-  await say(w, bot, "what did I tell you?");
-  assert.doesNotMatch(lastChat(w), /Ottoline/);
-
-  await say(w, bot, "my cat is called Biscuit");
-  await say(w, bot, "model anthropic/claude-opus-5.5");
-  await say(w, bot, "what did I tell you?");
-  assert.doesNotMatch(lastChat(w), /Biscuit/);
-
-  await say(w, bot, "my dog is called Pepper");
   await say(w, bot, "/new");
   await say(w, bot, "what did I tell you?");
-  assert.doesNotMatch(lastChat(w), /Pepper/);
+  assert.doesNotMatch(lastChat(w), /Ottoline/);
 });
 
 test("in RAM mode the idle sweep forgets exchanges with no message to read them", async () => {
@@ -1015,26 +955,6 @@ test("what was forwarded or composed by an inline bot is answered but not kept",
 
   assert.equal(chatCalls(w).length, 2);
   assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
-});
-
-// Intent: the scope key's epoch means switching away and back never shows an index made in an earlier stay.
-test("a briefing indexed in one stay with a provider is not visible in the next stay with it", () => {
-  const w = world();
-  const settings = config();
-  const move = (model: string) => {
-    w.store.setSetting("model", model);
-    reconcileChat(settings, w.store);
-  };
-  move("anthropic/claude-opus-5.5");
-  move("openai/gpt-5.6-terra");
-  move("anthropic/claude-opus-5.5");
-  w.store.addSnapshot(snapshotOf({ provider: scopeOf(w, "anthropic") }));
-  assert.equal(w.store.snapshots(OWNER, scopeOf(w, "anthropic"), "2000-01-01T00:00:00Z").length, 1);
-
-  move("openai/gpt-5.6-terra");
-  move("anthropic/claude-opus-5.5");
-
-  assert.equal(w.store.snapshots(OWNER, scopeOf(w, "anthropic"), "2000-01-01T00:00:00Z").length, 0);
 });
 
 test("a scheduled briefing sent as several Telegram messages is found by each of them", async () => {
@@ -1084,8 +1004,8 @@ test("a word in the question does not pick a digest; only a name that qualifies 
   assert.match(lastChat(v), /Briefing "Rust blog"/);
 });
 
-// Intent: no conversation is carried from one provider to another, a question waiting for an answer included.
-test("a question back is not answered after the provider changed between the question and the answer", async () => {
+// Intent: the captain's ruling that chat memory spans companies, a question waiting for an answer included.
+test("a question back is still answered after the company changed between the question and the answer", async () => {
   const w = world();
   const bot = boot(w);
   await brief(w, bot, "rustblog");
@@ -1096,7 +1016,7 @@ test("a question back is not answered after the provider changed between the que
 
   await say(w, bot, "the Rust one");
 
-  assert.doesNotMatch(lastChat(w), /Claim 1|what was in that digest/);
+  assert.match(lastChat(w), /Claim 1/);
 });
 
 // Intent: the plan forbids a briefing taking the topic by a word in the question, and "today's" is a day like "yesterday's".

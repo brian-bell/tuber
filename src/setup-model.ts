@@ -15,14 +15,14 @@ const NEEDS_CHOICE = 3;
 
 function usable(config: Config, wanted: string): ModelSpec | null {
   const spec = parseSpec(wanted);
-  return spec && hasKey(config) ? spec : null;
+  return spec && hasKey(config) && !(spec.auto && config.trial) ? spec : null;
 }
 
 // The configured default, then each company's own default, in the order status lists them.
 function offer(config: Config): ModelSpec | undefined {
   for (const wanted of [config.defaultModel, ...PROVIDERS]) {
     const spec = parseSpec(wanted);
-    if (spec) return spec;
+    if (spec && !(spec.auto && config.trial)) return spec;
   }
   return undefined;
 }
@@ -35,7 +35,8 @@ async function ask(config: Config, ledger: Ledger): Promise<void> {
     say("There is no Cloudflare account ID and gateway token, so the chat has no model until both are entered.\n");
     return;
   }
-  say(`The chat model ${current} is not a company/model catalog id.\n`);
+  const asked = parseSpec(current);
+  say(asked?.auto && config.trial ? `The chat model ${current} is Auto Router, which a paid trial does not use.\n` : `The chat model ${current} is not a company/model catalog id.\n`);
   const suggested = offer(config);
   const prompt = suggested ? `Model to use [Enter for ${suggested.id}, s keeps ${current}]: ` : `Model to use, as company/model (s keeps ${current}): `;
   // Not a terminal interface: setup's own questions read lines the same way.
@@ -48,7 +49,8 @@ async function ask(config: Config, ledger: Ledger): Promise<void> {
       return;
     }
     const chosen = answer ? parseSpec(answer) : suggested;
-    if (!chosen) say(`${answer || "That"} is not a company/model catalog id.\n`);
+    if (chosen?.auto && config.trial) say("Auto Router is not used in a paid trial.\n");
+    else if (!chosen) say(`${answer || "That"} is not a company/model catalog id.\n`);
     else {
       ledger.setSetting("model", chosen.id);
       reconcileChat(config, ledger);

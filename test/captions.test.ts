@@ -8,7 +8,9 @@ import { parseLink } from "../src/links.js";
 import { Fetchers } from "../src/sources/index.js";
 import { captionModel } from "../src/sources/model.js";
 import { runner, type Run } from "../src/sources/run.js";
-import { ledger } from "./fakes.js";
+import { checkKey } from "../src/model/checks.js";
+import { parseSpec } from "../src/model/providers.js";
+import { config, ledger } from "./fakes.js";
 import { says } from "./models.js";
 import { fixture, web } from "./sources.js";
 
@@ -109,4 +111,46 @@ test("yt-dlp and ffmpeg are run with no token or key in their environment", asyn
   const env = await runner("/opt/tuber/tools")("env", [], { cwd: "/", timeoutMs: 10_000 });
 
   assert.deepEqual(env.trim().split("\n").map((line) => line.split("=")[0]).sort(), ["HOME", "LANG", "PATH"]);
+});
+
+// Intent: one model setting serves every model call, captions included: under Auto Router the frames go to the
+// router with no tools and only a checked model's reading is used.
+test("an Auto Router setting reads a video's frames as an image request with no tools, and refuses an unchecked model's reading", async () => {
+  const store = ledger();
+  const checked = config();
+  const id = "anthropic/claude-haiku-5.5";
+  store.recordCheck(id, checkKey(checked, parseSpec(id)!), true, "2026-12-15T00:00:00Z");
+  store.setSetting("model", "anthropic/auto");
+  const requests: { headers: Headers; body: { model: string; tools?: unknown; messages: { content: unknown }[] } }[] = [];
+  const reading = [JSON.stringify({ captions: true, top: 0.78, bottom: 0.95 }), CAPTIONS];
+  let routed = id;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    requests.push({ headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+    return Response.json(
+      { id: "c", object: "chat.completion", created: 1, model: routed, choices: [{ index: 0, message: { role: "assistant", content: reading[requests.length - 1] ?? CAPTIONS }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
+      { headers: { "cf-aig-routed-model": routed } },
+    );
+  };
+  try {
+    const { fetch } = web({ "api.fxtwitter.com": fixture("x-video.json"), "video.twimg.com": "mp4" });
+    const fetchers = () => new Fetchers({ toolsDir: "/nonexistent", invidiousUrls: [], captionModel: () => captionModel(checked, store), fetch, run: ffmpeg });
+
+    const { markdown } = await fetchers().document(parseLink(VIDEO_POST)!);
+
+    assert.ok(markdown.includes(CAPTIONS));
+    assert.equal(requests.length, 2);
+    for (const request of requests) {
+      assert.equal(request.body.model, "cloudflare/auto");
+      assert.equal(request.body.tools, undefined);
+      assert.equal(request.headers.get("cf-aig-allowed-models"), id);
+      assert.match(JSON.stringify(request.body.messages), /"type":"image_url"/);
+    }
+
+    routed = "anthropic/claude-opus-5.5";
+    requests.length = 0;
+    await assert.rejects(fetchers().document(parseLink(VIDEO_POST)!), /anthropic\/claude-opus-5\.5 answered, which has not passed its check/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

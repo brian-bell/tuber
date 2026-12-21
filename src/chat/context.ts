@@ -3,7 +3,7 @@
 // the model judges what matters. Code decides only what a message names exactly: a reply names
 // its target (a delivered briefing or an earlier answer of ours), and a briefing the message
 // names or asks about by its word ("the Rust digest", "today's digest") is the one carried, with a
-// question back when that is ambiguous. Nothing is carried across /new or a provider change.
+// question back when that is ambiguous. Nothing is carried across /new or a change of gateway.
 import type { BriefingSnapshot, Ledger } from "../ledger.js";
 import { CHAT_LIMITS, type ChatMemory, type Turn } from "./memory.js";
 

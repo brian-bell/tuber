@@ -32,9 +32,9 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
   The bot also warns you a week before it ends.
 - `model` shows which model reads other messages; `model company/model` changes
   it, with a Cloudflare catalog id such as `anthropic/claude-opus-5.5`; a bare company name takes its
-  default model. Anything that is not one of these commands goes to that model. Changing
-  the company starts a new conversation, so what you told one company is not sent
-  to another.
+  default model; `anthropic/auto` or `auto` lets Cloudflare's Auto Router pick, see [The model](#the-model).
+  Anything that is not one of these commands goes to that model. Changing the model, even to
+  another company's, keeps the conversation.
 - Ordinary messages are a conversation with that model, with no tools. See
   [Conversation](#conversation). `/new` starts a fresh one.
 - `sweep` takes the newsletters out of your Gmail inbox now. `skip` shows and
@@ -176,10 +176,9 @@ keeps 12 exchanges for 24 hours, on disk so a restart keeps them (`TUBER_CHAT_ME
 keeps them in memory only). A request carries at most 8 KiB of it, each turn with the time
 it was said. A reply to one of Tuber's answers also names that answer. What a request
 saved or looked up stays as its title, version, date, advisory numbers and link, never
-a summary. `/new` clears it and any question waiting for a yes. A change of the model's company
-or of the gateway clears
-it for good: nothing carries to another company, even back again, and a change of the
-model setting made outside the chat does the same. A change of model within one company keeps it. The model check runs the tool cases,
+a summary. `/new` clears it and any question waiting for a yes. A change of the gateway clears
+it for good. A change of model, even to another company's, keeps it, so what you told
+one company can be read by another. The model check runs the tool cases,
 the routing policy (code, no model) and three tool-free chat cases through the same
 renderer and instructions chat uses, with its own output cap for each kind so the whole
 run stays under the trial limit; a change to any of them means each model passes its
@@ -204,7 +203,7 @@ does not, and it never runs in a paid trial. `TUBER_LAST30DAYS=off` turns it off
   one tool-free call writes from at most 60 numbered items. Code keeps a claim only when every figure and date in it
   stands in a cited item and writes every link. When the model fails or nothing it wrote holds up, the newest dated items
   are sent instead, marked as not summarized. The reply says which sources answered and which did not.
-- One 30-day question or lookup runs at a time; `/new` or a change of the model's company drops one that is running.
+- One 30-day question or lookup runs at a time; `/new` drops one that is running.
 - X posts come from xAI's search, which costs the xAI account, by an estimate not yet measured, 10 to 15 cents a question. Setup's "xAI key for X posts"
   prompt takes a key made for this, separate from the chat model, which reaches xAI only through the Cloudflare gateway; it is kept in
   `/etc/tuber-last30/xai-key`, which only root reads, and goes only to a second, X-only run of the engine, which sends it to
@@ -223,7 +222,7 @@ paid trial; with it off the chat answers as before and says it cannot check live
 
 The lookup runs beside the chat for at most 90 seconds, so a later message is answered in its own order.
 The answer arrives as a reply to its question. After 30 seconds Tuber says it is reading further.
-`/new`, or a change of the model's company, drops a lookup that is still running: its answer is neither sent nor remembered.
+`/new` drops a lookup that is still running: its answer is neither sent nor remembered.
 
 - A tool-free chooser sees only your message, the time, the stored subject and, for a bare follow-up,
   your previous message. It decides whether to look and proposes at most 12 search words. Code rejects
@@ -503,8 +502,8 @@ credits, which carry a 5 percent fee.
 
 Each request goes to `https://api.cloudflare.com/client/v4/accounts/<account>/ai/v1/chat/completions`
 with `cf-aig-gateway-id` naming the gateway, `cf-aig-allowed-providers` naming the
-model's own company so no other company's host answers, `cf-aig-max-attempts: 1` so the
-gateway never retries on another host, and `cf-aig-collect-log-payload: false` so the gateway
+model's own company (for Auto Router, every checked pool company) so no other company's host answers, `cf-aig-max-attempts: 1` so the
+gateway never retries a fixed model on another host (Auto Router may fall back to another checked model, below), and `cf-aig-collect-log-payload: false` so the gateway
 logs the model, tokens, cost and time but not your words. Cloudflare sees every message
 sent to a model. A model is offered only when the gateway's account ID and token are set
 and the model has passed
@@ -518,8 +517,24 @@ say a failed source failed when the briefing was made without claiming a new che
 and not invent a live fact such as the weather. Tool and conversation calls have
 separate output caps so a trial's spending limit holds. A change to any case, the
 routing code or the instructions means each model passes its check again. There is no
-automatic fallback: if the model fails,
+automatic fallback by Tuber: if the model fails,
 the bot says so, and links still import.
+
+### Auto Router
+
+`model anthropic/auto` lets Cloudflare's Auto Router pick among one company's checked
+models, and `model auto` among every company's. Cloudflare's classifier reads each
+conversation, briefing excerpts included, to choose a model, so it is one more reader
+of every message, and Cloudflare, not Tuber, decides which pool member answers and may
+fall back to another checked model, which Tuber accepts. A model outside the checked pool, such as a retired model's successor, has then received the request, and Tuber refuses its reply. The pool is written in `src/model/providers.ts`
+from Cloudflare's Auto Router list (for Anthropic: `claude-haiku-5.5`, `claude-sonnet-5.5`
+and `claude-opus-5.5`). `tuber-run check anthropic/auto` checks each pool model alone
+and records each result; a request names only the ones that passed in
+`cf-aig-allowed-models`, their companies in `cf-aig-allowed-providers`, and a random
+`cf-aig-session-id` made for each conversation and renewed by `/new`, never a chat or
+person id. Tuber reads `cf-aig-routed-model` on every reply, uses none from a model
+outside the checked pool and says which model answered. `status` names the model that
+answered last. A paid trial refuses Auto Router.
 
 The model that acts has fixed tools only; the conversation model has none. It has no shell, cannot send mail and cannot
 promote inbox items. It sees titles, sizes and results, not article text. It can
@@ -939,9 +954,9 @@ shows the result.
 
 If the chosen model is not a catalog id, setup asks which model to use instead: Enter takes the
 default, and `s` keeps the choice. With no
-answer nothing changes, since the bot never switches company by itself. Without the
-gateway's account ID and token, Tuber has no model. After an update to this version the bot has
-no model until setup is run again to enter them. Setup
+answer nothing changes, since the bot never changes the model by itself. Without the
+gateway's account ID and token, Tuber has no model, and setup asks for them. An install that already
+has them keeps its model across an update. Setup
 ends by asking the browser service for `https://example.com/`, and says whether
 it opened.
 

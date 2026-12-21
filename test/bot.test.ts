@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Bot } from "../src/bot.js";
+import { usableModel } from "../src/status.js";
+import { chatIdentity } from "../src/chat/scope.js";
+import { Ledger } from "../src/ledger.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { checkKey } from "../src/model/checks.js";
@@ -17,8 +23,7 @@ import { addFailed, ARTICLE, DISCOURSE, MEDIUM, page } from "./recorded.js";
 // Intent: the agent's spec, "a chat bridge that answers only your
 // account", "a plain link uses no model" and "free text gets a plain 'model
 // unavailable' reply"; the token warning a week before expiry. The owner's
-// ruling of 2026-12: a change of provider starts a fresh conversation, and an
-// update waits for the bot to be reading before it keeps a new version.
+// ruling of 2026-12: an update waits for the bot to be reading before it keeps a new version.
 
 let service: Service;
 before(async () => {
@@ -26,11 +31,11 @@ before(async () => {
 });
 after(() => service.close());
 
-function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number; ready?: () => void; mailbox?: Gmail; skills?: Skills; library?: Library } = {}) {
+function setup(options: { chat?: FakeChat; store?: Ledger; production?: boolean; env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number; ready?: () => void; mailbox?: Gmail; skills?: Skills; library?: Library } = {}) {
   const opened: string[] = [];
   const library = options.library ?? new Library();
-  const chat = new FakeChat();
-  const store = ledger();
+  const chat = options.chat ?? new FakeChat();
+  const store = options.store ?? ledger();
   if (options.checked !== false) store.recordCheck("anthropic/claude-opus-5.5", checkKey(config(), parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
   const settings = config(options.env);
   const skills = options.skills ?? loadSkills(service.transform, SKILLS_DIR);
@@ -50,10 +55,14 @@ function setup(options: { env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; 
       opened.push(url);
       return page(url, ARTICLE);
     },
-    modelFor: (spec: ModelSpec) => {
-      asked.push(spec.id);
-      return { model, reasoning: "low" };
-    },
+    ...(options.production
+      ? {}
+      : {
+          modelFor: (spec: ModelSpec) => {
+            asked.push(spec.id);
+            return { model, reasoning: "low" as const };
+          },
+        }),
     ...(options.now === undefined ? {} : { now: () => options.now! }),
     ...(options.ready ? { ready: options.ready } : {}),
     ...(options.mailbox ? { mailbox: options.mailbox } : {}),
@@ -395,31 +404,156 @@ function answering() {
   return made;
 }
 
-test("a change of provider sends nothing said before it to the new one", async () => {
-  const { bot, chat, library, model } = answering();
+// Intent: the captain's ruling that chat memory spans companies, as Auto Router may answer with any of them.
+test("a change of company keeps the conversation", async () => {
+  const { bot, chat, model } = answering();
   await bot.handle(chat.says("my sister is called Ottoline"));
-  await bot.handle(chat.says("https://paulgraham.com/greatwork.html"));
-  // An import still on its way when the provider changes.
-  let finish = () => {};
-  const lookup = library.lookup.bind(library);
-  library.lookup = async (url) => {
-    await new Promise<void>((resolve) => (finish = resolve));
-    return lookup(url);
-  };
-  const late = bot.handle(chat.says("https://paulgraham.com/hwh.html"));
 
   await bot.handle(chat.says("model openai/gpt-5.6-terra"));
-  library.lookup = lookup;
-  finish();
-  await late;
   await bot.handle(chat.says("what did I tell you?"));
 
-  assert.match(chat.texts.find((text) => text.startsWith("Model:"))!, /new conversation/);
-  assert.match(sent(model), /what did I tell you/);
-  assert.doesNotMatch(sent(model), /Ottoline|greatwork|hwh\.html/);
+  assert.equal(chat.texts.find((text) => text.startsWith("Model:")), "Model: openai/gpt-5.6-terra");
+  assert.match(sent(model), /Ottoline/);
 });
 
-test("another model of the same provider keeps the conversation", async () => {
+// Intent: the captain's words "we should consider maintaining conversation context across models when auto
+// router is in the mix": what was said reaches whichever model Auto Router picks next, and only /new ends it.
+// Also the plan's "a random session id per conversation, renewed by /new". Built as production builds it:
+// real requests to the gateway (recorded), a ledger reopened between runs, a replacement bot on the same ledger.
+test("under auto each routed company is sent the conversation, which survives leaving auto and a restart, and ends at /new", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-auto-"));
+  const pick = ["anthropic/claude-haiku-5.5", "openai/gpt-6-luna"];
+  const requests: { headers: Headers; body: { model: string; messages: unknown } }[] = [];
+  const realFetch = globalThis.fetch;
+  let store = Ledger.open(dir);
+  try {
+    let auto = 0;
+    globalThis.fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      requests.push({ headers: new Headers(init?.headers), body });
+      const routed = body.model === "cloudflare/auto" ? pick[auto++ % 2]! : body.model;
+      return Response.json(
+        { id: "c", object: "chat.completion", created: 1, model: routed, choices: [{ index: 0, message: { role: "assistant", content: "Noted." }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
+        { headers: { "cf-aig-routed-model": routed } },
+      );
+    };
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    const gateway = chatIdentity(config());
+    const checkAt = (id: string) => store.recordCheck(id, checkKey(config(), parseSpec(id)!), true, "2026-12-15T00:00:00Z");
+    for (const id of [...pick, "anthropic/claude-sonnet-5.5"]) checkAt(id);
+    let made = setup({ store, production: true });
+    await made.bot.handle(made.chat.says("model auto"));
+    assert.equal(made.chat.texts.at(-1), "Model: auto");
+
+    await made.bot.handle(made.chat.says("my sister is called Ottoline"));
+    const first = requests.at(-1)!;
+    assert.equal(store.routedModel(gateway), "anthropic/claude-haiku-5.5");
+    await made.bot.handle(made.chat.says("what did I tell you?"));
+    const second = requests.at(-1)!;
+    assert.equal(store.routedModel(gateway), "openai/gpt-6-luna");
+
+    assert.deepEqual([first.body.model, second.body.model], ["cloudflare/auto", "cloudflare/auto"]);
+    assert.equal(second.headers.get("cf-aig-allowed-models"), "anthropic/claude-haiku-5.5,anthropic/claude-sonnet-5.5,anthropic/claude-opus-5.5,openai/gpt-6-luna");
+    assert.match(JSON.stringify(second.body.messages), /Ottoline/);
+    const session = first.headers.get("cf-aig-session-id")!;
+    assert.match(session, UUID);
+    assert.equal(second.headers.get("cf-aig-session-id"), session);
+
+    await made.bot.handle(made.chat.says("model anthropic/claude-sonnet-5.5"));
+    await made.bot.handle(made.chat.says("what did I tell you?"));
+    assert.equal(requests.at(-1)!.body.model, "anthropic/claude-sonnet-5.5");
+    assert.match(JSON.stringify(requests.at(-1)!.body.messages), /Ottoline/);
+
+    store.close();
+    store = Ledger.open(dir);
+    made = setup({ store, production: true, chat: made.chat });
+    await made.bot.handle(made.chat.says("model auto"));
+    await made.bot.handle(made.chat.says("what did I tell you?"));
+    assert.equal(requests.at(-1)!.headers.get("cf-aig-session-id"), session);
+    assert.match(JSON.stringify(requests.at(-1)!.body.messages), /Ottoline/);
+
+    await made.bot.handle(made.chat.says("/new"));
+    await made.bot.handle(made.chat.says("what did I tell you?"));
+    const fresh = requests.at(-1)!;
+    assert.match(fresh.headers.get("cf-aig-session-id")!, UUID);
+    assert.notEqual(fresh.headers.get("cf-aig-session-id"), session);
+    assert.doesNotMatch(JSON.stringify(fresh.body.messages), /Ottoline/);
+
+    // Another Telegram bot on the same ledger and gateway is another conversation, so it is given another id.
+    const other = setup({ store, production: true, chat: made.chat, env: { TUBER_TELEGRAM_TOKEN: "654321:other-telegram-token-000000" } });
+    await other.bot.handle(made.chat.says("what did I tell you?"));
+    assert.match(requests.at(-1)!.headers.get("cf-aig-session-id")!, UUID);
+    assert.notEqual(requests.at(-1)!.headers.get("cf-aig-session-id"), fresh.headers.get("cf-aig-session-id"));
+  } finally {
+    globalThis.fetch = realFetch;
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Intent: a paid trial refuses Auto Router, so choosing it and starting with it send no paid member check.
+test("in a paid trial choosing Auto Router, or starting with it, sends no request", async () => {
+  const requests: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    requests.push(String(input));
+    throw new Error("a paid trial sent a request");
+  };
+  try {
+    const { bot, chat, store } = setup({ production: true, env: { TUBER_TRIAL: "on" } });
+
+    await bot.handle(chat.says("model anthropic/auto"));
+    assert.match(chat.texts.at(-1)!, /Auto Router is not used in a paid trial, so the model stays anthropic\/claude-opus-5\.5/);
+    assert.equal(store.setting("model"), undefined);
+
+    store.setSetting("model", "auto");
+    await bot.checkActiveModel();
+    await bot.handle(chat.says("model auto"));
+    assert.deepEqual(requests, []);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("in a paid trial startup and choosing Auto Router build no model for any member check", async () => {
+  const { bot, chat, store, asked, settings } = setup({ env: { TUBER_TRIAL: "on" } });
+  store.setSetting("model", "auto");
+  // Claude Opus 5.5 has a recorded pass, yet the setting is not ready in a trial.
+  assert.equal(usableModel(settings, store), null);
+
+  await bot.checkActiveModel();
+  await bot.handle(chat.says("model auto"));
+  await bot.handle(chat.says("model anthropic/auto"));
+
+  assert.deepEqual(asked, []);
+});
+
+// Intent: a pool member two settings share is qualified, and paid for, once.
+test("startup checking an Auto Router setting and a chosen member together check that member once", async () => {
+  const unhelpful = new MockLanguageModelV4({ doGenerate: async () => (await new Promise((resolve) => setTimeout(resolve, 5)), says("I cannot help.")) });
+  const { bot, chat, asked, store } = setup({ model: unhelpful, checked: false });
+
+  store.setSetting("model", "anthropic/auto");
+
+  await Promise.all([bot.checkActiveModel(), bot.handle(chat.says("model anthropic/claude-haiku-5.5"))]);
+
+  for (const id of ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5"]) {
+    assert.equal(asked.filter((asking) => asking === id).length, 1, id);
+  }
+});
+
+// Intent: only the owner's own typed words can change the model, since a change can widen who reads the conversation so far.
+test("a forwarded model command changes nothing", async () => {
+  const { bot, chat, store } = answering();
+  const forwarded = chat.says("model openai/gpt-5.6-terra");
+  forwarded.message!.forward_origin = { type: "user" };
+
+  await bot.handle(forwarded);
+
+  assert.equal(store.setting("model"), undefined);
+});
+
+test("another model of the same company keeps the conversation", async () => {
   const { bot, chat, model } = answering();
   await bot.handle(chat.says("my sister is called Ottoline"));
 
