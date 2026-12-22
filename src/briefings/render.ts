@@ -1,6 +1,7 @@
 // Telegram HTML for a briefing. The version line and the line of what could not
 // be read are made here from what was fetched, never by the writer; every link
 // is a fetched item's own address.
+import { NO_FIT, ONE_MESSAGE } from "../research/fit.js";
 import { advisoryIds, type Claim, type Verified } from "./verify.js";
 import { etLong, etParts, etShort } from "./time.js";
 import type { BriefingLogEntry } from "../ledger.js";
@@ -142,5 +143,24 @@ export function renderPlain(def: BriefingDef, text: string, now: Date): Rendered
     html: fitted.html,
     entry: entryOf(first, [], "", { versions: [], notReached: [] }),
     claims: sent.map((part) => ({ text: part, from: [] as string[] })),
+  };
+}
+
+// A web run's words, as plain text, in one message that stands alone: the lookup itself fits whole statements and entries to `room`
+// (research/fit.ts), so nothing here cuts or re-reads them. What is kept for later questions is only what code wrote from the run
+// (`facts`: query, titles, dates, links); the model's own sentences are never kept, and a one-line refusal, which code wrote, is.
+const headOf = (def: BriefingDef, now: Date): string => `${def.title} — ${etLong(etParts(now).date)}`;
+
+// The room a lookup has for its own words under the heading, with a margin for the date reading differently by the time it is sent.
+export const roomFor = (def: BriefingDef, now: Date): number => ONE_MESSAGE - headOf(def, now).length - 2 - 16;
+
+export function renderLookup(def: BriefingDef, text: string, now: Date, facts: string[], line: boolean, fit = true): Rendered & { plain: string } {
+  const plain = `${headOf(def, now)}\n\n${text}`;
+  const kept = line ? [text] : fit ? facts : [NO_FIT];
+  return {
+    plain,
+    html: escapeHtml(plain),
+    entry: entryOf(kept[0] ?? "", kept.join("\n").match(/https:\/\/[^\s<>"']+/g) ?? [], kept.join("\n"), { versions: [], notReached: [] }),
+    claims: kept.map((part) => ({ text: part, from: [] as string[] })),
   };
 }

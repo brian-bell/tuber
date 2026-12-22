@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Bot } from "./bot.js";
 import { plan, runDue, runNow, compose, type BriefDeps } from "./briefings/run.js";
 import { etParts, WEEKDAYS } from "./briefings/time.js";
-import { briefingWriter, briefingScope } from "./briefings/model.js";
+import { briefingWriter, briefingScope, briefingWeb } from "./briefings/model.js";
 import { setupBuild } from "./build/setup.js";
 import { shadowFromEnv } from "./intent/shadow.js";
 import { loadConfig, type Config } from "./config.js";
@@ -180,6 +180,8 @@ async function brief(config: Config, ledger: Ledger, args: string[]): Promise<nu
     ownerId: telegramOwnerId,
     read,
     writer: briefingWriter(config, ledger, (spec) => makeModel(config, ledger, spec)),
+    // A preview sends nothing, so it spends no search either.
+    ...(send ? { web: briefingWeb(config, ledger, (spec) => makeModel(config, ledger, spec)) } : {}),
     now,
     ...(telegramOwnerId !== undefined ? { scope: briefingScope(config, ledger, telegramOwnerId) } : {}),
   });

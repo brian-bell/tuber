@@ -37,11 +37,14 @@ import {
 } from "./lookup.js";
 import { ProbeError, resolveAll, type ProbeDeps } from "./probe.js";
 import type { ReadDeps } from "./readers.js";
+import { errorText } from "../log.js";
 import { runNow, type BriefDeps } from "./run.js";
 import { etLong, etParts, etShort } from "./time.js";
 import { slotView } from "./slots.js";
 import type { BriefingDef, Item, SourceDef } from "./types.js";
 import { verify } from "./verify.js";
+import { Deferred } from "./admission.js";
+import type { RoutineWeb } from "./web.js";
 import { parseWriterOutput, writerPrompt } from "./writer.js";
 
 export interface ChatBriefingDeps {
@@ -54,6 +57,10 @@ export interface ChatBriefingDeps {
   // The writer is chosen when a briefing is made, so a model that has since failed
   // its check is not used.
   writer: () => BriefDeps["writer"];
+  // Takes a job that goes on beside the command queue.
+  background?: (job: Promise<unknown>) => void;
+  // What a routine with no saved sources may look up, chosen when it runs.
+  web?: () => RoutineWeb;
   fetch: typeof fetch;
   resolve?: ProbeDeps["resolve"];
   now: () => Date;
@@ -121,7 +128,7 @@ export class BriefingChat {
     return [
       `${def.title} (${def.name}): ${def.enabled ? "on" : "off"}, ${when(def)}`,
       `Prompt: ${def.prompt}`,
-      def.sources.length ? `Sources (${def.sources.length}):` : "No sources: it writes from its prompt alone, with nothing checked against a source.",
+      def.sources.length ? `Sources (${def.sources.length}):` : "No sources: it writes from its prompt alone, with nothing checked against a source. If its prompt asks about something a public page would answer, or for the last 30 days, a run looks it up on the web or researches the last 30 days instead (at most 2 searches and 8 pages, from a share of the monthly searches), and says in one line when it cannot.",
       ...def.sources.map((source) => `• ${source.id}: ${source.label}${source.official ? "" : " (community)"}, ${source.url}`),
     ].join("\n");
   }
@@ -255,14 +262,38 @@ export class BriefingChat {
   // --- running --------------------------------------------------------------
 
   private briefDeps(): BriefDeps {
-    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), now: this.deps.now, ...(this.deps.ownerId !== undefined ? { scope: this.deps.scope(this.deps.ownerId) } : {}) };
+    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), ...(this.deps.web ? { web: this.deps.web() } : {}), now: this.deps.now, ...(this.deps.ownerId !== undefined ? { scope: this.deps.scope(this.deps.ownerId) } : {}) };
   }
 
-  // Sends one routine now and leaves its record, as the timer's run does.
+  // Sends one routine now and leaves its record, as the timer's run does. A routine with no sources may look things up, which takes up to
+  // minutes, so it goes on beside the command queue and says so; a run that finds a question of the owner's in progress is not made.
   async run(name: string): Promise<string> {
     const def = this.def(name);
-    await recordRun(this.deps.statusDir, "briefings", (tally) => runNow(this.briefDeps(), def, tally));
-    return `Ran the ${def.title} routine.`;
+    // A run that waits for the browser is recorded as waiting, not as a failure.
+    let waited: Deferred | undefined;
+    const job = recordRun(this.deps.statusDir, "briefings", async (tally) => {
+      try {
+        return await runNow(this.briefDeps(), def, tally);
+      } catch (err) {
+        if (!(err instanceof Deferred)) throw err;
+        waited = err;
+        tally.add("waiting", `The ${def.title} routine is waiting: ${err.message}`);
+        return { lines: [...tally.status], counts: tally.counts, status: tally.status };
+      }
+    });
+    const said = (text: string) => this.deps.chat.sendMessage(this.deps.ownerId, text, { plain: true }).catch(() => undefined);
+    const wait = (err: Deferred) => `The ${def.title} routine was not run: ${err.blocker === "chat" ? "a lookup of yours is in progress" : "another routine's lookup is in progress"}. Ask again once it is done.`;
+    if (def.sources.length > 0 || !this.deps.background) {
+      await job;
+      return waited ? wait(waited) : `Ran the ${def.title} routine.`;
+    }
+    this.deps.background(
+      job.then(
+        () => (waited ? said(wait(waited)) : undefined),
+        (err) => said(`The ${def.title} routine could not be run: ${errorText(err)}`),
+      ),
+    );
+    return `Running the ${def.title} routine; it arrives here when it is done.`;
   }
 
   // Asked for in words, a run is a question first, since it sends a message and, with sources,
@@ -274,7 +305,7 @@ export class BriefingChat {
     const defs = this.defs();
     const existing = defs.find((def) => def.name === wanted || def.title.toLowerCase() === wanted);
     if (!existing) throw new ChangeError(`There is no routine named ${wanted}. The routines are ${defs.map((def) => def.name).join(", ") || "none yet"}.`);
-    return this.deps.gate.ask(`Run the ${existing.title} routine now?`, [existing.sources.length ? `It reads its ${existing.sources.length} sources and sends the result here once.` : "It writes from its prompt alone and sends the result here once."], () => this.run(existing.name));
+    return this.deps.gate.ask(`Run the ${existing.title} routine now?`, [existing.sources.length ? `It reads its ${existing.sources.length} sources and sends the result here once.` : "It writes from its prompt alone and sends the result here once. If its prompt asks about something a public page would answer, or for the last 30 days, your yes also lets it run that web lookup or 30-day research, spending up to 2 searches and 8 pages."], () => this.run(existing.name));
   }
 
   // --- lookups --------------------------------------------------------------

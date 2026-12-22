@@ -1,7 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { BuildService } from "./build/service.js";
+import { QuestionHold } from "./briefings/admission.js";
 import { BriefingChat, NOT_TYPED } from "./briefings/chat.js";
-import { briefingScope, briefingWriter } from "./briefings/model.js";
+import { briefingScope, briefingWeb, briefingWriter } from "./briefings/model.js";
 import { assertPublic, resolveAll, type ProbeDeps } from "./briefings/probe.js";
 import { ChangeGate } from "./briefings/gate.js";
 import { parseCommand, type Command } from "./command.js";
@@ -12,7 +13,7 @@ import type { DeleteGate } from "./gate.js";
 import type { Mailbox } from "./gmail.js";
 import { formatImport, type Importer } from "./importer.js";
 import type { JevShadow, Route } from "./intent/shadow.js";
-import type { BriefingSnapshot, Ledger } from "./ledger.js";
+import type { BriefingSnapshot, Ledger, WebService } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { extractUrls } from "./links.js";
 import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission } from "./receipt.js";
@@ -111,6 +112,11 @@ export interface BotDeps {
   now?: () => number;
 }
 
+// How long a question in chat holds the browser and the 30-day engine against a routine, if its process dies; it is released when the answer is sent.
+const WEB_HOLD_MS = 4 * 60_000;
+// Past its deadline a lookup still sends its answer, which a routine must not start in the middle of.
+const HOLD_MARGIN_MS = 60_000;
+
 class NotSetUp extends SetupFault {
   constructor() {
     super("Gmail is not set up. Run the setup script again to sign in to Google.");
@@ -177,9 +183,25 @@ export class Bot {
       statusDir: config.statusDir,
       read: { fetch: web?.fetch ?? fetch, page: web?.page ?? browserFetch(config.browserSocket) },
       writer: () => briefingWriter(config, ledger, (spec) => this.model(spec)),
+      web: () =>
+        briefingWeb(config, ledger, (spec) => this.model(spec), {
+          ...(web?.search ? { search: web.search } : {}),
+          ...(web?.researchPage ? { page: web.researchPage } : {}),
+          ...(web?.resolve ? { resolve: web.resolve } : {}),
+          ...(this.deps.last30?.engine ? { engine: this.deps.last30.engine } : {}),
+          ...(this.deps.last30?.installed ? { installed: this.deps.last30.installed } : {}),
+          ...(this.deps.last30?.fetch ?? web?.fetch ? { fetch: (this.deps.last30?.fetch ?? web?.fetch)! } : {}),
+          ...(this.deps.last30 && "google" in this.deps.last30 ? { google: this.deps.last30.google } : {}),
+          now: () => this.now,
+        }),
       fetch: web?.fetch ?? fetch,
       ...(web?.resolve ? { resolve: web.resolve } : {}),
       now: () => new Date(this.now),
+      // A run asked for in chat goes on beside the queue, so later messages are answered meanwhile.
+      background: (job) => {
+        this.running.add(job);
+        void job.finally(() => this.running.delete(job));
+      },
       gate: this.changes,
       scope: (chatId) => briefingScope(config, ledger, chatId),
     });
@@ -701,20 +723,27 @@ export class Bot {
     this.memory.scope(scope);
     const guard: Guard = { epoch: this.memory.epoch, scope, reader: spec.provider };
     return {
-      text: "Researching the last 30 days of that. I will answer this message when I have it, within 3 minutes.",
+      text: "Researching the last 30 days of that. I will answer this message when I have it, within 3 minutes of starting (a routine run that already holds the engine goes first).",
       after: () => this.beginLast30(message, asked.query, spec, guard),
     };
   }
 
-  // Runs beside the queue like a lookup does, and takes the same one place, so only one of them runs at a time.
+  // Runs beside the queue like a lookup does; it holds the engine, which a public lookup does not use.
   private beginLast30(message: TelegramMessage, topic: string, spec: ModelSpec, guard: Guard): void {
     const { config } = this.deps;
     const controller = new AbortController();
+    // A routine's web run waits while this one runs (chat first).
+    const hold = new QuestionHold(this.deps.ledger, "engine", () => this.now);
+    hold.take(WEB_HOLD_MS);
     this.lookup = { controller };
     const deadlineController = new AbortController();
     const deadline = deadlineController.signal;
     const totalMs = this.deps.last30?.totalMs ?? LAST30_LIMITS.totalMs;
-    const deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The 30-day question passed its deadline", "TimeoutError")), totalMs);
+    // The deadline starts when the engine is free: time spent behind a routine's run is not the question's own.
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const startDeadline = () => {
+      deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The 30-day question passed its deadline", "TimeoutError")), totalMs);
+    };
     const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
     const chatId = message.chat.id;
     const release = currentTrace()?.hold() ?? (() => {});
@@ -722,6 +751,12 @@ export class Bot {
       let reply: string;
       let facts: string[] = [];
       try {
+        // Held for the whole run, not only the wait, so no routine starts while this question is using the engine; a hold that cannot be
+        // written for that whole window means the question does not start.
+        const ready = await hold.activate(totalMs + HOLD_MARGIN_MS, AbortSignal.any([controller.signal, ...(this.stopping ? [this.stopping] : [])]));
+        if (ready === "cancelled") return;
+        if (ready === "unreserved") throw new Error("I could not reserve the 30-day engine just now, so I did not start. Ask again in a moment");
+        startDeadline();
         const out = await lastThirtyDays(
           {
             engine: this.deps.last30?.engine ?? engineClient(config.last30Socket, () => this.now),
@@ -755,6 +790,7 @@ export class Bot {
       .finally(() => {
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
+        hold.drop();
         release();
       });
     this.running.add(done);
@@ -781,12 +817,17 @@ export class Bot {
   private beginLookup(message: TelegramMessage, text: string, spec: ModelSpec, guard: Guard, topic: string | undefined, failed: { label: string; url: string | undefined } | undefined, browse?: BrowseRequest): void {
     const { config, ledger, web } = this.deps;
     const controller = new AbortController();
+    const hold = new QuestionHold(this.deps.ledger, "browser", () => this.now);
+    hold.take(WEB_HOLD_MS);
     this.lookup = { controller };
     // A held timer, not AbortSignal.timeout: that one never keeps the process alive, so a lookup waiting on a page that
     // never answers could be left pending with nothing else running to end it.
     const deadlineController = new AbortController();
     const deadline = deadlineController.signal;
-    const deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The lookup passed its deadline", "TimeoutError")), this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs);
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const startDeadline = () => {
+      deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The lookup passed its deadline", "TimeoutError")), this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs);
+    };
     const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
     const chatId = message.chat.id;
     const notice = setTimeout(() => {
@@ -808,6 +849,11 @@ export class Bot {
         receipt("lookup", trace.update, { result, opened: counts.opened, failed: counts.failed, slow: counts.slow, plain: counts.plain, browser: counts.opened - counts.plain });
       };
       try {
+        // A hold written for the whole lookup, or no lookup beside a routine's run.
+        const ready = await hold.activate((this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs) + HOLD_MARGIN_MS, AbortSignal.any([controller.signal, ...(this.stopping ? [this.stopping] : [])]));
+        if (ready === "cancelled") return;
+        if (ready === "unreserved") throw new Error("I could not reserve the browser just now, so I did not look it up. Ask again in a moment");
+        startDeadline();
         const out = await research(
           {
             search: web?.search ?? braveSearch(config.braveKey!),
@@ -853,6 +899,7 @@ export class Bot {
         clearTimeout(notice);
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
+        hold.drop();
         release();
       });
     this.running.add(done);

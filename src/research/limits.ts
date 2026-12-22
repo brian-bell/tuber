@@ -6,6 +6,8 @@ export const RESEARCH_LIMITS = {
   // two others would wait up to three seconds of its own time limit for one of them to end, and then fail unread.
   pagesAtOnce: 2,
   searchesPerWindow: 900,
+  // The share of those that routines may spend together, so a scheduled run cannot use up what the owner's questions need.
+  routineSearchesPerWindow: 300,
   windowMs: 30 * 86_400_000,
   // One lookup runs at a time, outside the chat queue, and is stopped after this.
   deadlineMs: 90_000,

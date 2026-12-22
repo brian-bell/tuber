@@ -75,6 +75,9 @@ export interface SlotRow {
   attempts: number;
 }
 
+export type WebService = "browser" | "engine";
+const holdName = (service: WebService, who: "chat" | "routine"): string => `web_${service}_${who}_until`;
+
 export class Ledger {
   private readonly db: DatabaseSync;
 
@@ -93,9 +96,22 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS briefing_slots (name TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (name, day));
       ${CHAT_SCHEMA}
       CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
-      CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL, routine INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
+    // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat
+    // search. A new ledger is made with it; an old one is altered under one write lock after a recheck, since the bot and the timer open
+    // the ledger together and both may see the old table, and a current ledger takes no lock.
+    if (this.lacksRoutineColumn()) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        if (this.lacksRoutineColumn()) this.db.exec("ALTER TABLE search_log ADD COLUMN routine INTEGER NOT NULL DEFAULT 0");
+        this.db.exec("COMMIT");
+      } catch (err) {
+        this.db.exec("ROLLBACK");
+        throw err;
+      }
+    }
     this.migrateRoutines();
   }
 
@@ -157,6 +173,66 @@ export class Ledger {
   reserveSearch(now: number, limit: number, windowMs: number): boolean {
     this.db.prepare("DELETE FROM search_log WHERE at <= ?").run(now - windowMs);
     return this.db.prepare("INSERT INTO search_log (at) SELECT ? WHERE (SELECT COUNT(*) FROM search_log WHERE at > ?) < ?").run(now, now - windowMs, limit).changes === 1;
+  }
+
+  private lacksRoutineColumn(): boolean {
+    return !this.db.prepare("PRAGMA table_info(search_log)").all().some((column) => column.name === "routine");
+  }
+
+  // Who is using one of the two services a web run needs, the public browser or the single 30-day engine connection, shared by the bot and
+  // the timer through this file. Each service has its own hold, so a run that needs one never delays a question that needs the other.
+  // A question typed in chat always takes its place; a routine's run takes it only when neither a question nor another routine holds that
+  // service, and otherwise waits. A hold lapses after `ttlMs`, so a process that died holding one blocks nothing for long.
+  // Returns the hold's token, which only its own release clears (a later question's hold is never cleared by an earlier one ending), or
+  // who held it when a routine was refused, read in the same transaction as the refusal.
+  holdWeb(service: WebService, who: "chat", now: number, ttlMs: number): { token: string };
+  holdWeb(service: WebService, who: "routine", now: number, ttlMs: number): { token: string } | { blocker: "chat" | "routine" };
+  holdWeb(service: WebService, who: "chat" | "routine", now: number, ttlMs: number): { token: string } | { blocker: "chat" | "routine" } {
+    const token = randomUUID();
+    const value = `${now + ttlMs}|${token}`;
+    if (who === "chat") {
+      this.setSetting(holdName(service, "chat"), value);
+      return { token };
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const blocker = this.holdUntil(holdName(service, "chat")) > now ? "chat" : this.holdUntil(holdName(service, "routine")) > now ? "routine" : undefined;
+      if (!blocker) this.setSetting(holdName(service, "routine"), value);
+      this.db.exec("COMMIT");
+      return blocker ? { blocker } : { token };
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  private holdUntil(name: string): number {
+    return Number((this.setting(name) ?? "0").split("|")[0]);
+  }
+
+  // Whether a routine's run holds that service now: a question typed in chat that needs it waits for the run to end.
+  routineHolding(service: WebService, now: number): boolean {
+    return this.holdUntil(holdName(service, "routine")) > now;
+  }
+
+  // One conditional write, so a hold another connection took after this one lapsed is never cleared.
+  releaseWeb(service: WebService, who: "chat" | "routine", token: string): void {
+    this.db.prepare("UPDATE settings SET value = '0' WHERE name = ? AND value LIKE ?").run(holdName(service, who), `%|${token}`);
+  }
+
+  // A routine's search is taken only when the routines together have spent less than `routineLimit` and every search less than `limit`
+  // in the window, in one statement; a routine can never use the share left for questions.
+  reserveRoutineSearch(now: number, limit: number, routineLimit: number, windowMs: number): boolean {
+    this.db.prepare("DELETE FROM search_log WHERE at <= ?").run(now - windowMs);
+    return (
+      this.db
+        .prepare("INSERT INTO search_log (at, routine) SELECT ?, 1 WHERE (SELECT COUNT(*) FROM search_log WHERE at > ?) < ? AND (SELECT COUNT(*) FROM search_log WHERE at > ? AND routine = 1) < ?")
+        .run(now, now - windowMs, limit, now - windowMs, routineLimit).changes === 1
+    );
+  }
+
+  routineSearchesUsed(now: number, windowMs: number): number {
+    return Number(this.db.prepare("SELECT COUNT(*) AS n FROM search_log WHERE at > ? AND routine = 1").get(now - windowMs)!.n);
   }
 
   searchesUsed(now: number, windowMs: number): number {
@@ -222,13 +298,29 @@ export class Ledger {
       .map((row) => readRoutine(String(row.definition)));
   }
 
+  // Runs `write` only while the routine is still the save a run began with (the same revision), and in the same write transaction as that check, so an
+  // edit, deletion or replacement made through another connection cannot fall between the check and the write.
+  whileUnchanged(def: BriefingDef, write: () => void): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const now = this.briefings().find((one) => one.name === def.name);
+      const same = now !== undefined && now.rev === def.rev;
+      if (same) write();
+      this.db.exec("COMMIT");
+      return same;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   saveBriefing(def: BriefingDef): void {
     const next = Number(this.db.prepare("SELECT COALESCE(MAX(position), 0) + 1 AS n FROM briefings").get()!.n);
     this.db
       .prepare(
         "INSERT INTO briefings (name, position, definition) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET definition = excluded.definition",
       )
-      .run(def.name, next, JSON.stringify({ ...def, scope: def.prompt }));
+      .run(def.name, next, JSON.stringify({ ...def, scope: def.prompt, rev: randomUUID() }));
   }
 
   // Gives each row written before routines a prompt, in one transaction. The Grok Build naming

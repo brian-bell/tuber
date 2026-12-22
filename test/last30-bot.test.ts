@@ -34,6 +34,7 @@ interface World {
   installed: { yes: boolean };
   prompts: string[];
   store: ReturnType<typeof ledger>;
+  calls: { google: number };
 }
 
 function world(env: NodeJS.ProcessEnv = {}, empty?: { youtube: Promise<void> }): World {
@@ -64,8 +65,10 @@ function world(env: NodeJS.ProcessEnv = {}, empty?: { youtube: Promise<void> }):
     return parseEngineOutput(fixture("last30/engine-home-assistant.json"), NOW);
   };
   const installed = { yes: true };
+  const calls = { google: 0 };
   const google: GoogleCalls = {
     call: async <T>(url: string) => {
+      calls.google++;
       if (empty) {
         await empty.youtube;
         return { items: [] } as T;
@@ -87,7 +90,7 @@ function world(env: NodeJS.ProcessEnv = {}, empty?: { youtube: Promise<void> }):
     now: () => NOW,
     last30: { engine: run, installed: () => installed.yes, fetch: feed, google },
   });
-  return { bot, chat, model, engine, installed, prompts, store };
+  return { bot, chat, model, engine, installed, prompts, store, calls };
 }
 
 test("a typed /last30days is acknowledged at once and answered under its own question with fetched links", async () => {
@@ -214,4 +217,36 @@ test("a 30-day job canceled by a model change stays canceled when the model is s
 
   assert.equal(w.chat.sent.length, before, w.chat.texts.slice(before).join(" | "));
   assert.equal(w.bot["memory"].turns(OWNER, NOW).length, turns);
+});
+
+test("a 30-day question does not wait for a routine that holds only the browser, and while it runs it holds the engine and not the browser", async () => {
+  const w = world();
+  const routine = w.store.holdWeb("browser", "routine", NOW, 240_000);
+  await w.bot.handle(w.chat.says("/last30days home assistant"));
+  // Bounded: a question that wrongly waited for the browser would otherwise leave the test waiting for it.
+  for (let waited = 0; w.engine.asked.length === 0 && waited < 2000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(w.engine.asked.length, 1, "the engine was asked while a routine held the browser");
+  await w.bot.handle(w.chat.says("/new"));
+  w.store.releaseWeb("browser", "routine", "token" in routine ? routine.token : "");
+
+  const running = world();
+  let release!: () => void;
+  running.engine.hold = new Promise<void>((resolve) => (release = resolve));
+  await running.bot.handle(running.chat.says("/last30days home assistant"));
+  assert.deepEqual(running.store.holdWeb("engine", "routine", NOW, 240_000), { blocker: "chat" });
+  assert.ok("token" in running.store.holdWeb("browser", "routine", NOW, 240_000));
+  release();
+  await running.bot.idle();
+});
+
+test("a 30-day question cancelled while a routine holds the engine asks the engine nothing and starts no YouTube request", async () => {
+  // Chat-first decision: the question waits for the routine's run; cancelling it there must not start work afterwards.
+  const w = world();
+  const routine = w.store.holdWeb("engine", "routine", NOW, 240_000);
+  await w.bot.handle(w.chat.says("/last30days home assistant"));
+  await w.bot.handle(w.chat.says("/new"));
+  w.store.releaseWeb("engine", "routine", "token" in routine ? routine.token : "");
+  await w.bot.idle();
+  assert.deepEqual(w.engine.asked, []);
+  assert.deepEqual([w.prompts.length, w.calls.google], [0, 0]);
 });

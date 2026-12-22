@@ -9,7 +9,9 @@ import { reasonOf, type SweepResult, type Tally } from "../record.js";
 import type { Chat } from "../telegram.js";
 import { assemble, collect, versionsOf, windowStart } from "./collect.js";
 import type { ReadDeps } from "./readers.js";
-import { renderBriefing, renderList, renderPlain, type Cited, type Rendered } from "./render.js";
+import { Deferred } from "./admission.js";
+import { webStep, type RoutineWeb } from "./web.js";
+import { renderBriefing, renderList, renderLookup, renderPlain, type Cited, type Rendered } from "./render.js";
 import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, scheduledOn } from "./time.js";
 import type { BriefingDef, BriefingSlot } from "./types.js";
 import { verify } from "./verify.js";
@@ -31,6 +33,8 @@ export interface BriefDeps {
   // The key a snapshot is kept under (chat/scope.ts), chosen together with the writer, so a
   // briefing is indexed for the provider that wrote it even if the setting changes mid-run.
   scope?: string;
+  // How a routine with no saved sources may look its prompt up on the web; absent where nothing may (a preview).
+  web?: RoutineWeb;
 }
 
 export interface Due {
@@ -71,6 +75,8 @@ export const slotsOf = (ledger: Ledger): BriefingSlot[] =>
     .map((def) => ({ name: def.name, days: def.days, time: def.time, ...(def.date ? { date: def.date } : {}), lastSent: ledger.lastBriefingSent(def.name) }));
 
 export interface Composed extends Rendered {
+  // Sent as plain text, split by Telegram's own rule, in place of the html.
+  plain?: string;
   kind: "briefing" | "list";
   notReached: string[];
   failed: string[];
@@ -95,10 +101,17 @@ export function plainAddress(address: string): string {
   }
 }
 
-// A routine with no saved sources: one tool-free call from the prompt, the time and the first
-// lines of its own last messages. Nothing is fetched, so nothing is checked against a source and the
-// record says so.
+// A routine with no saved sources: its web run when its prompt calls for one (web.ts), otherwise one tool-free call from the
+// prompt, the time and the first lines of its own last messages. That call fetches nothing, so nothing is checked against a
+// source and the record says so.
 async function composePlain(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
+  const looked = await webStep(deps.web, deps.ledger, def, deps.now);
+  if (looked) {
+    // A lookup's words are code's own, with links it wrote from pages it opened, and are sent whole. The record says only what the run showed.
+    const rendered = renderLookup(def, looked.text, deps.now(), looked.facts, looked.line, looked.fit);
+    // A notice that nothing fit is not a delivered checked answer, and the record says so.
+    return { ...rendered, kind: "briefing", notReached: [], failed: [], sources: [], note: looked.fit ? looked.note : "not looked up: the answer was too long to send in one message" };
+  }
   if ("unavailable" in deps.writer) throw new Error(`the ${def.title} routine was not run: ${deps.writer.unavailable}`);
   const now = deps.now();
   const since = new Date(now.getTime() - LOG_DAYS * 86_400_000).toISOString();
@@ -150,8 +163,25 @@ export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Compos
 }
 
 // A routine with a date goes out once: after its day's run, or when that day is recorded missed, it is off.
+// Every write a run makes about its routine goes through whileUnchanged: a run that began before the owner confirmed an edit, a
+// removal or a replacement must not undo it, mark the replacement sent or give it the old one's history.
 function finishOnce(ledger: Ledger, def: BriefingDef): void {
-  if (def.date) ledger.saveBriefing({ ...def, enabled: false });
+  if (def.date) ledger.whileUnchanged(def, () => ledger.saveBriefing({ ...def, enabled: false }));
+}
+// False when the routine was edited, replaced or removed since the run's plan was made, and nothing was written.
+function mark(ledger: Ledger, def: BriefingDef, day: string, state: Parameters<Ledger["setSlot"]>[2], attempts: number, at: string): boolean {
+  return ledger.whileUnchanged(def, () => ledger.setSlot(def.name, day, state, attempts, at));
+}
+
+// The admission of a planned run, made in the same transaction as the routine check: the slot must not have been served meanwhile either.
+function admit(ledger: Ledger, def: BriefingDef, day: string, attempts: number, at: string): boolean {
+  let admitted = false;
+  ledger.whileUnchanged(def, () => {
+    if (ledger.slot(def.name, day)?.state === "sent") return;
+    ledger.setSlot(def.name, day, "trying", attempts, at);
+    admitted = true;
+  });
+  return admitted;
 }
 
 async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Tally): Promise<void> {
@@ -159,32 +189,36 @@ async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Ta
   const composed = await compose(deps, def);
   const ids: number[] = [];
   const scope = deps.scope ?? "";
-  const messageId = await deps.chat.sendMessage(deps.ownerId, composed.html, { html: true, ids });
+  const messageId = await deps.chat.sendMessage(deps.ownerId, composed.plain ?? composed.html, composed.plain === undefined ? { html: true, ids } : { plain: true, ids });
   // Saved only after the send: a briefing that did not go out is not one to dedupe against.
   const sentAt = deps.now().toISOString();
-  deps.ledger.addBriefingLog({ name: def.name, day, sentAt, kind: composed.kind, entry: composed.entry });
-  // Indexed by every number Telegram gave the message, so a reply to any part finds it.
-  // The message is already out: a failure to index it is logged, never a reason to send it again.
-  try {
-    const sent = (ids.length ? ids : [messageId]).filter((id) => id > 0);
-    if (sent.length > 0) {
-      deps.ledger.addSnapshot({
-        chatId: deps.ownerId,
-        messageId: sent[0]!,
-        ids: sent,
-        provider: scope,
-        name: def.name,
-        title: def.title,
-        kind: composed.kind,
-        sentAt,
-        claims: composed.claims,
-        sources: composed.sources,
-        ...(composed.note ? { note: composed.note } : {}),
-      });
+  // The message is out; a routine the owner removed, replaced or edited meanwhile gets no history or reply index from it.
+  const written = deps.ledger.whileUnchanged(def, () => {
+    deps.ledger.addBriefingLog({ name: def.name, day, sentAt, kind: composed.kind, entry: composed.entry });
+    // Indexed by every number Telegram gave the message, so a reply to any part finds it.
+    // The message is already out: a failure to index it is logged, never a reason to send it again.
+    try {
+      const sent = (ids.length ? ids : [messageId]).filter((id) => id > 0);
+      if (sent.length > 0) {
+        deps.ledger.addSnapshot({
+          chatId: deps.ownerId!,
+          messageId: sent[0]!,
+          ids: sent,
+          provider: scope,
+          name: def.name,
+          title: def.title,
+          kind: composed.kind,
+          sentAt,
+          claims: composed.claims,
+          sources: composed.sources,
+          ...(composed.note ? { note: composed.note } : {}),
+        });
+      }
+    } catch (err) {
+      log(`could not index the ${def.name} briefing for questions about it: ${errorText(err)}`);
     }
-  } catch (err) {
-    log(`could not index the ${def.name} briefing for questions about it: ${errorText(err)}`);
-  }
+  });
+  if (!written) return;
   const quiet = composed.entry.links.length === 0 && composed.kind === "briefing" && def.sources.length > 0;
   tally.add(composed.kind === "list" ? "list-sent" : quiet ? "quiet-sent" : "sent", `Sent the ${def.title} briefing for ${etShort(day)}${composed.kind === "list" ? " as a list" : ""}`);
   for (let i = 0; i < composed.notReached.length; i++) tally.count("not-reached");
@@ -197,7 +231,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
   const now = deps.now();
   tally.slots = slotsOf(deps.ledger);
   for (const { def, day } of work.missed) {
-    deps.ledger.setSlot(def.name, day, "failed", deps.ledger.slot(def.name, day)?.attempts ?? 0, now.toISOString());
+    if (!mark(deps.ledger, def, day, "failed", deps.ledger.slot(def.name, day)?.attempts ?? 0, now.toISOString())) continue;
     tally.add("missed", `The ${def.title} briefing for ${etShort(day)} was not sent`);
     finishOnce(deps.ledger, def);
   }
@@ -205,18 +239,27 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
   let tried = 0;
   for (const { def, day } of work.due) {
     const attempts = (deps.ledger.slot(def.name, day)?.attempts ?? 0) + 1;
-    deps.ledger.setSlot(def.name, day, "trying", attempts, now.toISOString());
+    // A routine the owner changed or removed since the plan was made, or one already sent, is not started.
+    if (!admit(deps.ledger, def, day, attempts, now.toISOString())) continue;
     tried++;
     try {
       await deliver(deps, def, day, tally);
-      deps.ledger.setSlot(def.name, day, "sent", attempts, deps.now().toISOString());
+      mark(deps.ledger, def, day, "sent", attempts, deps.now().toISOString());
       finishOnce(deps.ledger, def);
       sent++;
     } catch (err) {
+      // Chat has the browser: the slot stays open and the next poll tries again, without using one of its attempts.
+      if (err instanceof Deferred) {
+        mark(deps.ledger, def, day, "trying", attempts - 1, now.toISOString());
+        tried--;
+        log(`the ${def.name} routine waits: ${err.message}`);
+        tally.add("waiting", `The ${def.title} routine is waiting: ${err.message}`);
+        continue;
+      }
       log(`the ${def.name} briefing failed: ${errorText(err)}`);
       tally.add("problem", `The ${def.title} briefing could not be sent: ${reasonOf(err)}`);
       if (attempts >= MAX_ATTEMPTS) {
-        deps.ledger.setSlot(def.name, day, "failed", attempts, deps.now().toISOString());
+        if (!mark(deps.ledger, def, day, "failed", attempts, deps.now().toISOString())) continue;
         finishOnce(deps.ledger, def);
         await deps.chat?.sendMessage(deps.ownerId!, `The ${def.title} briefing for ${etLong(day)} was not sent: ${errorText(err)}`, { plain: true }).catch(() => undefined);
       }
@@ -235,7 +278,7 @@ export async function runNow(deps: BriefDeps, def: BriefingDef, tally: Tally): P
   await deliver(deps, def, today.date, tally);
   const state = deps.ledger.slot(def.name, today.date)?.state;
   if (scheduledOn(def, today.date) && today.minutes >= parseClock(def.time) - OPENS_BEFORE_MIN && (state === undefined || state === "trying")) {
-    deps.ledger.setSlot(def.name, today.date, "sent", (deps.ledger.slot(def.name, today.date)?.attempts ?? 0) + 1, now.toISOString());
+    mark(deps.ledger, def, today.date, "sent", (deps.ledger.slot(def.name, today.date)?.attempts ?? 0) + 1, now.toISOString());
   }
   if (def.date && def.date <= today.date) finishOnce(deps.ledger, def);
   tally.slots = slotsOf(deps.ledger);

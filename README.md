@@ -56,7 +56,15 @@ which it turns off), a prompt of at most 1,500 characters, on or off, and up to 
 20. With sources, a routine is a briefing: Tuber reads the sources and writes up what is new, checking every claim
 against them (below). With none, one tool-free model call writes from the prompt, the time and the first lines of the
 routine's own last five messages; it fetches nothing, links nothing, and the message is recorded as not checked
-against sources. A run acts on nothing. Routines are kept in the ledger, so adding or changing one needs no
+against sources. A run acts on nothing.
+
+A routine with no sources may also look things up on the web at its time. If its prompt is one a public page would answer, such as
+"What is the weather in Boston right now?", it runs the same public lookup as a typed question: at most two searches and eight
+pages, only with `TUBER_SEARCH=on`, a Brave key and a ready model, never in a paid trial, and every statement checked against
+the pages it cites. If its prompt asks for the last 30 days, it runs the 30-day engine (when it is on and installed). Routines
+together spend at most 300 of the 900 searches allowed in 30 days, so your own questions keep the rest; the 30-day engine spends
+none. A run that cannot look anything up sends one line saying why. Chat comes first: while a question you typed is being looked up or researched, a routine's run that needs the same service waits for the next poll without using an attempt, and a `/routine run` then says so and does nothing. A question you type while a routine's run is using the same service (the browser for a lookup, the engine for a 30-day answer) waits for it; one that needs the other service does not wait. A web answer is one message; if it would pass Telegram's limit, whole statements are left out from the end with a line saying so, and if even the first cannot fit, a notice says nothing was sent. These runs start in the `tuber-brief` service (the timer) or in the bot (the typed `/routine run`, which runs at once and goes on beside the command queue, or "run the Go routine" in words, after your typed yes); both use the `tuber`
+account, the same environment file and the group-owned browser and engine sockets, so updating needs no `deploy/setup.sh` run. Routines are kept in the ledger, so adding or changing one needs no
 update of the repository.
 
 Out of the box, from the rows a ledger already held, Tuber sends one technical briefing a day, Monday to Saturday, to your chat at
@@ -128,13 +136,13 @@ Claude Code's briefing reads its GitHub releases, which carry the same text as
 
 ### From Telegram
 
-Fixed `/routine` commands (`/brief` is the same command) use no model:
+Fixed `/routine` commands (`/brief` is the same command) are recognized without a model; only `/routine run` can then use one, as the row below says:
 
 | Command | Does |
 | --- | --- |
 | `/routine list` | each routine, whether it is on, its time, the next one and the last sent |
 | `/routine show <name>` | its prompt and sources; `/routine log <name>` lists what it last sent |
-| `/routine run <name>` | runs it now, logs it and records the run like the timer's |
+| `/routine run <name>` | runs it at once, since you typed it, logs it and records the run like the timer's; with no sources, a prompt a public page would answer or that asks for the last 30 days can use a web lookup or 30-day research for that run, which goes on beside the command queue. Asking in words ("run the Go routine") puts a question first and runs only after your typed yes |
 | `/routine time <name> <day> <h:mm am\|pm>` | moves it, for example `/routine time rust wed 8:00 am`; the day may be left out |
 | `/routine time <name> on <date> <h:mm am\|pm>` | makes it a one-day routine, for example `on dec 25 9am`, `on tomorrow 9am` or `on 2026-12-25 9am`; it turns off after that day and a past date is refused |
 | `/routine on <name>`, `/routine off <name>` (or `resume`, `pause`) | turns it on or off |
