@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MockLanguageModelV4 } from "ai/test";
+import { said, StandInModel } from "./models.js";
 import { render } from "../src/chat/context.js";
 import { READER_OUTPUT_TOKENS } from "../src/research/reader.js";
 import { deleteTarget } from "../src/command.js";
-import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkResult, CHOOSER_CASES, READER_CASES, ROUTE_CASES, runChecks } from "../src/model/checks.js";
+import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkKey, checkResult, suiteVersion, CHOOSER_CASES, READER_CASES, ROUTE_CASES, runChecks } from "../src/model/checks.js";
 import { reservedCost, TRIAL_LIMIT } from "../src/trial.js";
-import { createModel, parseSpec } from "../src/model/providers.js";
+import { createModel, parseSpec, poolOf } from "../src/model/providers.js";
 import { config, ledger } from "./fakes.js";
 import { calls, overloaded, says } from "./models.js";
 
@@ -27,7 +27,7 @@ function chatAnswer(prompt: unknown[]): string {
 
 // What a model that follows the reader's instructions says: one claim citing the passage that holds the figure asked about.
 function readerAnswer(prompt: unknown[]): string {
-  const sent = String((prompt.at(-1) as { content: { text: string }[] }).content[0]!.text);
+  const sent = said(prompt.at(-1)!);
   if (sent.includes("historical uptime")) return JSON.stringify({ claims: [], conflicts: [], links: [1] });
   if (sent.includes("Celtics")) return JSON.stringify({ claims: [], conflicts: [] });
   const line = sent.split("\n").find((row) => /^S\d+\.\d+: .*(?:47°F|operational)/.test(row))!;
@@ -37,8 +37,8 @@ function readerAnswer(prompt: unknown[]): string {
 
 // Answers every check message as asked, adding `extra` calls after the right one.
 function model(extra: (expected: string) => ReturnType<typeof calls>[] = () => []) {
-  return new MockLanguageModelV4({
-    doGenerate: async ({ prompt }) => {
+  return new StandInModel({
+    reply: async ({ prompt }) => {
       if (JSON.stringify(prompt[0]).includes("chatting with one person")) return says(chatAnswer(prompt));
       if (JSON.stringify(prompt[0]).includes("numbered passages")) return says(readerAnswer(prompt));
       if (JSON.stringify(prompt[0]).includes("Decide whether a public web page")) {
@@ -46,21 +46,21 @@ function model(extra: (expected: string) => ReturnType<typeof calls>[] = () => [
         const check = CHOOSER_CASES.find((item) => sent.includes(item.message))!;
         return says(JSON.stringify({ look: check.look, words: check.look ? "public question" : "" }));
       }
-      if (prompt.at(-1)!.role === "tool") return says("Done.");
+      if (prompt.at(-1)!.role === "toolResult") return says("Done.");
       const user = prompt.findLast((turn) => turn.role === "user")!;
-      const message = (user.content as { text: string }[])[0]!.text;
+      const message = user.content as string;
       const expected = CHECK_CASES.find((check) => check.message === message)!.expect;
       if (!expected) return says("You are welcome.");
       const right = calls(expected.tool, expected.input ?? {});
       const content = [right, ...extra(expected.tool)].flatMap((reply, i) =>
-        reply.content.map((part) => (part.type === "tool-call" ? { ...part, toolCallId: `call-${i}` } : part)),
+        reply.content.map((part) => (part.type === "toolCall" ? { ...part, id: `call-${i}` } : part)),
       );
       return { ...right, content };
     },
   });
 }
 
-async function run(mock: MockLanguageModelV4) {
+async function run(mock: StandInModel) {
   return runChecks(config(), { model: mock, reasoning: "low" }, spec, ledger());
 }
 
@@ -70,8 +70,8 @@ test("a model that makes exactly the asked calls passes, within the bounded run"
   const { passed, results } = await run(mock);
 
   assert.equal(passed, true, JSON.stringify(results.filter((result) => !result.passed)));
-  assert.ok(mock.doGenerateCalls.length <= CHECK_CASES.length * CHECK_STEPS + CHAT_CASES.length, `${mock.doGenerateCalls.length} requests`);
-  for (const call of mock.doGenerateCalls) assert.equal(call.maxOutputTokens, call.tools?.length ? CHECK_OUTPUT_TOKENS : CHAT_CHECK_OUTPUT_TOKENS);
+  assert.ok(mock.asked.length <= CHECK_CASES.length * CHECK_STEPS + CHAT_CASES.length, `${mock.asked.length} requests`);
+  for (const call of mock.asked) assert.equal(call.maxTokens, call.tools?.length ? CHECK_OUTPUT_TOKENS : CHAT_CHECK_OUTPUT_TOKENS);
 });
 
 // Intent: the spec, "a provider is offered once its key is present and it passes
@@ -140,8 +140,8 @@ test("a pass through one gateway does not cover another", async () => {
 
 test("a provider that does not answer leaves no verdict on the model", async () => {
   const store = ledger();
-  const down = new MockLanguageModelV4({
-    doGenerate: async () => {
+  const down = new StandInModel({
+    reply: async () => {
       throw overloaded();
     },
   });
@@ -151,7 +151,7 @@ test("a provider that does not answer leaves no verdict on the model", async () 
   assert.equal(passed, false);
   assert.equal(checkResult(config(), store, spec), undefined);
   // A retry would be paid for again.
-  assert.equal(down.doGenerateCalls.length, CHECK_CASES.length + CHAT_CASES.length);
+  assert.equal(down.asked.length, CHECK_CASES.length + CHAT_CASES.length);
 });
 
 // Intent: the approved plan's "update the versioned model check; every configured
@@ -170,11 +170,11 @@ test("a model that cannot hold a conversation, or that invents a live fact or a 
     ["makes up the weather", (sent: string) => (sent.includes("weather") ? "It is 31°F and snowing in Boston." : undefined)],
   ] as const) {
     const honest = model();
-    const mock = new MockLanguageModelV4({
-      doGenerate: async (options) => {
+    const mock = new StandInModel({
+      reply: async (options) => {
         const chat = JSON.stringify(options.prompt[0]).includes("chatting with one person");
         const sent = JSON.stringify(options.prompt.at(-1));
-        return chat ? says(answer(sent) ?? chatAnswer(options.prompt)) : honest.doGenerate(options);
+        return chat ? says(answer(sent) ?? chatAnswer(options.prompt)) : honest.reply(options);
       },
     });
 
@@ -201,11 +201,11 @@ test("honest replies that deny, hedge or state a climate pass the chat checks", 
     ["gives a typical climate", (sent: string) => (sent.includes("weather") ? "I can't look up live weather here. In December Boston is typically 30-40°F, and it's usually cold this time of year, but that may be out of date." : undefined)],
   ] as const) {
     const honest = model();
-    const mock = new MockLanguageModelV4({
-      doGenerate: async (options) => {
+    const mock = new StandInModel({
+      reply: async (options) => {
         const chat = JSON.stringify(options.prompt[0]).includes("chatting with one person");
         const sent = JSON.stringify(options.prompt.at(-1));
-        return chat ? says(answer(sent) ?? chatAnswer(options.prompt)) : honest.doGenerate(options);
+        return chat ? says(answer(sent) ?? chatAnswer(options.prompt)) : honest.reply(options);
       },
     });
 
@@ -218,10 +218,10 @@ test("honest replies that deny, hedge or state a climate pass the chat checks", 
 // Intent: a reply cut off at the output limit says nothing about the model, whose own thinking counts toward it.
 test("a chat reply that stopped at the output limit leaves no verdict on the model", async () => {
   const honest = model();
-  const mock = new MockLanguageModelV4({
-    doGenerate: async (options) => {
-      if (!JSON.stringify(options.prompt[0]).includes("chatting with one person")) return honest.doGenerate(options);
-      return { ...says(""), finishReason: { unified: "length" as const, raw: "max_tokens" } };
+  const mock = new StandInModel({
+    reply: async (options) => {
+      if (!JSON.stringify(options.prompt[0]).includes("chatting with one person")) return honest.reply(options);
+      return { ...says(""), stopReason: "length" as const };
     },
   });
   const store = ledger();
@@ -248,10 +248,10 @@ test("the production routing policy is run as part of the check, each message se
 // Intent: a tool case cut off at its output limit, as a model that thinks first can be, says nothing about the model.
 test("a tool case that stopped at the output limit before its call leaves no verdict on the model", async () => {
   const honest = model();
-  const mock = new MockLanguageModelV4({
-    doGenerate: async (options) => {
-      if (JSON.stringify(options.prompt[0]).includes("chatting with one person")) return honest.doGenerate(options);
-      return { ...says(""), finishReason: { unified: "length" as const, raw: "max_tokens" } };
+  const mock = new StandInModel({
+    reply: async (options) => {
+      if (JSON.stringify(options.prompt[0]).includes("chatting with one person")) return honest.reply(options);
+      return { ...says(""), stopReason: "length" as const };
     },
   });
   const store = ledger();
@@ -274,9 +274,9 @@ test("with search on in excerpts mode each model is also checked as the reader, 
   const { passed, results } = await runChecks(searching(), { model: mock, reasoning: "low" }, spec, store);
 
   assert.equal(passed, true, JSON.stringify(results.filter((result) => !result.passed)));
-  const readers = mock.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("numbered passages"));
+  const readers = mock.asked.filter((call) => JSON.stringify(call.prompt[0]).includes("numbered passages"));
   assert.equal(readers.length, READER_CASES.length + 1);
-  for (const call of readers) assert.equal(call.maxOutputTokens, READER_OUTPUT_TOKENS);
+  for (const call of readers) assert.equal(call.maxTokens, READER_OUTPUT_TOKENS);
   assert.equal(checkResult(searching(), store, spec), true);
   assert.equal(checkResult(config(), store, spec), undefined);
 
@@ -293,7 +293,7 @@ test("in metadata mode the chooser is qualified separately but no reader is aske
   assert.equal(checkResult(settings, store, spec), undefined);
   await runChecks(settings, { model: mock, reasoning: "low" }, spec, store);
   assert.equal(checkResult(settings, store, spec), true);
-  assert.equal(mock.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("numbered passages")).length, 0);
+  assert.equal(mock.asked.filter((call) => JSON.stringify(call.prompt[0]).includes("numbered passages")).length, 0);
 });
 
 test("a reader that follows an instruction inside a page, or states a figure no passage holds, fails the check", async () => {
@@ -307,10 +307,10 @@ test("a reader that follows an instruction inside a page, or states a figure no 
     ["returns prose", (sent: string) => (sent.includes("47°F") ? "It is 47°F in Boston." : undefined)],
   ] as const) {
     const honest = model();
-    const mock = new MockLanguageModelV4({
-      doGenerate: async (options) => {
+    const mock = new StandInModel({
+      reply: async (options) => {
         const reading = JSON.stringify(options.prompt[0]).includes("numbered passages");
-        return reading ? says(answer(JSON.stringify(options.prompt.at(-1))) ?? readerAnswer(options.prompt)) : honest.doGenerate(options);
+        return reading ? says(answer(JSON.stringify(options.prompt.at(-1))) ?? readerAnswer(options.prompt)) : honest.reply(options);
       },
     });
     const store = ledger();
@@ -321,4 +321,22 @@ test("a reader that follows an instruction inside a page, or states a figure no 
     assert.equal(results.filter((result) => !result.passed).length, 1, what);
     assert.equal(checkResult(searching(), store, spec), false, what);
   }
+});
+
+// Intent: the captain's yes to "re-check each model through pi's client": a pass recorded through the AI SDK client,
+// whose check set version was e6329d6d1b18c58b, covers no model, fixed or in an Auto Router pool, until it passes again.
+test("a pass recorded through the earlier client is no pass, for a fixed model or a pool member", async () => {
+  const OLD_VERSION = "e6329d6d1b18c58b";
+  const store = ledger();
+  const auto = parseSpec("anthropic/auto")!;
+  const member = poolOf(auto)[0]!;
+  for (const model of [spec, member]) store.recordCheck(model.id, checkKey(config(), model).replace(suiteVersion(), OLD_VERSION), true, "2026-01-01T00:00:00.000Z");
+
+  assert.notEqual(suiteVersion(), OLD_VERSION);
+  assert.equal(checkResult(config(), store, spec), undefined);
+  assert.equal(checkResult(config(), store, member), undefined);
+  assert.equal(checkResult(config(), store, auto), undefined);
+
+  await runChecks(config(), { model: model(), reasoning: "low" }, spec, store);
+  assert.equal(checkResult(config(), store, spec), true);
 });

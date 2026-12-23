@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MockLanguageModelV4 } from "ai/test";
+import { said, StandInModel } from "./models.js";
 import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
@@ -29,7 +29,7 @@ const youtube = JSON.parse(fixture("last30/youtube-home-assistant.json")) as { s
 interface World {
   bot: Bot;
   chat: FakeChat;
-  model: MockLanguageModelV4;
+  model: StandInModel;
   engine: { asked: { topic: string; subreddits: string[] }[]; hold?: Promise<void> };
   installed: { yes: boolean };
   prompts: string[];
@@ -44,10 +44,10 @@ function world(env: NodeJS.ProcessEnv = {}, empty?: { youtube: Promise<void> }):
   const chat = new FakeChat();
   const library = new Library();
   const prompts: string[] = [];
-  const model = new MockLanguageModelV4({
-    doGenerate: async ({ prompt }) => {
+  const model = new StandInModel({
+    reply: async ({ prompt }) => {
       const system = JSON.stringify(prompt[0]);
-      const sent = (prompt.at(-1)!.content as { text: string }[]).map((part) => part.text).join("");
+      const sent = said(prompt.at(-1)!);
       prompts.push(sent);
       if (system.includes("name Reddit communities")) return says('{"subreddits": ["homeassistant"]}');
       if (system.includes("summarize what happened")) {

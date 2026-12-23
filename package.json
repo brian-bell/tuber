@@ -22,13 +22,11 @@
     "eval:intent": "tsc -p tsconfig.json && node dist/test/intent.check.js"
   },
   "dependencies": {
-    "@ai-sdk/openai-compatible": "^3.0.106",
     "@earendil-works/chord": "1.11.0",
     "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-durable": "1.11.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@mozilla/readability": "^0.6.0",
-    "ai": "^7.1.7",
     "linkedom": "^0.18.15",
     "playwright-core": "^1.66.0",
     "turndown": "^7.2.5",

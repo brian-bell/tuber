@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { generateText } from "ai";
+import { ask } from "../model/call.js";
 import type { Model } from "../model/providers.js";
 import type { Run } from "./run.js";
 import { USER_AGENT } from "./web.js";
@@ -41,18 +41,32 @@ Answer with the transcript as plain paragraphs and nothing else, or NONE if the 
 // The model is shown pictures and given no tools: whatever the frames say, the
 // only thing it can do with them is answer with text.
 async function look(model: Model, instructions: string, images: Buffer[], maxOutputTokens: number): Promise<string> {
-  const result = await generateText({
-    model: model.model,
-    instructions,
-    messages: [{ role: "user", content: images.map((data) => ({ type: "file" as const, mediaType: "image/jpeg", data })) }],
-    maxOutputTokens,
-    maxRetries: 1,
-    abortSignal: AbortSignal.timeout(3 * 60_000),
-    ...(model.reasoning ? { reasoning: model.reasoning } : {}),
-  });
-  if (result.finishReason === "length") throw new Error("the model's answer was cut off");
-  if (result.finishReason !== "stop") throw new Error(`the model did not answer (${result.finishReason})`);
+  const request = {
+    system: instructions,
+    content: images.map((data) => ({ type: "image" as const, mimeType: "image/jpeg", data: data.toString("base64") })),
+    maxTokens: maxOutputTokens,
+  };
+  // The frames are the one request that is tried a second time, inside the one deadline: a failure that
+  // may pass is retried once, and a limit that ran out, a refusal or an answer from outside the checked
+  // pool is not, because the same frames would meet the same answer.
+  const signal = AbortSignal.timeout(3 * 60_000);
+  const send = () => ask(model, { ...request, signal });
+  const result = await send().catch((error: unknown) => (mayPass(error) ? send() : Promise.reject(error)));
+  if (result.cutOff) throw new Error("the model's answer was cut off");
+  if (result.stopReason !== "stop") throw new Error(`the model did not answer (${result.stopReason})`);
+  // A refusal can reach here as a normal stop with no words; an empty answer is rejected whatever its cause, and no captions are staged.
+  if (!result.text.trim()) throw new Error("the model gave no answer");
   return result.text.trim();
+}
+
+// A failure of the service that a second request may get past: not the gateway's or the checked pool's
+// refusal, not a provider's content filter, and not a client error other than a timeout, a conflict or a
+// rate limit. pi puts "Connection error.: " before what a failed fetch threw.
+function mayPass(error: unknown): boolean {
+  const message = (error instanceof Error ? error.message : String(error)).replace(/^Connection error\.: /, "");
+  if (/^not used:|content_filter/.test(message)) return false;
+  const status = /^(\d{3})\b/.exec(message)?.[1];
+  return status === undefined || !status.startsWith("4") || ["408", "409", "429"].includes(status);
 }
 
 export function parseBand(answer: string): Band | null {

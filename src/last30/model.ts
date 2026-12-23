@@ -1,7 +1,7 @@
 // The two model calls of a 30-day question. Both have no tools, retry nothing and fall back to no other provider.
 // The first sees only the topic and names Reddit communities; the second sees the numbered items code fetched, and its
 // JSON cites item numbers (see answer.ts, which checks every figure and date before anything is sent).
-import { generateText } from "ai";
+import { ask } from "../model/call.js";
 import { z } from "zod";
 import type { Model } from "../model/providers.js";
 import { LAST30_LIMITS } from "./limits.js";
@@ -34,16 +34,8 @@ export type Ask = (instructions: string, prompt: string, maxOutputTokens: number
 
 export function modelAsk(model: Model): Ask {
   return async (instructions, prompt, maxOutputTokens, signal) => {
-    const result = await generateText({
-      model: model.model,
-      instructions,
-      prompt,
-      maxOutputTokens,
-      maxRetries: 0,
-      abortSignal: signal,
-      ...(model.reasoning ? { reasoning: model.reasoning } : {}),
-    });
-    if (result.finishReason === "length") throw new Error("the model stopped at its output limit");
+    const result = await ask(model, { system: instructions, content: prompt, maxTokens: maxOutputTokens, signal });
+    if (result.cutOff) throw new Error("the model stopped at its output limit");
     return result.text;
   };
 }

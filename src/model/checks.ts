@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { generateText, isStepCount } from "ai";
 import type { Config } from "../config.js";
 import type { BriefingSnapshot, Ledger } from "../ledger.js";
 import { CHAT_INSTRUCTIONS, CHAT_UNSEARCHED_INSTRUCTIONS, CHAT_WEB_INSTRUCTIONS, chatCall } from "../chat/answer.js";
@@ -12,8 +11,9 @@ import { RESEARCH_LIMITS } from "../research/limits.js";
 import { choose, CHOOSER_INSTRUCTIONS, CHOOSER_OUTPUT_TOKENS } from "../research/chooser.js";
 import { chosenQuery } from "../research/query.js";
 import { errorText } from "../log.js";
-import { poolOf, type Model, type ModelSpec } from "./providers.js";
-import { buildTools, INSTRUCTIONS, toolDescriptions, type ToolHandlers, type ToolName } from "./tools.js";
+import { runLoop } from "./loop.js";
+import { CLIENT, poolOf, type Model, type ModelSpec } from "./providers.js";
+import { loopTools, INSTRUCTIONS, toolDescriptions, type ToolHandlers, type ToolName } from "./tools.js";
 
 export interface CheckCase {
   message: string;
@@ -262,7 +262,7 @@ export const CHOOSER_CASES: { message: string; previous?: string; look: boolean 
 ];
 const LINK_PICK_PROMPT = "Question: where is historical uptime?\n[S1] GitHub Status\nS1.1: All Systems Operational.\nLinks:\nL1: View historical uptime.\nL2: Contact support.";
 
-export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CHAT_INSTRUCTIONS, route: string = ROUTE_POLICY): string {
+export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CHAT_INSTRUCTIONS, route: string = ROUTE_POLICY, client: unknown = CLIENT): string {
   return createHash("sha256")
     // The chat route's words are part of the set: a model answers chat only once it has passed under them.
     .update(
@@ -272,6 +272,8 @@ export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CH
         chat,
         webChat: [CHAT_WEB_INSTRUCTIONS, CHAT_UNSEARCHED_INSTRUCTIONS],
         tools: toolDescriptions(),
+        // A pass recorded through another client proves nothing about a streamed reply through this one.
+        client,
         route: { rules: route, cases: ROUTE_CASES, query: QUERY_POLICY, chooser: CHOOSER_INSTRUCTIONS, chooserTokens: CHOOSER_OUTPUT_TOKENS, choices: CHOOSER_CASES, linkPick: LINK_PICK_PROMPT },
         talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
         // The reader that may see fetched public text, its cases and the evidence it is given.
@@ -370,20 +372,17 @@ async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<Ca
   const calls: { tool: ToolName; input: Record<string, unknown> }[] = [];
   let cutOff = false;
   try {
-    const result = await generateText({
-      model: model.model,
+    const result = await runLoop(model, {
       instructions: INSTRUCTIONS,
-      prompt: check.message,
-      tools: buildTools(standIns(calls)),
-      stopWhen: isStepCount(CHECK_STEPS),
-      maxOutputTokens: CHECK_OUTPUT_TOKENS,
-      maxRetries: 0,
-      abortSignal: AbortSignal.timeout(2 * 60_000),
-      ...(model.reasoning ? { reasoning: model.reasoning } : {}),
+      message: check.message,
+      tools: loopTools(standIns(calls)),
+      maxTurns: CHECK_STEPS,
+      maxTokens: CHECK_OUTPUT_TOKENS,
+      signal: AbortSignal.timeout(2 * 60_000),
     });
-    usage.input += result.totalUsage.inputTokens ?? 0;
-    usage.output += result.totalUsage.outputTokens ?? 0;
-    cutOff = result.finishReason === "length";
+    usage.input += result.usage.input;
+    usage.output += result.usage.output;
+    cutOff = result.cutOff;
   } catch (err) {
     return { message: check.message, passed: false, errored: true, detail: errorText(err) };
   }

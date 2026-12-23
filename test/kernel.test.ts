@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { MockLanguageModelV4 } from "ai/test";
+import { StandInModel } from "./models.js";
 import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
@@ -226,8 +226,8 @@ function inProcess(dir: string, updatesOf: (chat: FakeChat) => ReturnType<FakeCh
     return [];
   };
   let modelCalls = 0;
-  const model = new MockLanguageModelV4({
-    doGenerate: async () => {
+  const model = new StandInModel({
+    reply: async () => {
       modelCalls++;
       await hold;
       return says(answer);
@@ -324,8 +324,8 @@ test("plan check 6: a file the library refuses is set aside under a dated name, 
   store.close();
 });
 
-test("plan check 8: the model check set's version is the one main has", () => {
-  assert.equal(suiteVersion(), "e6329d6d1b18c58b");
+test("plan check 8: the model check set's version is the one the pi client gave it (changed once on purpose)", () => {
+  assert.equal(suiteVersion(), "2652534ca1a21186");
 });
 
 test("plan check 9: opening the kernel and running one task opens no connection and no listening socket", async () => {
@@ -979,15 +979,15 @@ test("a routine confirmed by a typed yes keeps its update's row, marked, until t
     await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
     return [];
   };
-  const model = new MockLanguageModelV4({
-    doGenerate: async ({ prompt }) => {
+  const model = new StandInModel({
+    reply: async ({ prompt }) => {
       const system = JSON.stringify(prompt[0]);
       if (system.includes("You write one short scheduled message")) {
         held = true;
         await hold;
         return says("Stand up.");
       }
-      if (prompt.at(-1)!.role === "tool") return says("Done.");
+      if (prompt.at(-1)!.role === "toolResult") return says("Done.");
       return calls("run_routine", { name: "stretch" });
     },
   });

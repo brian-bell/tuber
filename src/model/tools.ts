@@ -1,5 +1,5 @@
-import { tool, type ToolSet } from "ai";
 import { z } from "zod";
+import type { LoopTool } from "./loop.js";
 
 export const INSTRUCTIONS = `You are Tuber, the import assistant for one person's reading library on reading-lite.
 You act only through your tools, so never say something was done unless a tool result says so.
@@ -115,12 +115,8 @@ export function toolDescriptions(): { name: string; description: string; schema:
   }));
 }
 
-export function buildTools(handlers: ToolHandlers, only?: ToolName[]): ToolSet {
-  const tools: ToolSet = {};
-  for (const [name, { description, schema }] of Object.entries(DEFINITIONS)) {
-    if (only && !only.includes(name as ToolName)) continue;
-    const run = handlers[name as ToolName] as (input: unknown) => Promise<unknown>;
-    tools[name] = tool({ description, inputSchema: schema as z.ZodType, execute: (input) => run(input) });
-  }
-  return tools;
+export function loopTools(handlers: ToolHandlers, only?: ToolName[]): LoopTool[] {
+  return Object.entries(DEFINITIONS)
+    .filter(([name]) => !only || only.includes(name as ToolName))
+    .map(([name, { description, schema }]) => ({ name, description, schema: schema as z.ZodType, run: handlers[name as ToolName] as (input: unknown) => Promise<unknown> }));
 }

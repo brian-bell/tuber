@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MockLanguageModelV4 } from "ai/test";
+import { said, StandInModel } from "./models.js";
 import { Bot } from "../src/bot.js";
 import { CHAT_INSTRUCTIONS } from "../src/chat/answer.js";
 import { pickOffered, render, select, STOP } from "../src/chat/context.js";
@@ -15,6 +15,7 @@ import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { Ledger, SNAPSHOT_KEEP } from "../src/ledger.js";
 import { renderBriefing, renderList } from "../src/briefings/render.js";
+import { CLIENT } from "../src/model/providers.js";
 import { CHECK_CASES, checkKey, checkResult, suiteVersion } from "../src/model/checks.js";
 import { parseSpec } from "../src/model/providers.js";
 import type { ModelSpec } from "../src/model/providers.js";
@@ -58,7 +59,7 @@ interface World {
   dir: string;
   chat: FakeChat;
   library: Library;
-  model: MockLanguageModelV4;
+  model: StandInModel;
   clock: { at: number };
   specs: string[];
   // Answers a model call itself when set, so a test can make one slow, fail or call a tool.
@@ -75,14 +76,14 @@ function world(): World {
   }
   let said = 0;
   const script: World["script"] = {};
-  const model = new MockLanguageModelV4({
-    doGenerate: async ({ prompt }) => {
+  const model = new StandInModel({
+    reply: async ({ prompt }) => {
       const scripted = await script.answer?.(prompt);
       if (scripted) return scripted;
       const system = JSON.stringify(prompt[0]);
       if (system.includes("You write one scheduled briefing")) return says(JSON.stringify({ lead: { text: "Rustup 1.29.4 is out.", cites: [1] }, sections: [], quiet: false }));
       if (system.includes("chatting with one person")) return says(chatReply(++said));
-      return prompt.at(-1)!.role === "tool" ? says("Done.") : says("Tool route reply");
+      return prompt.at(-1)!.role === "toolResult" ? says("Done.") : says("Tool route reply");
     },
   });
   return { store, dir, chat: new FakeChat(), library: new Library(), model, clock: { at: WEDNESDAY }, specs: [], script };
@@ -119,12 +120,12 @@ function boot(w: World, env: NodeJS.ProcessEnv = {}): Bot {
   });
 }
 
-const chatCalls = (w: World) => w.model.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("chatting with one person"));
+const chatCalls = (w: World) => w.model.asked.filter((call) => JSON.stringify(call.prompt[0]).includes("chatting with one person"));
 // The text a chat call was sent as the person's message, with the context before it.
 const lastChat = (w: World): string => {
   const call = chatCalls(w).at(-1)!;
   const message = call.prompt.at(-1)!;
-  return (message.content as { text: string }[]).map((part) => part.text).join("");
+  return said(message);
 };
 
 async function say(w: World, bot: Bot, text: string, replyTo?: number): Promise<string> {
@@ -260,7 +261,7 @@ test("ordinary chat runs with no tools, and an exchange is remembered with its r
   await say(w, bot, "what's a good name for a boat?");
   const reply = w.chat.sent.at(-1)!;
   assert.equal(chatCalls(w)[0]!.tools?.length ?? 0, 0);
-  assert.equal(w.model.doGenerateCalls.length, 1);
+  assert.equal(w.model.asked.length, 1);
 
   const [turn] = w.store.database.prepare("SELECT user_message, reply_message, user_text, reply_text, at FROM chat_turns").all();
   assert.equal(turn!.reply_message, reply.messageId);
@@ -283,7 +284,7 @@ test("twelve exchanges are kept, and what a request carries never passes 8 KiB",
   assert.match(String(held[0]!.user_text), /part 3:/);
 
   for (const call of chatCalls(w)) {
-    const text = (call.prompt.at(-1)!.content as { text: string }[]).map((part) => part.text).join("");
+    const text = said(call.prompt.at(-1)!);
     const carried = text.slice(0, text.lastIndexOf("\n\nThe person's message:"));
     assert.ok(Buffer.byteLength(carried) <= 8 * 1024, `${Buffer.byteLength(carried)} bytes`);
   }
@@ -298,13 +299,13 @@ test("/new forgets the conversation and a question waiting for a yes, and a brie
   const id = await brief(w, bot);
   await say(w, bot, "my sister is called Ottoline");
   await say(w, bot, "delete https://readinglite.ai/readings/rd_essay");
-  const modelCalls = w.model.doGenerateCalls.length;
+  const modelCalls = w.model.asked.length;
 
   assert.match(await say(w, bot, "/new"), /Started a new conversation/);
   await say(w, bot, "yes");
 
   assert.deepEqual(w.library.deleted, []);
-  assert.equal(w.model.doGenerateCalls.length, modelCalls + 1);
+  assert.equal(w.model.asked.length, modelCalls + 1);
   await say(w, bot, "what did I tell you?");
   assert.doesNotMatch(lastChat(w), /Ottoline/);
   await say(w, bot, "why did reddit fail?", id);
@@ -429,17 +430,17 @@ test("links, fixed commands and a delete yes use no chat model, and gates answer
   const bot = boot(w);
   w.library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
   await say(w, bot, "my sister is called Ottoline");
-  const before = w.model.doGenerateCalls.length;
+  const before = w.model.asked.length;
 
   await say(w, bot, "https://paulgraham.com/greatwork.html");
   await say(w, bot, "/brief list");
   await say(w, bot, "status");
   await say(w, bot, "delete https://readinglite.ai/readings/rd_essay");
-  assert.equal(w.model.doGenerateCalls.length, before);
+  assert.equal(w.model.asked.length, before);
   await say(w, bot, "yes");
 
   assert.deepEqual(w.library.deleted, ["rd_essay"]);
-  assert.equal(w.model.doGenerateCalls.length, before);
+  assert.equal(w.model.asked.length, before);
   // The link's saved facts are kept as an exchange; a yes that confirmed something is not conversation.
   assert.equal(w.store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 2);
 });
@@ -455,7 +456,7 @@ test("a yes forwarded after a delete question deletes nothing, and the chat mode
   await bot.handle(update);
 
   assert.deepEqual(w.library.deleted, []);
-  assert.equal(w.model.doGenerateCalls.length, 0);
+  assert.equal(w.model.asked.length, 0);
 });
 
 test("a request to act goes to the model with tools and one message, never a transcript, briefing text or confirmation text", async () => {
@@ -466,14 +467,14 @@ test("a request to act goes to the model with tools and one message, never a tra
   await say(w, bot, "why did reddit fail?", id);
   w.script.answer = (prompt) => {
     if (!JSON.stringify(prompt).includes("move rustblog")) return undefined;
-    return (prompt.at(-1) as { role: string }).role === "tool" ? says("Done.") : calls("propose_routine_change", { action: "set_time", name: "rustblog", time: "8am" });
+    return (prompt.at(-1) as { role: string }).role === "toolResult" ? says("Done.") : calls("propose_routine_change", { action: "set_time", name: "rustblog", time: "8am" });
   };
 
   const question = await say(w, bot, "move rustblog to 8am");
   assert.match(question, /Reply yes/);
   await say(w, bot, "what did the question say?");
 
-  const operational = w.model.doGenerateCalls.find((call) => call.tools?.length);
+  const operational = w.model.asked.find((call) => call.tools?.length);
   const sent = JSON.stringify(operational!.prompt);
   assert.match(sent, /move rustblog to 8am/);
   assert.doesNotMatch(sent, /Ottoline|Claim 1|Rustup|reddit/);
@@ -487,12 +488,12 @@ test("a reply to a routine's message gives the tool route that routine's name wr
   const id = await brief(w, bot);
   w.script.answer = (prompt) => {
     if (!JSON.stringify(prompt).includes("to 8am")) return undefined;
-    return (prompt.at(-1) as { role: string }).role === "tool" ? says("Done.") : calls("propose_routine_change", { action: "set_time", name: "rustblog", time: "8am" });
+    return (prompt.at(-1) as { role: string }).role === "toolResult" ? says("Done.") : calls("propose_routine_change", { action: "set_time", name: "rustblog", time: "8am" });
   };
 
   await say(w, bot, "move it to 8am", id);
 
-  const operational = w.model.doGenerateCalls.find((call) => call.tools?.length);
+  const operational = w.model.asked.find((call) => call.tools?.length);
   const sent = JSON.stringify(operational!.prompt);
   assert.match(sent, /replies to a message from the routine named rustblog\.[\s\S]{1,4}move it to 8am/);
   assert.doesNotMatch(sent, /Claim 1|Rustup|reddit/);
@@ -555,6 +556,8 @@ test("the check set is versioned by the chat instructions, the routing policy an
   assert.notEqual(suiteVersion(CHECK_CASES, ""), now);
   assert.notEqual(suiteVersion(CHECK_CASES, CHAT_INSTRUCTIONS, ROUTE_POLICY.replace("asksToLookUp", "asksToLookUpAnything")), now);
   assert.notEqual(suiteVersion(CHECK_CASES.slice(1)), now);
+  assert.notEqual(suiteVersion(CHECK_CASES, CHAT_INSTRUCTIONS, ROUTE_POLICY, { ...CLIENT, streamed: false }), now);
+  assert.notEqual(suiteVersion(CHECK_CASES, CHAT_INSTRUCTIONS, ROUTE_POLICY, { ...CLIENT, compat: { ...CLIENT.compat, maxTokensField: "max_completion_tokens" } }), now);
   assert.equal(suiteVersion(), now);
 });
 
@@ -828,7 +831,7 @@ test("a question about a digest that mentions an advisory stays in the chat with
   const w = world();
   const bot = boot(w);
   const id = await brief(w, bot);
-  const before = w.model.doGenerateCalls.length;
+  const before = w.model.asked.length;
 
   await say(w, bot, "what's the advisory about?", id);
   assert.match(lastChat(w), /Claim 1/);
@@ -836,7 +839,7 @@ test("a question about a digest that mentions an advisory stays in the chat with
   assert.match(lastChat(w), /Claim 1/);
 
   assert.equal(chatCalls(w).length, 2);
-  assert.equal(w.model.doGenerateCalls.length, before + 2);
+  assert.equal(w.model.asked.length, before + 2);
   assert.equal(w.chat.sent.filter((message) => message.html).length, 1);
 });
 
@@ -1153,7 +1156,7 @@ test("a message the tool model has no tool for goes on to the chat, which sees t
   const reply = await say(w, bot, "latest cobol?");
 
   assert.match(reply, /^Chat reply 2\./);
-  const tools = w.model.doGenerateCalls.filter((call) => call.tools?.length);
+  const tools = w.model.asked.filter((call) => call.tools?.length);
   assert.equal(tools.length, 1);
   assert.doesNotMatch(JSON.stringify(tools[0]!.prompt), /Ottoline/);
   assert.match(lastChat(w), /You: my sister is called Ottoline[\s\S]*latest cobol\?/);
@@ -1169,7 +1172,7 @@ test("what a request saved is remembered as its title and link, and a question a
   const url = "https://paulgraham.com/greatwork.html";
   w.script.answer = (prompt) => {
     if (!JSON.stringify(prompt).includes(`keep ${url}`)) return undefined;
-    return (prompt.at(-1) as { role: string }).role === "tool" ? says("Saved.") : calls("import_url", { url });
+    return (prompt.at(-1) as { role: string }).role === "toolResult" ? says("Saved.") : calls("import_url", { url });
   };
   const saved = await say(w, bot, `keep ${url} for me`);
   assert.match(saved, /How to do great work/);
@@ -1276,7 +1279,7 @@ test("a version lookup is remembered, so 'is that a big jump from 3.5?' is answe
   const bot = boot(w);
   w.script.answer = (prompt) => {
     if (!JSON.stringify(prompt).includes("latest Spring Boot?")) return undefined;
-    return (prompt.at(-1) as { role: string }).role === "tool" ? says("ok") : calls("latest_version", { subject: "spring-boot" });
+    return (prompt.at(-1) as { role: string }).role === "toolResult" ? says("ok") : calls("latest_version", { subject: "spring-boot" });
   };
   await say(w, bot, "latest Spring Boot?");
 

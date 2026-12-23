@@ -3,7 +3,7 @@
 // open a page or reach anything else, so what it says is only words. The
 // operational route (model/agent.ts) is the one with tools, and it never sees
 // this context.
-import { generateText } from "ai";
+import { ask } from "../model/call.js";
 import type { Model } from "../model/providers.js";
 import { stampNow } from "./context.js";
 
@@ -43,20 +43,17 @@ export interface ChatCall {
 // `tally`, when given, adds this call's tokens to it, for the model check's account of what it spent.
 export async function chatCall(model: Model, carried: string, text: string, now: number, tally?: { input: number; output: number }, maxOutputTokens = CHAT_OUTPUT_TOKENS, web: WebOffer = "off"): Promise<ChatCall> {
   const clock = `The time now is ${stampNow(now)}.`;
-  const result = await generateText({
-    model: model.model,
-    instructions: INSTRUCTIONS[web],
-    messages: [{ role: "user", content: `${clock}\n${carried ? `${carried}\n` : ""}\nThe person's message:\n${text}` }],
-    maxOutputTokens,
-    maxRetries: 0,
-    abortSignal: AbortSignal.timeout(5 * 60_000),
-    ...(model.reasoning ? { reasoning: model.reasoning } : {}),
+  const result = await ask(model, {
+    system: INSTRUCTIONS[web],
+    content: `${clock}\n${carried ? `${carried}\n` : ""}\nThe person's message:\n${text}`,
+    maxTokens: maxOutputTokens,
+    signal: AbortSignal.timeout(5 * 60_000),
   });
   if (tally) {
-    tally.input += result.totalUsage.inputTokens ?? 0;
-    tally.output += result.totalUsage.outputTokens ?? 0;
+    tally.input += result.usage.input;
+    tally.output += result.usage.output;
   }
-  return { text: result.text.trim(), cutOff: result.finishReason === "length" };
+  return { text: result.text.trim(), cutOff: result.cutOff };
 }
 
 export async function chatTurn(model: Model, carried: string, text: string, now: number, web: WebOffer = "off"): Promise<string> {

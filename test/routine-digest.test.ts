@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { MAX_PROMPT, newBriefing } from "../src/briefings/edit.js";
 import { briefingWeb } from "../src/briefings/model.js";
@@ -15,7 +14,7 @@ import { braveSearch, type Search } from "../src/research/brave.js";
 import { RESEARCH_LIMITS } from "../src/research/limits.js";
 import type { Page } from "../src/repair/browser.js";
 import { config, FakeChat, Library, ledger, OWNER } from "./fakes.js";
-import { says } from "./models.js";
+import { says, StandInModel } from "./models.js";
 
 // Intent: a weekly digest routine whose prompt runs past 1,500 characters, asks for no headers and no repeats, and wants web
 // results beside its feeds. A routine's prompt keeps its line breaks and may be 4,000 characters. A Brave search address saved as a source keeps only its words, after the
@@ -80,7 +79,7 @@ function world(env: NodeJS.ProcessEnv = SEARCH_ON) {
     opened.push(url);
     return { url, body: html(PAGES[url]!), contentType: "text/html", status: 200 };
   };
-  const web = briefingWeb(settings, store, () => ({ model: new MockLanguageModelV4(), reasoning: "low" }), { search, page, resolve: async () => ["93.184.216.34"], now: () => MONDAY.getTime() });
+  const web = briefingWeb(settings, store, () => ({ model: new StandInModel(), reasoning: "low" }), { search, page, resolve: async () => ["93.184.216.34"], now: () => MONDAY.getTime() });
   const write = async (prompt: string) => {
     prompts.push(prompt);
     return JSON.stringify({
@@ -189,8 +188,8 @@ function chatSetup() {
   const researchPage = async (url: string): Promise<Page> => (opened.push(url), { url, body: html(PAGES[url]!), contentType: "text/html", status: 200 });
   const writer = (prompt: string) =>
     JSON.stringify({ lead: { text: "Calibrate your LLM judges against human labels.", cites: [numberOf(prompt, "How we calibrate")] }, sections: [], quiet: false });
-  const model = new MockLanguageModelV4({
-    doGenerate: async ({ prompt }) => {
+  const model = new StandInModel({
+    reply: async ({ prompt }) => {
       const system = JSON.stringify(prompt[0]);
       const user = JSON.stringify(prompt.at(-1)).replace(/\\n/g, "\n").replace(/\\"/g, '"');
       return says(system.includes("You write one scheduled briefing") ? writer(user) : "Done.");
@@ -243,7 +242,7 @@ test("/routine prompt keeps a long prompt's words and line breaks as typed, up t
   const long = "word ".repeat(801).trim();
   assert.match(await say(`/routine prompt llm ${long}`), /Keep the prompt to 4,000 characters; this one has 4,004\./);
   assert.equal(llm().prompt, "Line one has spaces.\n\nLine two.");
-  assert.equal(model.doGenerateCalls.length, 0);
+  assert.equal(model.asked.length, 0);
 });
 
 test("a Brave search address is saved as its words, after the typed question's checks, and saving it searches nothing", async () => {

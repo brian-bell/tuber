@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { generateText } from "ai";
+import { ask as askModel } from "../src/model/call.js";
 import { parseCommand } from "../src/command.js";
 import { checkKey, checkResult, checkedPool, runChecks, runPoolChecks } from "../src/model/checks.js";
 import { makeModel } from "../src/model/make.js";
@@ -8,7 +8,8 @@ import { parseSpec, poolOf } from "../src/model/providers.js";
 import { modelLine, usableModel } from "../src/status.js";
 import { captionModel } from "../src/sources/model.js";
 import { config, ledger } from "./fakes.js";
-import { MockLanguageModelV4 } from "ai/test";
+import { streamedReply } from "./gateway.js";
+import { StandInModel } from "./models.js";
 import { says } from "./models.js";
 
 // Intent: the captain's ask to add Cloudflare's Auto Router as a model setting: `company/auto` or `auto`,
@@ -27,24 +28,13 @@ function gateway(routed: string | null) {
   const requests: { headers: Headers; body: Record<string, unknown> }[] = [];
   globalThis.fetch = async (_input, init) => {
     requests.push({ headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
-    return Response.json(
-      {
-        id: "chatcmpl-1",
-        object: "chat.completion",
-        created: 1,
-        model: routed ?? "unknown",
-        choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
-        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-      },
-      { headers: routed ? { "cf-aig-routed-model": routed } : {} },
-    );
+    return streamedReply("ok", { routed });
   };
   return requests;
 }
 
 const ask = (settings: ReturnType<typeof config>, store: ReturnType<typeof ledger>, setting: string) => {
-  const { model, reasoning } = makeModel(settings, store, parseSpec(setting)!);
-  return generateText({ model, prompt: "hello", maxOutputTokens: 16_000, reasoning, maxRetries: 0 });
+  return askModel(makeModel(settings, store, parseSpec(setting)!), { content: "hello", maxTokens: 16_000 });
 };
 
 test("a setting is auto or company/auto, and a company outside Auto Router's list is not a setting", () => {
@@ -74,6 +64,35 @@ test("a request names cloudflare/auto, only the pool models that passed, their c
   assert.equal(sent.headers.get("cf-aig-allowed-providers"), "anthropic");
   assert.match(sent.headers.get("cf-aig-session-id")!, /^[0-9a-f-]{36}$/);
   assert.equal(sent.headers.get("cf-aig-max-attempts"), "1");
+});
+
+// Intent: the plan's wire contract "only Tuber's headers": a gateway directive the client was handed, as the
+// pinned SDK's environment can hand one, is not sent, and the Auto Router pool and providers are Tuber's own.
+test("a gateway directive offered by the client is not sent, on an Auto Router request or a fixed one", async () => {
+  const store = ledger();
+  PASSED(store, "anthropic/claude-haiku-5.5", true);
+  const requests = gateway("anthropic/claude-haiku-5.5");
+  const model = makeModel(config(), store, parseSpec("anthropic/auto")!);
+  const offered = { "cf-aig-allowed-models": "evil/model", "cf-aig-allowed-providers": "evil", "cf-aig-collect-log-payload": "true", "cf-aig-cache-ttl": "9999", "openai-organization": "org-x", accept: "text/html", "content-type": "text/plain" };
+  await model.model.models.completeSimple(model.model.definition, { messages: [{ role: "user", content: "hi", timestamp: 1 }] }, { maxTokens: 16, headers: offered });
+
+  const sent = requests[0]!.headers;
+  assert.equal(sent.get("cf-aig-allowed-models"), "anthropic/claude-haiku-5.5");
+  assert.equal(sent.get("cf-aig-allowed-providers"), "anthropic");
+  assert.equal(sent.get("cf-aig-collect-log-payload"), "false");
+  assert.equal(sent.get("cf-aig-cache-ttl"), null);
+  assert.equal(sent.get("openai-organization"), null);
+  assert.equal(sent.get("accept"), "application/json");
+  assert.equal(sent.get("content-type"), "application/json");
+
+  const fixed = makeModel(config(), store, parseSpec("anthropic/claude-opus-5.5")!);
+  await fixed.model.models.completeSimple(fixed.model.definition, { messages: [{ role: "user", content: "hi", timestamp: 1 }] }, { maxTokens: 16, headers: offered });
+  const direct = requests[1]!.headers;
+  assert.equal(direct.get("cf-aig-allowed-providers"), "anthropic");
+  assert.equal(direct.get("cf-aig-allowed-models"), null);
+  assert.equal(direct.get("cf-aig-cache-ttl"), null);
+  assert.equal(direct.get("accept"), "application/json");
+  assert.equal(direct.get("content-type"), "application/json");
 });
 
 test("auto names every checked company, and Google by the name the gateway uses", async () => {
@@ -113,6 +132,48 @@ test("a reply from a model outside the checked pool is refused, naming it, and s
   assert.match(modelLine(config(), store), /last answered by anthropic\/claude-haiku-5\.5/);
 });
 
+// Intent: the plan's rule that the guard reads cf-aig-routed-model "before any reply word and stores nothing of a refused reply".
+test("a refused reply is cancelled before one byte of its body is read", async () => {
+  const store = ledger();
+  PASSED(store, "anthropic/claude-haiku-5.5", true);
+  let pulled = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"SECRET WORDS"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+        controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  globalThis.fetch = async () => new Response(body, { headers: { "content-type": "text/event-stream", "cf-aig-routed-model": "anthropic/claude-opus-5.5" } });
+
+  await assert.rejects(ask(config(), store, "anthropic/auto"), (error: Error) => /anthropic\/claude-opus-5\.5 answered, which has not passed its check/.test(error.message) && !error.message.includes("SECRET WORDS"));
+
+  assert.equal(pulled, 0);
+  assert.equal(cancelled, true);
+});
+
+// Intent: the plan's "reads cf-aig-routed-model before any reply word": an error body is a reply word too.
+test("an error from an unchecked model, or with no routed model, is cancelled unread and reported by status alone", async () => {
+  const store = ledger();
+  PASSED(store, "anthropic/claude-haiku-5.5", true);
+  for (const [routed, expected] of [["anthropic/claude-opus-5.5", /anthropic\/claude-opus-5\.5 answered, which has not passed its check/], [null, /^(Connection error\.: )?429 the gateway did not answer/]] as const) {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({ start: (controller) => (controller.enqueue(new TextEncoder().encode('{"error":{"message":"SECRET WORDS"}}')), controller.close()), cancel: () => void (cancelled = true) });
+    globalThis.fetch = async () => new Response(body, { status: 429, headers: routed ? { "cf-aig-routed-model": routed } : {} });
+
+    await assert.rejects(ask(config(), store, "anthropic/auto"), (error: Error) => expected.test(error.message) && !error.message.includes("SECRET WORDS"));
+
+    assert.equal(cancelled, true, String(routed));
+  }
+});
+
 test("a reply that does not say which model answered is refused", async () => {
   const store = ledger();
   PASSED(store, "anthropic/claude-haiku-5.5", true);
@@ -146,7 +207,7 @@ test("checking a setting checks each pool model alone and records each result", 
   const settings = config();
   const spec = parseSpec("anthropic/auto")!;
   const asked: string[] = [];
-  const down = new MockLanguageModelV4({ doGenerate: async () => says("I cannot help.") });
+  const down = new StandInModel({ reply: async () => says("I cannot help.") });
 
   const result = await runPoolChecks(settings, store, spec, (member) => (asked.push(member.id), runChecks(settings, { model: down, reasoning: "low" }, member, store)), true);
 
@@ -164,7 +225,7 @@ test("a forced pool check does not pass on an earlier recorded pass when this ru
   const settings = config();
   const spec = parseSpec("anthropic/auto")!;
   PASSED(store, "anthropic/claude-haiku-5.5", true);
-  const unreachable = new MockLanguageModelV4({ doGenerate: async () => { throw new Error("connection refused"); } });
+  const unreachable = new StandInModel({ reply: async () => { throw new Error("connection refused"); } });
 
   const forced = await runPoolChecks(settings, store, spec, (member) => runChecks(settings, { model: unreachable, reasoning: "low" }, member, store), true);
 
@@ -252,7 +313,7 @@ test("a job gets a session id of its own and a conversation's model keeps the id
   const held = makeModel(config(), store, spec, conversation);
   store.renewChatSession();
   for (const model of [held, makeModel(config(), store, spec), makeModel(config(), store, spec)]) {
-    await generateText({ model: model.model, prompt: "hello", maxOutputTokens: 100, maxRetries: 0 });
+    await askModel(model, { content: "hello", maxTokens: 100 });
   }
 
   const ids = requests.map((request) => request.headers.get("cf-aig-session-id"));

@@ -9,7 +9,7 @@ import { stamp } from "../src/chat/context.js";
 import { fitAnswer, fitList } from "../src/last30/answer.js";
 import { NO_FIT } from "../src/research/fit.js";
 import { research } from "../src/research/run.js";
-import { MockLanguageModelV4 } from "ai/test";
+import { said, StandInModel } from "./models.js";
 import { briefingWeb } from "../src/briefings/model.js";
 import { newBriefing } from "../src/briefings/edit.js";
 import { BriefingChat } from "../src/briefings/chat.js";
@@ -88,10 +88,10 @@ function world(env: NodeJS.ProcessEnv = {}, prompt = WEATHER, installed = true):
   const youtubeCalls: string[] = [];
   const clock = { at: FRIDAY.getTime() };
   const reader: World["reader"] = { answer: (evidence) => JSON.stringify({ claims: [{ text: "Boston Logan is Fair at 44°F.", spans: [idOf(evidence, "44°F"), idOf(evidence, "Last update")] }], conflicts: [] }) };
-  const model = new MockLanguageModelV4({
-    doGenerate: async ({ prompt: sent }) => {
+  const model = new StandInModel({
+    reply: async ({ prompt: sent }) => {
       const system = JSON.stringify(sent[0]);
-      const text = (sent.at(-1)!.content as { text: string }[]).map((part) => part.text).join("");
+      const text = said(sent.at(-1)!);
       if (system.includes("numbered passages")) {
         readers.push(text);
         return says(reader.answer(text));

@@ -1,4 +1,3 @@
-import { generateText, isStepCount, type ModelMessage } from "ai";
 import { BriefingChat } from "../briefings/chat.js";
 import { ChangeError } from "../briefings/edit.js";
 import { LookupError } from "../briefings/lookup.js";
@@ -9,8 +8,9 @@ import { formatImport, publicReadingUrl, type Importer } from "../importer.js";
 import { advisoryFacts, diagnosisFacts, inboxFacts, inboxItemFacts, notesFacts, readingFacts, savedFacts, versionFacts } from "../chat/facts.js";
 import { errorText } from "../log.js";
 import type { ReadingLite } from "../readinglite.js";
+import { runLoop } from "./loop.js";
 import type { Model } from "./providers.js";
-import { buildTools, INSTRUCTIONS, READING_TOOLS, type ToolHandlers } from "./tools.js";
+import { loopTools, INSTRUCTIONS, READING_TOOLS, type ToolHandlers } from "./tools.js";
 
 // A turn is at most this many requests, none retried, each with at most this much
 // output. What goes in, tool results included, is not limited, so neither is what
@@ -167,21 +167,18 @@ export async function runTurn(model: Model, deps: AgentDeps, text: string, facts
   // What tools produced is sent as code wrote it, not as the model retells it.
   const outputs: string[] = [];
   const failures: string[] = [];
-  const messages: ModelMessage[] = [{ role: "user", content: routine ? `(This replies to a message from the routine named ${routine}.)\n${text}` : text }];
+  const message = routine ? `(This replies to a message from the routine named ${routine}.)\n${text}` : text;
   try {
-    const result = await generateText({
-      model: model.model,
+    const result = await runLoop(model, {
       instructions: INSTRUCTIONS,
-      messages,
-      tools: buildTools(liveHandlers(deps, outputs, failures, text, facts), readOnly ? READING_TOOLS : undefined),
-      stopWhen: isStepCount(MAX_STEPS),
-      maxOutputTokens: MAX_OUTPUT_TOKENS,
-      maxRetries: 0,
-      abortSignal: AbortSignal.timeout(8 * 60_000),
-      ...(model.reasoning ? { reasoning: model.reasoning } : {}),
+      message,
+      tools: loopTools(liveHandlers(deps, outputs, failures, text, facts), readOnly ? READING_TOOLS : undefined),
+      maxTurns: MAX_STEPS,
+      maxTokens: MAX_OUTPUT_TOKENS,
+      signal: AbortSignal.timeout(8 * 60_000),
     });
     const said = result.text.trim();
-    if (!result.steps.some((step) => step.toolCalls.length > 0)) return undefined;
+    if (!result.called) return undefined;
     if (outputs.length === 0) return said || "I have no tool for that.";
     return failures.length > 0 && said ? [...outputs, said].join("\n\n") : outputs.join("\n\n");
   } catch (err) {
