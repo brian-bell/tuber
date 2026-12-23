@@ -176,3 +176,16 @@ test("a loop whose time limit passes while it is being set up never reaches the 
   await assert.rejects(runLoop({ model, reasoning }, { instructions: INSTRUCTIONS, message: "hi", tools: [], maxTurns: 4, maxTokens: 1_000, signal: controller.signal }), { name: "TimeoutError" });
   assert.equal(model.asked.length, 0);
 });
+
+// Intent: the time limit "preserved" by the migration: work still waiting for pi to admit it when the limit passes is never run.
+test("a loop whose time limit passes after its last check, before pi admits the submission, never reaches the model", async () => {
+  const model = new StandInModel({ reply: says("late") });
+  const controller = new AbortController();
+  // Not passed at the two checks of the loop, passed for whatever looks next: pi's own admission, which no event announces.
+  let looks = 0;
+  Object.defineProperty(controller.signal, "aborted", { get: () => ++looks > 2 });
+  Object.defineProperty(controller.signal, "reason", { get: () => new DOMException("limit", "TimeoutError") });
+
+  await assert.rejects(runLoop({ model, reasoning }, { instructions: INSTRUCTIONS, message: "hi", tools: [], maxTurns: 4, maxTokens: 1_000, signal: controller.signal }), { name: "TimeoutError" });
+  assert.equal(model.asked.length, 0);
+});

@@ -1,4 +1,4 @@
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { AssistantMessage, TextContent, ToolCall } from "@earendil-works/pi-ai";
 import { type Cursor, type EntryId, createRegistry, defineExtension, defineTool, Harness, MemoryStorage, section } from "@earendil-works/pi-durable";
 import { z } from "zod";
@@ -85,7 +85,12 @@ export async function runLoop(model: Model, request: LoopRequest): Promise<LoopR
     try {
       // A deadline that passed while the Harness was being set up fires no event for a listener added after it.
       if (request.signal.aborted) throw request.signal.reason ?? new Error("the request was aborted");
-      settled = await (await conversation.submit({ type: "input", content: request.message }, context)).wait(context);
+      // Admission waits in pi's own queue; bound to the deadline, work that waited past it is never admitted.
+      const live = withAbortSignal(request.signal, context);
+      settled = await (await conversation.submit({ type: "input", content: request.message }, live)).wait(live);
+    } catch (error) {
+      if (request.signal.aborted) throw request.signal.reason ?? error;
+      throw error;
     } finally {
       request.signal.removeEventListener("abort", stop);
     }

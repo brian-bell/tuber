@@ -11,7 +11,7 @@ import { Fetchers } from "../src/sources/index.js";
 import { captionModel } from "../src/sources/model.js";
 import { runner, type Run } from "../src/sources/run.js";
 import { checkKey } from "../src/model/checks.js";
-import { parseSpec } from "../src/model/providers.js";
+import { createModel, parseSpec, type Model } from "../src/model/providers.js";
 import { config, ledger } from "./fakes.js";
 import { says } from "./models.js";
 import { fixture, web } from "./sources.js";
@@ -29,9 +29,9 @@ const ffmpeg: Run = async (_command, args, { cwd }) => {
   return "";
 };
 
-function read(model: StandInModel | string, run: Run = ffmpeg) {
+function read(model: StandInModel | Model | string, run: Run = ffmpeg) {
   const { fetch } = web({ "api.fxtwitter.com": fixture("x-video.json"), "video.twimg.com": "mp4" });
-  const captionModel = () => (typeof model === "string" ? model : { model, reasoning: "low" as const });
+  const captionModel = () => (typeof model === "string" ? model : model instanceof StandInModel ? { model, reasoning: "low" as const } : model);
   return new Fetchers({ toolsDir: "/nonexistent", invidiousUrls: [], captionModel, fetch, run }).document(parseLink(VIDEO_POST)!);
 }
 
@@ -73,11 +73,33 @@ test("a refusal of the frames is not tried again", async () => {
   }
 });
 
-// Intent: a transcript is never staged from a reply that held no words, as pi reports a refusal-only stream.
+// Intent: "never invent body text or transcripts": nothing is staged from a reply that held no words.
 test("a reply that stops with no words is no answer and no transcript", async () => {
+  // An empty stop may be a refusal pi dropped; it is not proof of one, only that nothing is staged from it.
   const empty = new StandInModel({ reply: [says('{"captions":true,"top":0.78,"bottom":0.95}'), says("")] });
 
   await assert.rejects(read(empty), /nothing was staged/);
+});
+
+// Intent: the plan's "captions keep image input and one retry", through the real client: the frames go out as an image
+// part, a transient failure is sent twice, and the gateway's refusal is sent once.
+test("through the real client the frames are an image input, a 503 is tried twice and a 400 once", async () => {
+  const sent: { body: { messages: { content: unknown }[] } }[] = [];
+  const gateway = (status: number): typeof fetch => async (_input, init) => {
+    sent.push({ body: JSON.parse(String(init?.body)) });
+    return Response.json({ error: { message: "no" } }, { status });
+  };
+  const settings = loadConfig({ CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", TUBER_CLOUDFLARE_AI_TOKEN: "cf-gateway-test-000000" });
+  const opus = parseSpec("anthropic/claude-opus-5.5")!;
+
+  await assert.rejects(read(createModel(settings, opus, gateway(503))), /nothing was staged/);
+  assert.equal(sent.length, 2);
+  const user = sent[0]!.body.messages.find((message) => Array.isArray(message.content))!;
+  assert.match(JSON.stringify(user.content), /"type":"image_url".*data:image\/jpeg;base64/);
+
+  sent.length = 0;
+  await assert.rejects(read(createModel(settings, opus, gateway(400))), /nothing was staged/);
+  assert.equal(sent.length, 1);
 });
 
 // Two answers as the model gave them for this video, cut to where they meet.

@@ -165,17 +165,19 @@ export const CLIENT = {
   userAgent: "tuber",
 } as const;
 
-// What leaves is what Tuber names: the bearer of its own gateway token, the body's type, the stream, its
-// user agent and the gateway's own cf-aig headers. pi's client adds x-stainless headers and takes the
-// organization, project and custom headers of its environment; none of them is sent. Applied closest to
-// the network, so what a stand-in or the gateway sees is what leaves.
-const SENT = new Set(["accept", "content-type"]);
-
-function clientless(send: typeof fetch, token: string): typeof fetch {
+// What leaves is what Tuber names, built here and not filtered from what pi's client offers: the bearer of
+// its own gateway token, its user agent, the body's type, the stream and the gateway headers for this setting.
+// pi's client adds x-stainless headers and takes the organization, project and custom headers of its
+// environment, a cf-aig directive among them; none of those is sent. An Auto Router request gets its own
+// cf-aig headers from the guard, which sits closer to the network.
+function clientless(send: typeof fetch, token: string, gateway: Record<string, string>): typeof fetch {
   return async (input, init) => {
     const given = new Headers(init?.headers);
-    const headers = new Headers();
-    for (const [name, value] of given) if (SENT.has(name) || name.startsWith("cf-aig-")) headers.set(name, value);
+    const headers = new Headers(gateway);
+    for (const name of ["accept", "content-type"]) {
+      const value = given.get(name);
+      if (value !== null) headers.set(name, value);
+    }
     headers.set("authorization", `Bearer ${token}`);
     headers.set("user-agent", CLIENT.userAgent);
     return send(input, { ...init, headers });
@@ -205,15 +207,9 @@ const PROVIDER_ID = "tuber";
 function clientFor(config: Config, spec: ModelSpec, send: typeof fetch, maxTokens: number, watch?: Watch): ModelClient {
   const baseUrl = gatewayBaseUrl(config.cloudflare.accountId!);
   const definition = definitionOf(spec.auto ? AUTO_MODEL : spec.id, baseUrl, maxTokens);
-  const headers = gatewayHeaders(config, spec);
   const base = openAICompletionsApi();
-  // Every request is made once, through Tuber's fetch, with Tuber's headers over the caller's.
-  const rules = (options: StreamOptions | undefined) => ({
-    ...options,
-    maxRetries: CLIENT.attempts - 1,
-    fetch: send,
-    headers: { ...options?.headers, ...headers },
-  });
+  // Every request is made once, through Tuber's fetch, which decides the headers that leave.
+  const rules = (options: StreamOptions | undefined) => ({ ...options, maxRetries: CLIENT.attempts - 1, fetch: send });
   const models = createModels({ identity: { attribution: null, userAgent: { custom: CLIENT.userAgent } } });
   models.setProvider(
     createProvider({
@@ -243,7 +239,7 @@ export function createModel(config: Config, spec: ModelSpec, fetchImpl?: typeof 
   if (!hasKey(config)) throw new Error("no Cloudflare AI Gateway token is set");
   if (spec.auto && config.trial) throw new Error("Auto Router is not used in a paid trial");
   if (spec.auto && !auto) throw new Error("Auto Router needs its pool and session");
-  const network = clientless(fetchImpl ?? fetch, config.cloudflare.token!);
-  const send = spec.auto && auto ? guardedFetch(auto, network) : network;
+  const guarded = spec.auto && auto ? guardedFetch(auto, fetchImpl ?? fetch) : (fetchImpl ?? fetch);
+  const send = clientless(guarded, config.cloudflare.token!, gatewayHeaders(config, spec));
   return { model: clientFor(config, spec, send, DEFAULT_OUTPUT_TOKENS), reasoning: "low" };
 }

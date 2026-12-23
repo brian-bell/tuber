@@ -66,6 +66,31 @@ test("a request names cloudflare/auto, only the pool models that passed, their c
   assert.equal(sent.headers.get("cf-aig-max-attempts"), "1");
 });
 
+// Intent: the plan's wire contract "only Tuber's headers": a gateway directive the client was handed, as the
+// pinned SDK's environment can hand one, is not sent, and the Auto Router pool and providers are Tuber's own.
+test("a gateway directive offered by the client is not sent, on an Auto Router request or a fixed one", async () => {
+  const store = ledger();
+  PASSED(store, "anthropic/claude-haiku-5.5", true);
+  const requests = gateway("anthropic/claude-haiku-5.5");
+  const model = makeModel(config(), store, parseSpec("anthropic/auto")!);
+  const offered = { "cf-aig-allowed-models": "evil/model", "cf-aig-allowed-providers": "evil", "cf-aig-collect-log-payload": "true", "cf-aig-cache-ttl": "9999", "openai-organization": "org-x" };
+  await model.model.models.completeSimple(model.model.definition, { messages: [{ role: "user", content: "hi", timestamp: 1 }] }, { maxTokens: 16, headers: offered });
+
+  const sent = requests[0]!.headers;
+  assert.equal(sent.get("cf-aig-allowed-models"), "anthropic/claude-haiku-5.5");
+  assert.equal(sent.get("cf-aig-allowed-providers"), "anthropic");
+  assert.equal(sent.get("cf-aig-collect-log-payload"), "false");
+  assert.equal(sent.get("cf-aig-cache-ttl"), null);
+  assert.equal(sent.get("openai-organization"), null);
+
+  const fixed = makeModel(config(), store, parseSpec("anthropic/claude-opus-5.5")!);
+  await fixed.model.models.completeSimple(fixed.model.definition, { messages: [{ role: "user", content: "hi", timestamp: 1 }] }, { maxTokens: 16, headers: offered });
+  const direct = requests[1]!.headers;
+  assert.equal(direct.get("cf-aig-allowed-providers"), "anthropic");
+  assert.equal(direct.get("cf-aig-allowed-models"), null);
+  assert.equal(direct.get("cf-aig-cache-ttl"), null);
+});
+
 test("auto names every checked company, and Google by the name the gateway uses", async () => {
   const store = ledger();
   PASSED(store, "anthropic/claude-haiku-5.5", true);
