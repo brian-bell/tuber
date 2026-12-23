@@ -64,6 +64,8 @@ export interface Over {
   onFetch?: (url: string) => void;
   // The first model call of a turn waits for this, so a message behind it in the queue stays unclosed.
   hold?: Promise<void>;
+  // The owner this life is configured for; the default is the one every question was asked by.
+  owner?: number;
   // Started, not awaited, after the first reply is sent.
   afterSend?: (store: Ledger) => Promise<void>;
 }
@@ -129,7 +131,7 @@ export async function life(dir: string, library: Library, over: Over = {}): Prom
     importer: new Importer(library, store, { baseUrl: settings.readingLiteUrl, sleep: async () => {} }),
     gate: new DeleteGate(library, store, settings.readingLiteUrl, clock),
     ledger: store,
-    ownerId: OWNER,
+    ownerId: over.owner ?? OWNER,
     modelFor: () => ({ model, reasoning: "low" as const }),
     now: clock,
     kernelDir: dir,

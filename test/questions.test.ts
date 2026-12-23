@@ -554,6 +554,25 @@ test("a replay of a /delete whose question Telegram accepted shows no second pro
   replayed.store.close();
 });
 
+test("a bot reopened for a different owner is not answered by that owner's yes, and the first owner's question still takes theirs", async () => {
+  const dir = folder();
+  const l = library();
+  (await life(dir, l, { updates: typed("/delete rd_essay") })).store.close();
+  const NEW_OWNER = OWNER + 7;
+  const other = await life(dir, l, { at: T0 + MIN, firstMessage: 200, owner: NEW_OWNER, updates: (chat) => [chat.says("yes", NEW_OWNER)] });
+  assert.deepEqual(l.deleted, []);
+  assert.equal(other.chat.texts.some((text) => /^Deleted /.test(text)), false);
+  const held = other.store.question("delete", deleteScope(dir))!;
+  assert.equal(held.details === "{}", false, "the question is still the first owner's, unclaimed and unread");
+  assert.equal(held.claimedBy, undefined);
+  other.store.close();
+
+  const first = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 300, updates: typed("yes") });
+  assert.match(first.chat.texts[0]!, /^Deleted /);
+  assert.deepEqual(l.deleted, ["rd_essay"]);
+  first.store.close();
+});
+
 test("a saved update that is not the owner's, left with a claim on a question, is dropped with its claim when the bot starts", async () => {
   const dir = folder();
   const l = library();
