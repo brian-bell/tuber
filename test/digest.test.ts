@@ -638,6 +638,13 @@ test("the pages a digest's Sports rows stand on are carried for a question about
   const one = ask(702, "Where did the Penguins score come from?");
   assert.match(one, /gameId\/401/);
   assert.doesNotMatch(one, /gameId\/402/);
+  // A claim that has no saved page brings none, and no other claim's page comes with it.
+  const sunset = ask(707, "What's your source for the sunset?");
+  assert.doesNotMatch(sunset, /espn\.com/);
+  memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 708, replyMessage: 709, user: "who plays?", reply: "Penguins: https://www.espn.com/nhl/recap/_/gameId/401.", at });
+  const earlier = select(memory, ledger, "k", { chatId: OWNER, messageId: 713, replyTo: sentAt.messageId, text: "What's your source for the sunset?", now: at + 30_000 });
+  assert.ok("snapshots" in earlier);
+  assert.doesNotMatch(render(earlier), /espn\.com/);
   // The section's own name and the words of the request do not pick claims: "Sports" is in every Sports row's text.
   const named = ask(703, "Give me the source for the Penguins in Sports");
   assert.match(named, /gameId\/401/);

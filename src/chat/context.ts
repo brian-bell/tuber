@@ -214,9 +214,11 @@ export function render(chosen: Chosen): string {
     // A digest's page is carried for a request for its evidence, and then only the pages behind the claims the message is about, or all of
     // them when it names none.
     const asked = chosen.terms.filter((word) => !REQUEST_WORDS.has(word));
-    const about = snapshot.claims.filter((claim) => overlap(asked, terms(claim.text.replace(/^\w+: /, ""))) > 0).flatMap((claim) => claim.from);
+    // A claim with no saved page (the weather) is still the claim asked about: it brings no page, not every page.
+    const matched = snapshot.claims.filter((claim) => overlap(asked, terms(claim.text.replace(/^\w+: /, ""))) > 0);
+    const about = matched.flatMap((claim) => claim.from);
     const outcomes = snapshot.sources
-      .filter((source) => (snapshot.kind === "digest" ? chosen.asksWhere === true && (about.length === 0 || about.includes(source.id)) : chosen.asksAboutSources || named(source)))
+      .filter((source) => (snapshot.kind === "digest" ? chosen.asksWhere === true && (matched.length === 0 || about.includes(source.id)) : chosen.asksAboutSources || named(source)))
       // The source the message names first, then those that did not work.
       .sort((a, b) => Number(named(b)) - Number(named(a)) || Number(a.status === "read") - Number(b.status === "read"))
       .map((source) => {
