@@ -184,6 +184,9 @@ test("plan check 7: a /build update the kernel runs again after a restart starts
   const update = first.chat.says("/build list the first links");
   await first.bot.handle(update);
   assert.equal(jobs(first.store), 1);
+  // The job has ended, so only the update's own key, and not a live job, can stop a second one.
+  const made = first.store.database.prepare("SELECT id FROM build_jobs").get()!;
+  assert.equal(first.queue.cancel(String(made.id), OWNER, Date.now()).kind, "cancelled");
   // The last process died after the job was queued and the update saved, before it was answered.
   first.store.admitUpdate("424242", "telegram_offset:424242", update.update_id, JSON.stringify(update));
   first.store.close();
@@ -205,7 +208,7 @@ test("plan check 7: a /build update the kernel runs again after a restart starts
   await second.bot.listen(stop.signal);
 
   assert.equal(jobs(reopened), 1);
-  assert.match(second.chat.texts[0]!, /already queued as bj_[0-9a-f]{12}/);
+  assert.match(second.chat.texts[0]!, /bj_[0-9a-f]{12}/);
   assert.equal(second.chat.texts.length, 1);
   assert.deepEqual(reopened.pendingUpdates("424242"), []);
 });

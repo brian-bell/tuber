@@ -79,10 +79,10 @@ the tests; `npm run build` only builds.
   owner is saved, as the fields the bot reads and no quoted text, in the ledger's `pending_updates` row in the same write that moves the Telegram
   cursor, so no cursor passes an unsaved update and one number is saved once; a number the cursor has passed is dropped before the build route; the kernel then records its task, and the row is deleted when the task ends. Ordering is as before: the
   tasks start in update-number order into the same queue. After a restart each unfinished task runs again from the row, in order:
-  repeatable steps run again and a reply may be sent a second time but never zero times (an update whose reply Telegram refused keeps its row
-  and runs again a minute later), a model turn is started again once, and a run cut off inside a model turn twice sends the owner one line and
-  starts no third; a run cut off outside a model turn is not counted. A command that cannot safely run twice (`/routine run`, `sweep`, `sweep failed`, a 30-day lookup) is marked started in the ledger before it runs; after a restart that finds it started and not finished, it is not run again, and the owner gets one line saying the result is unknown. A task of another bot token, or whose row is not the owner's private
-  message, is dropped without a notice. The kernel opens no network connection. A storage error ends the process and
+  repeatable steps run again and a reply may be sent a second time but never zero times (an update whose replies Telegram all refused keeps its row
+  and those replies, and a minute later only they are sent again, never the command), a model turn is started again once, and a run cut off inside a model turn twice sends the owner one line and
+  starts no third; a run cut off outside a model turn is not counted. A command that cannot safely run twice (`/routine run`, `sweep`, `sweep failed`, a 30-day lookup) is marked started in the ledger before it runs; after a restart that finds it started and not finished, it is not run again, and the owner gets one line saying the result is unknown. A task of another bot token is left alone, its row kept for that bot, and one whose row is not the owner's private
+  message is dropped without a notice. The kernel opens no network connection. A storage error ends the process and
   systemd starts it again; a file the library refuses (not a database, corrupt) is set aside as `session.sqlite.refused-<date>` and a fresh one
   starts, with the ledger's rows recorded again, while a disk or lock error is a storage error and sets nothing aside. At start, a file past
   64 MiB with no unfinished task is replaced by a fresh one. On stop the bot still finishes running work, up to the unit's 330 seconds, before it closes the kernel; an update still waiting its turn then keeps its row for the next start. Questions

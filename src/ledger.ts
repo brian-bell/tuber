@@ -105,7 +105,7 @@ export class Ledger {
       ${CHAT_SCHEMA}
       CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
       CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL, routine INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS pending_updates (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, turn_open INTEGER NOT NULL DEFAULT 0, cuts INTEGER NOT NULL DEFAULT 0, effect_started INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (bot, update_id));
+      CREATE TABLE IF NOT EXISTS pending_updates (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, turn_open INTEGER NOT NULL DEFAULT 0, cuts INTEGER NOT NULL DEFAULT 0, effect_started INTEGER NOT NULL DEFAULT 0, unsent TEXT, PRIMARY KEY (bot, update_id));
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
     // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat
@@ -199,6 +199,22 @@ export class Ledger {
     const row = this.db.prepare("SELECT effect_started AS started FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
     this.db.prepare("UPDATE pending_updates SET effect_started = 1 WHERE bot = ? AND update_id = ?").run(bot, updateId);
     return row !== undefined && Number(row.started) === 1;
+  }
+
+  // The model turn of the run has ended, so a later run of the update is not one a restart cut off.
+  turnEnded(bot: string, updateId: number): void {
+    this.db.prepare("UPDATE pending_updates SET turn_open = 0 WHERE bot = ? AND update_id = ?").run(bot, updateId);
+  }
+
+  // The replies a finished run made and Telegram did not accept, kept so a later run sends those again and does not run the command again.
+  // Cleared with the row.
+  keepUnsent(bot: string, updateId: number, replies: string): void {
+    this.db.prepare("UPDATE pending_updates SET unsent = ? WHERE bot = ? AND update_id = ?").run(replies, bot, updateId);
+  }
+
+  unsentOf(bot: string, updateId: number): string | undefined {
+    const row = this.db.prepare("SELECT unsent FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
+    return row && row.unsent !== null ? String(row.unsent) : undefined;
   }
 
   turnBegun(bot: string, updateId: number): void {

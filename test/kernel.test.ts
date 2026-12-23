@@ -11,7 +11,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
-import { Kernel, KERNEL_VERSION, type KernelHost, type Ref } from "../src/kernel/kernel.js";
+import { Kernel, refused, KERNEL_VERSION, type KernelHost, type Ref } from "../src/kernel/kernel.js";
 import { Ledger } from "../src/ledger.js";
 import { checkKey, suiteVersion } from "../src/model/checks.js";
 import { parseSpec } from "../src/model/providers.js";
@@ -189,7 +189,7 @@ test("plan check 1 (order): updates the killed process left are answered in arri
 });
 
 // An in-process bot over a state folder, for the checks that need no killed process.
-function inProcess(dir: string, updatesOf: (chat: FakeChat) => ReturnType<FakeChat["says"]>[][], answer = "pong", kernelOptions: { retryMs?: number; rotateBytes?: number } = {}) {
+function inProcess(dir: string, updatesOf: (chat: FakeChat) => ReturnType<FakeChat["says"]>[][], answer = "pong", kernelOptions: { retryMs?: number; rotateBytes?: number } = {}, fatal: (err: Error) => void = (err) => assert.fail(String(err))) {
   const settings = loadConfig({
     CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
     TUBER_CLOUDFLARE_AI_TOKEN: "cf-gateway-test-000000",
@@ -226,7 +226,7 @@ function inProcess(dir: string, updatesOf: (chat: FakeChat) => ReturnType<FakeCh
     modelFor: () => ({ model, reasoning: "low" as const }),
     kernelDir: dir,
     kernelOptions,
-    fatal: (err) => assert.fail(String(err)),
+    fatal,
   });
   return { bot, chat, store, calls: () => modelCalls };
 }
@@ -240,7 +240,10 @@ async function listenUntil(bot: Bot, chat: FakeChat, answers: number): Promise<v
     return id;
   };
   await bot.openKernel();
+  // A run that never answers ends here, so its test reports its own failure and not the runner's timeout.
+  const guard = setTimeout(() => stop.abort(), 8_000);
   await bot.listen(stop.signal);
+  clearTimeout(guard);
 }
 
 test("plan check 2: the same update number delivered twice is handled once", async () => {
@@ -401,9 +404,10 @@ test("review: what a killed process leaves holds no message words in session.sql
 
 test("review: a reply Telegram did not accept leaves the update recoverable, and it is answered when the send works", async () => {
   const dir = folder();
-  const { bot, chat, store } = inProcess(dir, (c) => [[c.says("msg-1 hello")]], "pong", { retryMs: 50 });
-  // The answer and the "That failed" line that follows it are both refused: the owner has heard nothing.
-  let refused = 2;
+  const { bot, chat, store, calls } = inProcess(dir, (c) => [[c.says("msg-1 hello")]], "pong", { retryMs: 50 });
+  // The answer and the "That failed" line that follows it are refused, and then the answer again twice: the owner has heard nothing, and three
+  // tries in one process are not three restarts, so no cut-off line is sent.
+  let refused = 4;
   const send = chat.sendMessage.bind(chat);
   chat.sendMessage = async (chatId, text, options) => {
     if (refused-- > 0) throw new Error("Telegram is down");
@@ -413,6 +417,8 @@ test("review: a reply Telegram did not accept leaves the update recoverable, and
   assert.equal(chat.sent.length, 1);
   assert.match(chat.sent[0]!.text, /pong/);
   assert.deepEqual(store.pendingUpdates("7001"), []);
+  // Only the reply is sent again: the model is not asked a second time.
+  assert.equal(calls(), 1);
   store.close();
 });
 
@@ -464,10 +470,8 @@ test("review: a stop while an update still waits its turn finishes at once and t
   assert.deepEqual(ran, [5]);
 });
 
-test("review: a task of another bot's token is dropped without a notice, and an update that is not the owner's private message is never replayed", async () => {
+test("review: a task of another bot's token is left for that bot without a notice, and an update that is not the owner's private message is never replayed", async () => {
   const dir = folder();
-  const settingsToken = "7001:test";
-  assert.ok(settingsToken);
   const store = Ledger.open(dir);
   const chat = new FakeChat();
   const foreign = chat.says("msg-1 from an earlier bot");
@@ -497,7 +501,8 @@ test("review: a task of another bot's token is dropped without a notice, and an 
   stop.abort();
   await listening;
   assert.deepEqual(botChat.sent, []);
-  assert.deepEqual(after.pendingUpdates("999"), []);
+  // The other bot's row stays for that bot, if it returns.
+  assert.equal(after.pendingUpdates("999").length, 1);
   assert.deepEqual(after.pendingUpdates("7001"), []);
   after.close();
 });
@@ -575,4 +580,91 @@ test("the status report carries the kernel line", async () => {
   const report = await statusReport(loadConfig({ TUBER_STATE_DIR: dir }), store, new Library());
   assert.ok(report.split("\n").includes(kernelLine(store)));
   store.close();
+});
+
+test("review: a ledger that cannot be written when the model is asked is a storage error, not an error of the model", async () => {
+  const dir = folder();
+  const failures: string[] = [];
+  const { bot, store } = inProcess(dir, (c) => [[c.says("msg-1 hello")]], "pong", {}, (err) => failures.push(err.message));
+  store.turnBegun = () => {
+    throw new Error("disk full");
+  };
+  const stop = new AbortController();
+  await bot.openKernel();
+  const listening = bot.listen(stop.signal);
+  try {
+    await until(() => failures.length > 0, "the storage error", 5_000);
+  } finally {
+    stop.abort();
+    await listening;
+  }
+  assert.ok(failures.includes("disk full"));
+  // Whatever the owner was told is not an answer: the update's row is still there for the next start.
+  assert.equal(store.pendingUpdates("7001").length, 1);
+  store.close();
+});
+
+test("review: a summary that cannot be written is reported and does not undo the task that ended", async () => {
+  const dir = folder();
+  const failures: string[] = [];
+  const rows = new Set([1]);
+  let writes = 0;
+  const kernel = await Kernel.open(dir, quiet({ pending: (r) => rows.has(r.id), done: (r) => void rows.delete(r.id) }), {
+    onSummary: () => {
+      if (writes++ >= 2) throw new Error("ledger is read-only");
+    },
+    onFailure: (err) => failures.push(err.message),
+  });
+  await kernel.admit(ref(1));
+  await kernel.resume();
+  await until(() => rows.size === 0 && failures.length > 0, "the task to end and the failure to be reported");
+  await kernel.close();
+  assert.ok(failures.every((f) => f === "ledger is read-only"));
+  assert.deepEqual(await (await Kernel.open(dir, quiet())).live(), []);
+});
+
+test("review: only a file SQLite calls not a database or corrupt is refused, through any wrapping", () => {
+  const sqliteError = (): Error => {
+    const dir = folder();
+    writeFileSync(join(dir, "bad.db"), "this is not a database");
+    try {
+      new DatabaseSync(join(dir, "bad.db")).exec("SELECT * FROM sqlite_master");
+    } catch (err) {
+      return err as Error;
+    }
+    throw new Error("SQLite read a file that is not a database");
+  };
+  const real = sqliteError();
+  assert.equal(refused(real), true);
+  assert.equal(refused(new Error("session failed", { cause: real })), true);
+  assert.equal(refused(new AggregateError([new Error("rollback failed"), real], "storage failed")), true);
+  // Errors with no verdict on the file: the library's own wrapper around a disk error, and a plain one.
+  assert.equal(refused(new Error("session failed", { cause: Object.assign(new Error("denied"), { code: "EACCES" }) })), false);
+  assert.equal(refused(new Error("something else")), false);
+});
+
+test("review: a model turn that ended is not a turn a restart cut off, even when its reply was refused", async () => {
+  const dir = folder();
+  const { bot, chat, store } = inProcess(dir, (c) => [[c.says("msg-1 hello")]], "pong", { retryMs: 60_000 });
+  const send = chat.sendMessage.bind(chat);
+  let refusing = true;
+  chat.sendMessage = async (chatId, text, options) => {
+    if (refusing) throw new Error("Telegram is down");
+    return send(chatId, text, options);
+  };
+  const stop = new AbortController();
+  await bot.openKernel();
+  const listening = bot.listen(stop.signal);
+  try {
+    await until(() => store.unsentOf("7001", store.pendingUpdates("7001")[0]?.id ?? -1) !== undefined, "the refused reply to be kept", 5_000);
+    const row = store.database.prepare("SELECT turn_open, cuts FROM pending_updates").get()!;
+    assert.equal(Number(row.turn_open), 0);
+    assert.equal(Number(row.cuts), 0);
+    assert.match(String(store.unsentOf("7001", store.pendingUpdates("7001")[0]!.id)), /pong/);
+  } finally {
+    refusing = false;
+    stop.abort();
+    await listening;
+    store.close();
+  }
 });

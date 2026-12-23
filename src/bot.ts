@@ -16,7 +16,7 @@ import type { JevShadow, Route } from "./intent/shadow.js";
 import type { BriefingSnapshot, Ledger, WebService } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { extractUrls } from "./links.js";
-import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission } from "./receipt.js";
+import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission, type Unsent } from "./receipt.js";
 import { chatTurn } from "./chat/answer.js";
 import { factsReply, savedFacts } from "./chat/facts.js";
 import { pickOffered, render, select, terms } from "./chat/context.js";
@@ -113,7 +113,7 @@ export interface BotDeps {
   // Called once, when the bot first reads from the chat.
   ready?: () => void;
   now?: () => number;
-  // The state folder whose session.sqlite is the kernel's; with it, every owner update is saved and answered once across restarts.
+  // The state folder whose session.sqlite is the kernel's; with it, every owner update is saved before the cursor passes it and, after a restart, is answered at least once: a reply Telegram did not accept is sent again.
   kernelDir?: string;
   // Called when the kernel's storage fails, which cannot be used again; the service ends so systemd starts it afresh.
   fatal?: (err: Error) => void;
@@ -178,6 +178,8 @@ export class Bot {
   private readonly deps: BotDeps;
   private kernel: Kernel | undefined;
   // What the live path already knows of an update the kernel will run: its trace, and the answer the build queue gave on arrival.
+  // Updates whose run met a ledger error while a model was being asked.
+  private readonly stored = new Set<number>();
   private readonly arrivals = new Map<number, { trace: Trace; intake: string | undefined }>();
 
   constructor(given: BotDeps) {
@@ -225,12 +227,28 @@ export class Bot {
 
   // A call made for a chat's conversation uses that conversation's session id; any other job gets one of its own.
   private model(spec: ModelSpec, chatId?: number): Model {
-    // A model turn of an update has begun: if a restart cuts this run off, the ledger row says it was in a turn.
-    const trace = currentTrace();
-    if (trace) this.deps.ledger.turnBegun(this.botId, trace.update);
-    if (this.deps.modelFor) return this.deps.modelFor(spec);
+    const given = this.deps.modelFor?.(spec);
     const { config, ledger } = this.deps;
-    return makeModel(config, ledger, spec, chatId === undefined ? undefined : ledger.chatSession(chatScope(config, ledger, chatId)));
+    const made = given ?? makeModel(config, ledger, spec, chatId === undefined ? undefined : ledger.chatSession(chatScope(config, ledger, chatId)));
+    const trace = currentTrace();
+    if (!trace) return made;
+    // The model is asked now: if a restart cuts this run off before it ends, the ledger row says it was in a turn. A ledger that cannot be
+    // written is a storage error, not an error of the model.
+    const mark = () => {
+      try {
+        ledger.turnBegun(this.botId, trace.update);
+      } catch (err) {
+        this.stored.add(trace.update);
+        this.kernel?.fail(err instanceof Error ? err : new Error(String(err)));
+        throw err;
+      }
+    };
+    const base = made.model;
+    const marked = Object.create(base, {
+      doGenerate: { value: (options: never) => (mark(), base.doGenerate(options)) },
+      doStream: { value: (options: never) => (mark(), base.doStream(options)) },
+    }) as typeof base;
+    return { ...made, model: marked };
   }
 
   private agentDeps(typed: boolean): AgentDeps {
@@ -337,8 +355,8 @@ export class Bot {
     );
   }
 
-  // The saved update of a task, when it is this bot's and the owner's own private message. A task of an earlier bot token, or a row that can
-  // no longer be read or is not the owner's, has nothing to answer: its row is dropped, so no replay reaches a chat the owner never wrote from.
+  // The saved update of a task, when it is this bot's and the owner's own private message. A row of this bot that can no longer be read or is
+  // not the owner's has nothing to answer: it is dropped, so no replay reaches a chat the owner never wrote from.
   private savedUpdate(ref: Ref): TelegramUpdate | undefined {
     const { ledger } = this.deps;
     const match = /^telegram:([^:]*):(\d+)$/.exec(ref.key);
@@ -351,7 +369,9 @@ export class Bot {
     } catch {
       update = undefined;
     }
-    if (bot !== this.botId || !update || !this.kernelWorthy(update)) {
+    // A row of another bot token is left as it is, for that bot if it returns, and is not answered from here.
+    if (bot !== this.botId) return undefined;
+    if (!update || !this.kernelWorthy(update)) {
       ledger.deleteUpdate(bot, ref.id);
       return undefined;
     }
@@ -364,6 +384,8 @@ export class Bot {
     const { ledger } = this.deps;
     const cuts = ledger.beginRun(this.botId, ref.id);
     const update = this.savedUpdate(ref);
+    // Its command already ran to its end: only its reply is sent again.
+    if (ledger.unsentOf(this.botId, ref.id) !== undefined) return "run";
     if (update && this.unrepeatable(update) && ledger.effectStarted(this.botId, ref.id)) return "uncertain";
     return cuts >= 2 ? "give-up" : "run";
   }
@@ -381,13 +403,42 @@ export class Bot {
 
   // Not async: the update must be in the queue's order before the kernel starts the next one.
   private runUpdate(ref: Ref): Promise<boolean> {
+    const { ledger } = this.deps;
     const update = this.savedUpdate(ref);
     if (!update) return Promise.resolve(true);
+    const kept = ledger.unsentOf(this.botId, ref.id);
+    if (kept !== undefined) return this.deliver(ref, JSON.parse(kept) as Unsent[]);
     const arrival = this.arrivals.get(ref.id);
     this.arrivals.delete(ref.id);
     // An update the last process left has not yet been seen by this one.
     const trace = arrival?.trace ?? this.receive(update);
-    return withTrace(trace, () => this.handle(update, arrival ? arrival.intake : this.admit(update))).then(() => !trace.unsent);
+    return withTrace(trace, () => this.handle(update, arrival ? arrival.intake : this.admit(update))).then(
+      () => this.ended(ref, trace),
+      (err) => {
+        ledger.turnEnded(this.botId, ref.id);
+        throw err;
+      },
+    );
+  }
+
+  // The run is over: if Telegram accepted none of its replies, they are kept to be sent again, and the command is not run again.
+  private ended(ref: Ref, trace: Trace): boolean {
+    const { ledger } = this.deps;
+    // A run that met a storage error ends the process, and whatever the owner was told of it is not an answer: the row stays for the next start.
+    if (this.stored.delete(ref.id)) return false;
+    ledger.turnEnded(this.botId, ref.id);
+    if (trace.unsent) ledger.keepUnsent(this.botId, ref.id, JSON.stringify(trace.replies));
+    return !trace.unsent;
+  }
+
+  private async deliver(ref: Ref, replies: Unsent[]): Promise<boolean> {
+    const trace = new Trace(ref.id);
+    receipt("resend", ref.id, { result: "replies_kept" });
+    await withTrace(trace, async () => {
+      for (const reply of replies) await this.deps.chat.sendMessage(reply.chatId, reply.text, reply.options).catch((err) => log(errorText(err)));
+    });
+    trace.settle();
+    return !trace.unsent;
   }
 
   private giveUp(ref: Ref): Promise<boolean> {
@@ -1212,7 +1263,7 @@ export class Bot {
           // A build command is saved first, so neither cursor passes an update
           // whose effect was not written; a failure here polls the update again.
           // Then the cursor, before handling. With the kernel, one write saves the update and moves the cursor, so a "yes" is
-          // answered once: a restart runs an unfinished update again from its saved copy, never from Telegram.
+          // not asked for twice: a restart runs an unfinished update again from its saved copy, never from Telegram.
           // Its first receipt is written before either, so an update that never gets further still shows it arrived.
           const trace = this.receive(update);
           withTrace(trace, () => {

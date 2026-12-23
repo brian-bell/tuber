@@ -20,6 +20,13 @@ export function receipt(event: string, update: number, fields: Record<string, st
   log(parts.join(" "));
 }
 
+// A reply Telegram did not accept, as it was sent.
+export interface Unsent {
+  chatId: number;
+  text: string;
+  options?: Parameters<Chat["sendMessage"]>[2];
+}
+
 // What became of the replies to one update, from its arrival until its handling and any slow answer it started have ended.
 export class Trace {
   private accepted = 0;
@@ -27,6 +34,7 @@ export class Trace {
   private held = 0;
   private settled = false;
   private ended = false;
+  private readonly lost: Unsent[] = [];
 
   constructor(readonly update: number) {}
 
@@ -35,13 +43,22 @@ export class Trace {
     return this.failed > 0 && this.accepted === 0;
   }
 
+  // The replies none of which Telegram accepted, to send again without running the command that made them.
+  get replies(): Unsent[] {
+    return this.unsent ? [...this.lost] : [];
+  }
+
   get late(): boolean {
     return this.settled;
   }
 
-  sent(ok: boolean): void {
+  sent(ok: boolean, reply?: Unsent): void {
     if (ok) this.accepted++;
-    else this.failed++;
+    else {
+      this.failed++;
+      // Only the first: a send that fails after it is the handler reporting that failure, not another answer.
+      if (reply && this.lost.length === 0) this.lost.push(reply);
+    }
   }
 
   // Work the update started that may still send; its end is the end of the update's replies.
@@ -93,7 +110,7 @@ export function traceChat(chat: Chat): Chat {
         receipt("send", trace.update, { result: "accepted", timing });
         return id;
       } catch (err) {
-        trace.sent(false);
+        trace.sent(false, { chatId, text, ...(options ? { options } : {}) });
         receipt("send", trace.update, { result: "failed", timing });
         throw err;
       }

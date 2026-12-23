@@ -29,7 +29,8 @@ export interface KernelHost {
   // Called as a run starts, once its turn has come: whether to run it, to tell the owner it was cut off twice, or to tell them that a command
   // which cannot safely run twice was interrupted and may or may not have finished.
   begin(ref: Ref): "run" | "give-up" | "uncertain";
-  // Handles the update to its end. False when a reply it owed was not accepted by Telegram, so the update must run again.
+  // Handles the update to its end, or sends again the reply an earlier run made and Telegram did not accept. False when a reply it owed was
+  // still not accepted, so the update is tried again.
   run(ref: Ref): Promise<boolean>;
   // Tells the owner, in one line, that the update was cut off twice. False when Telegram did not accept it.
   giveUp(ref: Ref): Promise<boolean>;
@@ -79,12 +80,14 @@ function lockState(dir: string): DatabaseSync {
 
 const stamp = (ms: number) => new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\..*/, "");
 
-// SQLite says "not a database" or "corrupt" for a file it cannot read, and the library throws its own errors for a file it will not
-// use. Anything the disk or the lock gives (no permission, no space, busy, cannot open) says nothing about the file and is a storage error.
-function refused(err: unknown): boolean {
-  const e = err as { errcode?: number; code?: string };
-  if (e.errcode !== undefined) return e.errcode === 26 || e.errcode === 11;
-  return e.code === undefined;
+// SQLite says "not a database" (26) or "corrupt" (11) for a file it cannot read. The library wraps what the adapter throws, so the whole
+// chain of causes is read. Anything else, the disk's or the lock's errors included, says nothing about the file and is a storage error.
+export function refused(err: unknown, seen = new Set<unknown>()): boolean {
+  if (typeof err !== "object" || err === null || seen.has(err)) return false;
+  seen.add(err);
+  const e = err as { errcode?: number; cause?: unknown; errors?: unknown };
+  if (e.errcode === 26 || e.errcode === 11) return true;
+  return refused(e.cause, seen) || (Array.isArray(e.errors) && e.errors.some((inner) => refused(inner, seen)));
 }
 
 const sidecars = (dir: string, name: string) => ["", "-wal", "-shm", "-journal"].map((suffix) => join(dir, name + suffix)).filter((path) => existsSync(path));
@@ -172,7 +175,12 @@ export class Kernel {
 
   change(part: Partial<KernelSummary>): void {
     this.summaryState = { ...this.summaryState, ...part };
-    this.onSummary?.(this.summaryState);
+    try {
+      this.onSummary?.(this.summaryState);
+    } catch (err) {
+      // The summary lives in the ledger: a failed write is a storage error, and must not end a task that has already been recorded.
+      this.fail(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   // The updates whose tasks have not ended.

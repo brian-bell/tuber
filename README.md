@@ -1117,11 +1117,12 @@ journalctl -u 'tuber.service' --since '30 minutes ago' --grep '^tuber_chat '
   or `dropped`; the counts are pages opened, pages that failed, and pages that were still loading when their time ran out.
 - `event=cursor result=advanced|repeated` says the saved cursor passed the update, or that Telegram delivered a number the cursor had already passed
   and it was dropped before anything handled it.
-- `event=cut_off result=gave_up` says a restart cut the update's model turn off twice, so the owner got one line instead of an answer; the `send` and
-  `end` lines that follow it say whether Telegram accepted that line. An update whose reply Telegram refused is run again a minute later, and
-  its later `send` lines show the second try.
+- `event=cut_off result=gave_up` says a restart cut the update's model turn off twice, so Tuber tried to send the owner one line instead of an answer; the
+  `send` and `end` lines that follow it say whether Telegram accepted that line.
+- `event=resend result=replies_kept` says an update's command had finished but Telegram accepted none of its replies, so a minute later, or at the next start, only those
+  replies are sent again and the command is not run again; the `send` and `end` lines that follow say whether Telegram accepted them.
 - `event=cut_off result=uncertain` says a restart interrupted a command that cannot safely run twice (a routine run, a sweep, a 30-day lookup), so it was not run
-  again and the owner got one line saying its result is unknown; the `send` and `end` lines after it say whether Telegram accepted that line.
+  again and Tuber tried to send the owner one line saying its result is unknown; the `send` and `end` lines after it say whether Telegram accepted that line.
 - `event=send result=accepted|failed timing=immediate|late` is one send to Telegram,
   `late` once the update's own handling had ended (a lookup's answer).
 - `event=end result=replied|send_failed|no_reply replies=N failed=N` closes the update
