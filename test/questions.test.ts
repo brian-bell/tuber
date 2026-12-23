@@ -54,11 +54,11 @@ test("plan check 1: a yes whose reply Telegram refused is not run again when the
 const rust = (store: Ledger) => store.briefings().find((def) => def.name === "rust")!;
 const revisionOf = (store: Ledger) => (JSON.parse(String(store.database.prepare("SELECT definition FROM briefings WHERE name = 'rust'").get()!.definition)) as { rev: string }).rev;
 
-async function cut(kind: "delete" | "change" | "run", point: "before-mark" | "after-effect" | "after-start") {
+async function cut(kind: "delete" | "change" | "run", point: "before-mark" | "after-effect" | "after-start" | "after-read") {
   const dir = folder();
   const l = library();
   const seed = (store: Ledger) => {
-    if (kind === "run") store.saveBriefing({ ...rust(store), sources: [] });
+    if (kind === "run") store.saveBriefing({ ...rust(store), sources: point === "after-read" ? [{ id: "f", label: "Feed", kind: "feed" as const, url: "https://feeds.example.org/rust.xml", official: true }] : [] });
   };
   const asking =
     kind === "delete"
@@ -69,8 +69,8 @@ async function cut(kind: "delete" | "change" | "run", point: "before-mark" | "af
   (await life(dir, l, asking)).store.close();
 
   const label = kind === "delete" ? "a deletion" : kind === "change" ? "a routine change" : "a routine run";
-  const at = point === "before-mark" ? { label, when: "before" } : point === "after-start" ? "run-start" : kind === "delete" ? "delete-effect" : kind === "change" ? "change-effect" : { label, when: "after" };
-  const child = spawn(process.execPath, [join(import.meta.dirname, "question-child.js"), JSON.stringify({ dir, at, run: kind === "run" })], { stdio: ["ignore", "ignore", "inherit"] });
+  const at = point === "before-mark" ? { label, when: "before" } : point === "after-start" ? "run-start" : point === "after-read" ? "source-read" : kind === "delete" ? "delete-effect" : kind === "change" ? "change-effect" : { label, when: "after" };
+  const child = spawn(process.execPath, [join(import.meta.dirname, "question-child.js"), JSON.stringify({ dir, at, run: kind === "run", source: point === "after-read" })], { stdio: ["ignore", "ignore", "inherit"] });
   const signal = await new Promise<string | null>((resolve) => child.on("exit", (_code, sig) => resolve(sig)));
   assert.equal(signal, "SIGKILL", "the child was killed at the boundary, not ended on its own");
 
@@ -78,8 +78,9 @@ async function cut(kind: "delete" | "change" | "run", point: "before-mark" | "af
   const before = { time: rust(left).time, rev: revisionOf(left), details: left.questions().map((row) => row.details) };
   left.close();
   const effects = existsSync(join(dir, "effects.log")) ? readFileSync(join(dir, "effects.log"), "utf8").trim().split("\n") : [];
-  const after = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 300, ...(kind === "run" ? { seed } : {}) });
-  return { after, l, before, effects };
+  const fetched: string[] = [];
+  const after = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 300, onFetch: (url) => fetched.push(url), ...(kind === "run" ? { seed } : {}) });
+  return { after, l, before, effects, fetched };
 }
 
 for (const kind of ["delete", "change", "run"] as const) {
@@ -113,6 +114,22 @@ for (const kind of ["delete", "change", "run"] as const) {
   });
 }
 
+test("plan check 5: a run of a routine with a saved source, killed at its first read of that source, left no words in its question, and the reopened bot reads nothing", async () => {
+  const { after, before, effects, fetched } = await cut("run", "after-read");
+  assert.deepEqual(effects, ["source read"], "the killed process had begun reading the source");
+  assert.deepEqual(before.details, ["{}"], "the claimed question's words were gone when the first read happened");
+  assert.match(after.chat.texts[0]!, /interrupted a routine run/);
+  assert.deepEqual(fetched, [], "the reopened process did not read the source again");
+  after.store.close();
+});
+
+test("plan check 5: a run killed right after its start was marked, before any read, is told uncertain and its question's words are gone", async () => {
+  const { after, before } = await cut("run", "after-effect");
+  assert.deepEqual(before.details, ["{}"], "the mark and the scrub were one write");
+  assert.match(after.chat.texts[0]!, /interrupted a routine run/);
+  after.store.close();
+});
+
 test("plan check 5: a run killed after the routine's run began is not run again, its question's words were gone by then, and exactly one start happened", async () => {
   const { after, before, effects } = await cut("run", "after-start");
   assert.deepEqual(effects, ["run started"], "one start in the killed process");
@@ -122,29 +139,42 @@ test("plan check 5: a run killed after the routine's run began is not run again,
   after.store.close();
 });
 
-test("a confirmed run's question loses its words the moment the run says it started, while the run is still waiting on a source", async () => {
-  const store = Ledger.open(folder());
-  let now = T0;
-  const gate = new ChangeGate(store, () => now);
-  const rows: string[][] = [];
-  let release!: () => void;
-  gate.execute = async (_action, started) => {
-    rows.push(store.questions().map((row) => row.details));
-    started();
-    rows.push(store.questions().map((row) => row.details));
-    await new Promise<void>((resolve) => (release = resolve));
-    return "sent";
+test("a link sent while the briefing choice waits closes it, so the next typed answer is an ordinary message", async () => {
+  const dir = folder();
+  const l = library();
+  const seed = (store: Ledger, scope: string) => {
+    if (store.snapshots(OWNER, scope, "2000-01-01T00:00:00Z").length > 0) return;
+    for (const [id, name, title] of [[90, "rustblog", "Rust blog"], [91, "langnews", "Language news"]] as const) {
+      store.addSnapshot({ chatId: OWNER, messageId: id, provider: scope, name, title, kind: "briefing", sentAt: "2026-12-23T12:00:00.000Z", claims: [{ text: `${title} claim.`, from: ["Feed"] }], sources: [] });
+    }
   };
-  await gate.ask("Q", [], { kind: "run", name: "rust" });
-  gate.asked(10);
-  const answered = gate.answer("yes", 11, true);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(rows[0]![0]!.includes("rust"), true, "before the start mark the action is still recoverable");
-  assert.deepEqual(rows[1], ["{}"], "at the start mark the words are gone, before the run waits on anything");
-  release();
-  assert.equal(await answered, "sent");
-  now += 1;
-  store.close();
+  (await life(dir, l, { updates: typed("what was in that digest?"), seed })).store.close();
+  const after = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 200, seed, updates: (chat) => [chat.says("https://example.com/post"), chat.says("the Rust one")] });
+  assert.equal(after.prompts.some((prompt) => prompt.includes("what was in that digest")), false, "the answer did not settle the question the link closed");
+  assert.deepEqual(after.store.questions(), []);
+  after.store.close();
+});
+
+test("a failed-reading sweep is marked as started only after the open delete question was closed", async () => {
+  const dir = folder();
+  const l = library();
+  (await life(dir, l, { updates: typed("/delete rd_essay") })).store.close();
+  const atMark: number[] = [];
+  const after = await life(dir, l, {
+    at: T0 + MIN,
+    firstMessage: 200,
+    updates: typed("sweep failed"),
+    breakStore: (store) => {
+      const mark = store.markEffect.bind(store);
+      store.markEffect = (bot, update, label) => {
+        atMark.push(store.questions().length);
+        mark(bot, update, label);
+      };
+    },
+  });
+  assert.deepEqual(atMark, [0], "no question was open when the sweep was marked");
+  assert.deepEqual(l.deleted, []);
+  after.store.close();
 });
 
 test("plan check 2: reopened 11 minutes after the question, its words are gone before the reply, a yes is told it expired and nothing is called", async () => {

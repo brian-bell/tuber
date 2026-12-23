@@ -374,16 +374,18 @@ export class Bot {
     if (command.kind === "import" || command.kind === "repair" || command.kind === "sweep-failed") {
       // These close an open delete question like any other message, in their
       // turn: a "yes" sent before one is answered first. The fetching does not wait.
-      this.queue = this.queue.then(() => {
+      const closed = this.queue.then(() => {
         // A failed write is already fatal, and must not also reject the queue.
         try {
           this.deps.gate.drop();
           this.changes.drop();
-          // A source choice typed before this link ran its turn first and took the question; one typed after it finds none.
+          // A source or briefing choice typed before this link ran its turn first and took the question; one typed after it finds none.
           this.dropAsk("which");
+          this.dropAsk("briefing");
         } catch { /* ended by guarded */ }
       });
-      done = this.respond(message, command, intake, false);
+      this.queue = closed;
+      done = this.respond(message, command, intake, false, closed);
     } else {
       done = this.queue.then(() => this.respond(message, command, intake));
       this.queue = done;
@@ -626,14 +628,14 @@ export class Bot {
   }
 
   // `ordered` is false for a link or a repair, which does not wait its turn: only a message in the queue's order may end or answer a pending question.
-  private async respond(message: TelegramMessage, command: Command, intake: string | undefined, ordered = true): Promise<void> {
+  private async respond(message: TelegramMessage, command: Command, intake: string | undefined, ordered = true, closed?: Promise<void>): Promise<void> {
     const chatId = message.chat.id;
     // The update's number claims each question, so its own replay finds it again and no other update can answer it.
     const claimant = currentTrace()?.update ?? message.message_id;
     // A question this update asked was already shown and noted, so its reply is not made again (a new one could name another action than the one a yes will do), and nothing else is claimed or answered for it.
     if (this.guarded(() => this.deps.ledger.askedAndShown(this.botId, currentTrace()?.update))) return;
     // Any message, of whatever kind, takes the waiting question: only the very next one can answer it.
-    const waiting = this.takeOwn<Waiting>("briefing", message, claimant);
+    const waiting = ordered ? this.takeOwn<Waiting>("briefing", message, claimant) : undefined;
     // The same holds for "Which one do you mean?": a command or a confirmation that comes first also ends it.
     if (ordered) {
       const which = this.takeOwn<Which>("which", message, claimant);
@@ -651,7 +653,11 @@ export class Bot {
       this.deps.chat.sendTyping(chatId).catch(() => {});
       // The command is past the queue and every gate: from here its effect may happen, and a restart that finds this mark does not run it again.
       const effect = this.unrepeatableCommand(command);
-      if (effect) this.effect(effect);
+      // The questions this message closes are closed, durably and in message order, before the sweep is marked as started; a fetch does not wait.
+      if (effect) {
+        await closed;
+        this.effect(effect);
+      }
       await this.run(chatId, command, intake, message, waiting);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);

@@ -60,6 +60,8 @@ export interface Over {
   breakStore?: (store: Ledger) => void;
   // Called when a routine without sources makes its one model call: the observable start of a run.
   onRun?: () => void;
+  // Called for each address the routines fetch.
+  onFetch?: (url: string) => void;
 }
 
 // One life of the bot over a state folder: it reads the given updates, then stops once nothing more arrives. The clock starts at `at` and runs on,
@@ -122,7 +124,7 @@ export async function life(dir: string, library: Library, over: Over = {}): Prom
     kernelDir: dir,
     kernelOptions: { retryMs: 100 },
     fatal: over.fatal ?? ((err) => assert.fail(String(err))),
-    web: { fetch: async () => new Response("not found", { status: 404 }), resolve: async () => ["93.184.216.34"], search: async (query) => { over.searched?.push(query); return []; } },
+    web: { fetch: async (input) => { over.onFetch?.(String(input)); return new Response("not found", { status: 404 }); }, resolve: async () => ["93.184.216.34"], search: async (query) => { over.searched?.push(query); return []; } },
   });
   over.breakStore?.(store);
   const guard = setTimeout(() => stop.abort(), 10_000);

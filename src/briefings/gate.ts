@@ -21,7 +21,7 @@ interface Details {
 export class ChangeGate {
   private link: QuestionLink | undefined;
   // What a yes does, given by the briefing chat that knows how to apply a change and run a routine.
-  execute: ((action: Action, started: () => void) => Promise<string>) | undefined;
+  execute: ((action: Action) => Promise<string>) | undefined;
   // Called before a yes changes a routine, so the update that answers is marked as having reached an effect that must not run twice. A run marks
   // its own start, where the routine is resolved.
   beforeEffect: ((label: string) => void) | undefined;
@@ -72,14 +72,15 @@ export class ChangeGate {
     if (pending.message === undefined || messageId <= pending.message) return settled("Nothing changed: that yes came before the question. Ask again.");
     if (this.now() >= pending.expires || !details.action) return settled("Nothing changed: the question expired. Ask again.");
     if (!this.execute) throw new Error("no briefing chat is attached to carry out a yes");
-    // A change is read and marked before it is applied. A run keeps its action until it marks its own start, where the routine is resolved, and
-    // calls `started` there, so a restart before that point still carries it out and none after it does; a run that never reaches its start is scrubbed when it ends.
+    // A change is read and marked before it is applied. A run keeps its action until it marks its own start, where the routine is resolved; the
+    // mark takes the claimed words with it in one write (Ledger.markEffect), so a restart before that point still carries it out and none after it
+    // does. A run that never reaches its start is scrubbed when it ends.
     if (details.action.kind === "change") {
       this.beforeEffect?.("a routine change");
       spent();
     }
     try {
-      return await this.execute(details.action, spent);
+      return await this.execute(details.action);
     } catch (err) {
       return err instanceof ChangeError ? `Nothing changed. ${err.message}` : `That failed: ${errorText(err)}`;
     } finally {

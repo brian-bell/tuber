@@ -198,8 +198,18 @@ export class Ledger {
   }
 
   // A command that cannot safely run twice (a briefing sent, a sweep) reaches its effect.
+  // The words of any question this update claimed leave in the same write: once the mark is there the effect is never run again, so what it
+  // would have run from must not outlive it.
   markEffect(bot: string, updateId: number, label: string): void {
-    this.db.prepare("UPDATE pending_updates SET effect = ? WHERE bot = ? AND update_id = ?").run(label, bot, updateId);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("UPDATE pending_updates SET effect = ? WHERE bot = ? AND update_id = ?").run(label, bot, updateId);
+      this.db.prepare("UPDATE questions SET details = '{}' WHERE claimed_by = ? AND substr(scope, 1, ?) = ?").run(updateId, bot.length + 1, `${bot}:`);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   // What an earlier run of the update started, when it reached an effect, so whether it finished is unknown.
