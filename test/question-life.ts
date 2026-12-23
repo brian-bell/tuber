@@ -3,7 +3,6 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { loadConfig } from "../src/config.js";
 import { DeleteGate } from "../src/gate.js";
@@ -15,7 +14,7 @@ import { parseSpec } from "../src/model/providers.js";
 import { writeOldRows } from "./routine-rows.js";
 import { FakeChat, Library, OWNER } from "./fakes.js";
 import { chatScope } from "../src/chat/scope.js";
-import { calls, says } from "./models.js";
+import { calls, says, StandInModel } from "./models.js";
 import { questionScope } from "../src/questions.js";
 import type { TelegramUpdate } from "../src/telegram.js";
 
@@ -110,8 +109,8 @@ export async function life(dir: string, library: Library, over: Over = {}): Prom
   };
   const tally = { plain: 0 };
   const prompts: string[] = [];
-  const model = new MockLanguageModelV4({
-    doGenerate: async ({ prompt }) => {
+  const model = new StandInModel({
+    reply: async ({ prompt }) => {
       if (over.hold) await over.hold;
       prompts.push(JSON.stringify(prompt));
       const system = JSON.stringify(prompt[0]);
@@ -120,7 +119,7 @@ export async function life(dir: string, library: Library, over: Over = {}): Prom
         over.onRun?.();
         return says("Stretch your legs.");
       }
-      if (prompt.at(-1)!.role === "tool" || !over.call) return says("Done.");
+      if (prompt.at(-1)!.role === "toolResult" || !over.call) return says("Done.");
       return calls(over.call[0], over.call[1]);
     },
   });
