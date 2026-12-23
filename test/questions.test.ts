@@ -116,7 +116,7 @@ for (const kind of ["delete", "change", "run"] as const) {
 test("plan check 5: a run killed after the routine's run began is not run again, its question's words were gone by then, and exactly one start happened", async () => {
   const { after, before, effects } = await cut("run", "after-start");
   assert.deepEqual(effects, ["run started"], "one start in the killed process");
-  assert.deepEqual(before.details, ["{}"], "the question's words left the row at the start mark, before the run waited on anything");
+  assert.deepEqual(before.details, ["{}"], "the question's words were gone by the time the run's model call began");
   assert.match(after.chat.texts[0]!, /interrupted a routine run/);
   assert.equal(after.model.plain, 0, "no second start in the reopened process");
   after.store.close();
