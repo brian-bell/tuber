@@ -681,6 +681,18 @@ test("a game page that gives the right day in another year, or never names the t
   assert.deepEqual((await sportsPart([PENGUINS, WOLVES], off, undefined, MORNING)).lines, ["I could not confirm the games for Penguins, Timberwolves."]);
 });
 
+// Intent: "yesterday's finals" are the games of yesterday's Eastern date: a final dated today at midnight Eastern is not one, and a page that never
+// answers within its time leaves the game unconfirmed without stopping the next lookup.
+test("a final dated today is not yesterday's, and a page that does not answer in time leaves that game unconfirmed while the next lookup goes on", async () => {
+  const world = sportsWeb();
+  const dated: SportsWeb = { ...world.web, page: async (url) => ({ url, body: url === RECAP ? "<html><body><p>Buffalo Sabres 4-3 Pittsburgh Penguins, final, December 23, 2026.</p></body></html>" : GAME_PAGES[url] ?? "", contentType: "text/html", status: 200 }) };
+  assert.deepEqual((await sportsPart([PENGUINS], dated, undefined, MORNING)).lines, ["I could not confirm the games for Penguins."]);
+  const slow = sportsWeb();
+  const hung: SportsWeb = { ...slow.web, page: (url, signal) => (url === RECAP ? new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("timed out")))) : slow.web.page(url, signal)) };
+  const part = await sportsPart([PENGUINS, WOLVES], hung, undefined, MORNING);
+  assert.deepEqual(part.lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on FanDuel Sports Network North.", "I could not confirm the games for Penguins."]);
+});
+
 // Intent: the owner's approved ten searches a morning, kept when Telegram refuses the message and the slot is tried again.
 test("a send that is retried the same morning reuses the Sports already found and spends no more searches", async (t) => {
   const world = sportsWeb();
