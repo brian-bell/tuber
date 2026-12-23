@@ -8,7 +8,7 @@ import { render, select } from "../src/chat/context.js";
 import { ChatMemory } from "../src/chat/memory.js";
 import { moon, sunset } from "../src/digest/astro.js";
 import { overlaps, readCalendar } from "../src/digest/calendar.js";
-import { composeDigest, grounded } from "../src/digest/compose.js";
+import { composeDigest, grounded, keepWritten } from "../src/digest/compose.js";
 import { DigestSourceError, isDigest, parseDigestAddress, teamOf } from "../src/digest/sources.js";
 import { sportsPart, type SportsWeb } from "../src/digest/sports.js";
 import { RESEARCH_LIMITS } from "../src/research/limits.js";
@@ -320,6 +320,15 @@ test("a time or number that is in no cited item is not grounded", () => {
   // A numeric date is one value: two unrelated title numbers do not make 12/24/2026, while today's own written that way stands.
   assert.equal(grounded("Dentist is on 12/24/2026.", [{ ...item, title: "Dentist room 12 desk 24" }], "2026-12-23"), false);
   assert.equal(grounded("Dentist is on 12/23/2026.", [item], "2026-12-23"), true);
+});
+
+// Intent: whether an event fills the day is its row's to say, even where the title itself holds the word.
+test("a timed event is never called all day by a remark, whatever words its title holds", () => {
+  const timed = { title: "All hands", allDay: false, start: new Date("2026-12-23T15:00:00Z"), end: new Date("2026-12-23T16:00:00Z"), calendar: "Primary", pending: false };
+  const raw = (text: string) => JSON.stringify({ lead: "", leadCites: [], lines: [{ text, cites: [1] }] });
+  assert.equal(keepWritten(raw("All hands is all day."), [timed], "2026-12-23"), undefined);
+  assert.ok(keepWritten(raw("Hands are today."), [timed], "2026-12-23"));
+  assert.ok(keepWritten(raw("All hands is all day."), [{ ...timed, allDay: true }], "2026-12-23"));
 });
 
 test("when the model fails or nothing it wrote can be checked, code's own calendar lines go out", async () => {
