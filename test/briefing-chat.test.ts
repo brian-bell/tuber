@@ -199,7 +199,7 @@ test("the fixed /brief commands change and show the briefings without asking the
   assert.match(await say("/routine off rust"), /Before: on, .*\nAfter: off, /);
   assert.equal(rust().enabled, false);
   assert.match(await say("/brief on rust"), /is on/);
-  assert.match(await say("/routine prompt rust new compiler releases only"), /now has this prompt: new compiler releases only/);
+  assert.match(await say("/routine prompt rust new compiler releases only"), /has a new prompt\.\nBefore: Language updates[^\n]*\nAfter: new compiler releases only$/);
   assert.equal(rust().prompt, "new compiler releases only");
   // The previous release reads scope, so it carries the same words.
   assert.equal(rust().scope, "new compiler releases only");

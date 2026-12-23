@@ -18,6 +18,8 @@ export interface BriefingLogEntry {
   versions: string[];
   links: string[];
   ids: string[];
+  // The titles of the fetched items it was made from, as the sources wrote them. Rows logged before this field have none.
+  titles?: string[];
 }
 
 export interface BriefingLogRow {

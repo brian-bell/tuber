@@ -39,7 +39,7 @@ async function pool<T, R>(list: T[], size: number, work: (entry: T) => Promise<R
 }
 
 export async function collect(def: BriefingDef, deps: ReadDeps): Promise<SourceOutcome[]> {
-  return pool(def.sources, PARALLEL, async (source): Promise<SourceOutcome> => {
+  const read = async (source: SourceDef): Promise<SourceOutcome> => {
     const stamp = () => (deps.now?.() ?? new Date()).toISOString();
     try {
       const items = await readSource(source, deps);
@@ -47,7 +47,12 @@ export async function collect(def: BriefingDef, deps: ReadDeps): Promise<SourceO
     } catch (err) {
       return { source, items: [], error: err instanceof SourceError ? err : new SourceError("not readable"), at: stamp() };
     }
-  });
+  };
+  // Saved searches open their pages through the public browser, which refuses more than two at once, so they go one after another
+  // beside the other sources.
+  const searches = def.sources.filter((source) => source.kind === "search");
+  const [others, searched] = await Promise.all([pool(def.sources.filter((source) => source.kind !== "search"), PARALLEL, read), pool(searches, 1, read)]);
+  return def.sources.map((source) => (source.kind === "search" ? searched : others).find((outcome) => outcome.source === source)!);
 }
 
 // Since the last briefing, but never more than eight days back; a first one

@@ -19,10 +19,23 @@ export type Change =
   | { kind: "remove"; name: string }
   | { kind: "add"; def: BriefingDef };
 
-export const MAX_PROMPT = 1_500;
+// About what one typed Telegram message can carry after "/routine prompt <name>", since Telegram cuts a message at 4,096 characters.
+export const MAX_PROMPT = 4_000;
 export const MAX_SOURCES = 25;
 export const MAX_ROUTINES = 20;
 export const NAME = /^[a-z][a-z0-9-]{0,23}$/;
+
+// A prompt as it is saved: its words and line breaks as typed, with runs of spaces and of blank lines made one, so a list
+// in the prompt stays a list.
+export function cleanPrompt(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 const RESERVED = ["list", "show", "run", "log", "time", "on", "off", "source", "prompt", "remove", "add"];
 
 const DAY_NAMES: Record<string, number[]> = {
@@ -179,9 +192,9 @@ export function preview(ledger: Ledger, change: Change, now: Date): Preview {
     }
     case "prompt": {
       const def = find(ledger, change.name);
-      const prompt = change.prompt.replace(/\s+/g, " ").trim();
+      const prompt = cleanPrompt(change.prompt);
       if (!prompt) throw new ChangeError("Give the new prompt in words.");
-      if (prompt.length > MAX_PROMPT) throw new ChangeError(`Keep the prompt to ${MAX_PROMPT} characters.`);
+      if (prompt.length > MAX_PROMPT) throw new ChangeError(`Keep the prompt to ${MAX_PROMPT.toLocaleString("en-US")} characters; this one has ${prompt.length.toLocaleString("en-US")}.`);
       return { change: { ...change, prompt }, title: `Change what the ${def.title} routine does?`, before: def.prompt, after: prompt };
     }
     case "remove": {
@@ -200,9 +213,9 @@ export function preview(ledger: Ledger, change: Change, now: Date): Preview {
       if (ledger.briefings().length >= MAX_ROUTINES) throw new ChangeError(`There are already ${MAX_ROUTINES} routines, the most there can be. Remove one first.`);
       if (def.days.length === 0) throw new ChangeError("Give at least one day.");
       if (def.date !== undefined && def.date < etParts(now).date) throw new ChangeError(`${def.date} has already passed. Give a date from today on.`);
-      const prompt = def.prompt.replace(/\s+/g, " ").trim();
+      const prompt = cleanPrompt(def.prompt);
       if (!prompt) throw new ChangeError("Give the routine a prompt.");
-      if (prompt.length > MAX_PROMPT) throw new ChangeError(`Keep the prompt to ${MAX_PROMPT} characters.`);
+      if (prompt.length > MAX_PROMPT) throw new ChangeError(`Keep the prompt to ${MAX_PROMPT.toLocaleString("en-US")} characters; this one has ${prompt.length.toLocaleString("en-US")}.`);
       if (def.sources.length > MAX_SOURCES) throw new ChangeError(`A routine has at most ${MAX_SOURCES} sources.`);
       const reads = def.sources.length ? `${def.sources.length} source${def.sources.length === 1 ? "" : "s"}: ${def.sources.map((source) => source.label).join(", ")}` : "no sources, so it writes from its prompt alone, with nothing checked against a source";
       return {
@@ -244,7 +257,8 @@ export function apply(ledger: Ledger, change: Change, now: Date): string {
     case "prompt": {
       const def = find(ledger, change.name);
       ledger.saveBriefing({ ...def, prompt: change.prompt, scope: change.prompt });
-      return `The ${def.title} routine now has this prompt: ${change.prompt}`;
+      // The reply's Before and After already show both prompts whole.
+      return `The ${def.title} routine has a new prompt.`;
     }
     case "remove": {
       const def = find(ledger, change.name);
@@ -270,13 +284,13 @@ export async function probedSource(address: string, label: string | undefined, d
   const name = label?.trim() || found.source.label;
   return {
     source: { ...found.source, id: sourceId(def ?? { sources: [] }, name), label: name },
-    note: `It answered with ${found.dated} dated item${found.dated === 1 ? "" : "s"}, the newest on ${found.newest.slice(0, 10)}.`,
+    note: found.note ?? `It answered with ${found.dated} dated item${found.dated === 1 ? "" : "s"}, the newest on ${found.newest.slice(0, 10)}.`,
   };
 }
 
 export function newBriefing(input: { name: string; title?: string | undefined; days: number[]; time: string; date?: string | undefined; prompt: string; sources: SourceDef[]; today: string }): BriefingDef {
   const name = input.name.trim().toLowerCase();
-  const prompt = input.prompt.replace(/\s+/g, " ").trim();
+  const prompt = cleanPrompt(input.prompt);
   return {
     name,
     title: input.title?.trim() || name.charAt(0).toUpperCase() + name.slice(1),

@@ -9,7 +9,10 @@ import { reasonOf, type SweepResult, type Tally } from "../record.js";
 import type { Chat } from "../telegram.js";
 import { assemble, collect, versionsOf, windowStart } from "./collect.js";
 import type { ReadDeps } from "./readers.js";
-import { Deferred } from "./admission.js";
+import { Deferred, holdingService } from "./admission.js";
+import { openPage } from "../research/pages.js";
+import { RESEARCH_LIMITS } from "../research/limits.js";
+import type { SearchDeps } from "./readers.js";
 import { webStep, type RoutineWeb } from "./web.js";
 import { renderBriefing, renderList, renderLookup, renderPlain, type Cited, type Rendered } from "./render.js";
 import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, scheduledOn } from "./time.js";
@@ -121,13 +124,41 @@ async function composePlain(deps: BriefDeps, def: BriefingDef): Promise<Composed
   return { ...renderPlain(def, text, now), kind: "briefing", notReached: [], failed: [], sources: [], note: "not checked against sources" };
 }
 
+// What a routine's saved searches may use: the routine lookup's own search and public browser, under the same gates (never in a paid
+// trial, only with search on and a ready model), spending from the routines' share. A preview has no web, so it spends nothing.
+function searchDeps(deps: BriefDeps): SearchDeps | { blocked: string } {
+  const web = deps.web;
+  if (!web) return { blocked: "a preview makes no search" };
+  if (web.searchBlocked || !web.lookup) return { blocked: web.searchBlocked ?? "search is not set up" };
+  const { search, page, resolve } = web.lookup;
+  const clock = () => deps.now().getTime();
+  return {
+    search,
+    open: (url, signal) => openPage(page, resolve, url, clock, signal),
+    reserve: () => deps.ledger.reserveRoutineSearch(clock(), RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.routineSearchesPerWindow, RESEARCH_LIMITS.windowMs),
+    now: clock,
+  };
+}
+
+// The titles earlier briefings of this routine were made from, newest first, so the writer can tell a page about the same work.
+export const EARLIER_TITLES = 60;
+const TITLE_CHARS = 160;
+
 export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
   if (def.sources.length === 0) return composePlain(deps, def);
   const now = deps.now();
   const since = windowStart(deps.ledger.lastBriefingSent(def.name), now);
   const logSince = new Date(now.getTime() - LOG_DAYS * 86_400_000).toISOString();
-  const outcomes = await collect(def, { ...deps.read, since, now: deps.now });
-  const { items, notReached, failed } = assemble(outcomes, since, deps.ledger.briefingLog(def.name, logSince));
+  const given = deps.ledger.briefingLog(def.name, logSince);
+  const searching = def.sources.some((source) => source.kind === "search");
+  const search = searching ? searchDeps(deps) : undefined;
+  const read = () => collect(def, { ...deps.read, since, now: deps.now, ...(search ? { search, given: new Set(given.flatMap((row) => row.entry.links)) } : {}) });
+  // A question typed in chat comes first on the public browser: a run with a search waits for the next poll while one holds it.
+  const outcomes = search && !("blocked" in search) ? await holdingService(deps.ledger, "browser", () => deps.now().getTime(), read) : await read();
+  const { items, notReached, failed } = assemble(outcomes, since, given);
+  const earlier = given
+    .flatMap((row) => (row.entry.titles ?? []).map((title) => ({ day: row.day, title: title.slice(0, TITLE_CHARS) })))
+    .slice(0, EARLIER_TITLES);
   const footer = { versions: versionsOf(items), notReached };
   const sources: SourceStatus[] = outcomes.map(({ source, error, at }) => ({
     id: source.id,
@@ -152,7 +183,7 @@ export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Compos
   if ("unavailable" in deps.writer) return done(renderList(def, items, deps.writer.unavailable, footer, now), "list", deps.writer.unavailable);
   let reason: string;
   try {
-    const verified = verify(parseWriterOutput(await deps.writer.write(writerPrompt(def, items, since, now))), items);
+    const verified = verify(parseWriterOutput(await deps.writer.write(writerPrompt(def, items, since, now, earlier))), items);
     if (verified.lead || verified.sections.length > 0 || verified.quiet) return done(renderBriefing(def, verified, since, footer, now, sourcesOf), "briefing");
     reason = "nothing it wrote could be checked against the sources";
   } catch (err) {

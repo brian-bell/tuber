@@ -486,11 +486,13 @@ test("web addresses are taken out of what a routine with no sources wrote", () =
   assert.equal(withoutAddresses("Version 1.2.3 of node.js is out."), "Version 1.2.3 of node.js is out.");
 });
 
-test("a routine's limits: 1,500 characters of prompt, 20 routines, a date that has not passed", (t) => {
+test("a routine's limits: 4,000 characters of prompt, 20 routines, a date that has not passed", (t) => {
   const ledger = ledgerIn(t);
   const draft = (name: string, prompt = "Remind me", date?: string) => ({ kind: "add" as const, def: newBriefing({ name, days: [3], time: "07:00", prompt, sources: [], today: DAY, ...(date ? { date } : {}) }) });
-  assert.throws(() => preview(ledger, { kind: "prompt", name: "go", prompt: "x".repeat(MAX_PROMPT + 1) }, WEDNESDAY), /1500 characters/);
+  assert.equal(MAX_PROMPT, 4_000);
+  assert.throws(() => preview(ledger, { kind: "prompt", name: "go", prompt: "x".repeat(MAX_PROMPT + 1) }, WEDNESDAY), /Keep the prompt to 4,000 characters; this one has 4,001\./);
   assert.equal(preview(ledger, { kind: "prompt", name: "go", prompt: "x".repeat(MAX_PROMPT) }, WEDNESDAY).change.kind, "prompt");
+  assert.throws(() => preview(ledger, draft("long", "y".repeat(MAX_PROMPT + 1)), WEDNESDAY), /Keep the prompt to 4,000 characters/);
   assert.throws(() => preview(ledger, draft("late", "Remind me", "2026-12-22"), WEDNESDAY), /already passed/);
   for (let n = ledger.briefings().length; n < MAX_ROUTINES; n++) apply(ledger, draft(`r${String.fromCharCode(97 + n)}`), WEDNESDAY);
   assert.equal(ledger.briefings().length, MAX_ROUTINES);

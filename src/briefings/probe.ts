@@ -3,8 +3,9 @@
 // items: a page with no dates cannot say what is new, so it is not saved.
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { parseFeed, readSource, SourceError } from "./readers.js";
+import { parseFeed, readSource, SEARCH_PAGES, SourceError } from "./readers.js";
 import type { SourceDef } from "./types.js";
+import { MAX_QUERY_CHARS, MAX_QUERY_WORDS, chosenQuery, privateQueryReason } from "../research/query.js";
 import { USER_AGENT } from "../sources/web.js";
 
 export class ProbeError extends Error {}
@@ -86,6 +87,26 @@ export interface Probed {
   // How many of the items it answered with carry a date, and the newest of them.
   dated: number;
   newest: string;
+  // What the owner is told in place of the count, for a source that is not read until it runs.
+  note?: string;
+}
+
+// A Brave search address is saved as its words, never as a page to read: each run makes that one search with the search key and keeps
+// only result pages that give their own date in the window (readers.ts). Saving it searches nothing.
+function savedSearch(url: URL): Probed | undefined {
+  if (url.hostname.toLowerCase() !== "search.brave.com" || url.pathname.replace(/\/$/, "") !== "/search") return undefined;
+  const words = (url.searchParams.get("q") ?? "").replace(/\s+/g, " ").trim();
+  if (!words) throw new ProbeError("a search address needs its words after q=");
+  const reason = privateQueryReason(words);
+  if (reason) throw new ProbeError(`its words have ${reason} in them, so they are not saved as a search`);
+  const asked = chosenQuery(words);
+  if ("refused" in asked) throw new ProbeError(`a saved search is at most ${MAX_QUERY_WORDS} words and ${MAX_QUERY_CHARS} characters`);
+  return {
+    source: { label: `Search: ${asked.query}`, kind: "search", url: `https://search.brave.com/search?${new URLSearchParams({ q: asked.query })}`, official: false, optional: true, params: { q: asked.query } },
+    dated: 0,
+    newest: "",
+    note: `Each run makes this one search for pages Brave first saw since the last briefing, opens up to ${SEARCH_PAGES} of them and keeps only those that give their own publication date in that time.`,
+  };
 }
 
 const MAX_HOPS = 3;
@@ -121,6 +142,8 @@ const GITHUB_REPO = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\
 
 export async function probeSource(raw: string, deps: ProbeDeps, since: Date): Promise<Probed> {
   const url = await assertPublic(raw.trim(), deps);
+  const search = savedSearch(url);
+  if (search) return search;
   const repo = GITHUB_REPO.exec(url.toString());
   if (repo) {
     const slug = `${repo[1]}/${repo[2]}`;

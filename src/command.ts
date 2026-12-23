@@ -73,7 +73,17 @@ export function parseBrief(text: string): BriefCommand {
   if (verb === "source") {
     const [kind, source, ...more] = [name?.toLowerCase(), ...rest];
     if (!source || !BRIEF_NAME.test(source)) return { action: "usage" };
-    if (kind === "add" && more[0]) return { action: "source-add", name: source.toLowerCase(), url: more[0], label: more.slice(1).join(" ") || undefined };
+    if (kind === "add") {
+      // One address and its label to a line, so a list of sources can be added in one message.
+      const [head = "", ...lines] = text.trim().split("\n");
+      const entries = [head.trim().split(/\s+/).slice(4).join(" "), ...lines]
+        .map((line) => line.trim().split(/\s+/))
+        .filter((line) => line[0])
+        .map(([url, ...label]) => ({ url: url!, label: label.join(" ") || undefined }));
+      const [first, ...others] = entries;
+      if (first) return { action: "source-add", name: source.toLowerCase(), url: first.url, label: first.label, ...(others.length ? { more: others } : {}) };
+      return { action: "usage" };
+    }
     if (kind === "remove" && more.length > 0) return { action: "source-remove", name: source.toLowerCase(), id: more.join(" ") };
     return { action: "usage" };
   }
@@ -82,7 +92,8 @@ export function parseBrief(text: string): BriefCommand {
   if (["show", "log", "run", "remove", "on", "off"].includes(verb) && rest.length === 0) {
     return { action: verb as "show" | "log" | "run" | "remove" | "on" | "off", name: lower };
   }
-  if (verb === "prompt" && rest.length > 0) return { action: "prompt", name: lower, text: rest.join(" ") };
+  // The prompt keeps its line breaks: everything after the command, the verb and the name, as typed.
+  if (verb === "prompt" && rest.length > 0) return { action: "prompt", name: lower, text: text.trim().replace(/^\S+\s+\S+\s+\S+\s+/, "") };
   if (verb === "time" && rest.length > 0) {
     // The time is the last word, or the last two ("8:00 am").
     const two = rest.length >= 2 ? parseTime(rest.slice(-2).join(" ")) : null;

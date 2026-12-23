@@ -36,7 +36,7 @@ import {
   type LookupDeps,
 } from "./lookup.js";
 import { ProbeError, resolveAll, type ProbeDeps } from "./probe.js";
-import type { ReadDeps } from "./readers.js";
+import { SEARCH_PAGES, type ReadDeps } from "./readers.js";
 import { errorText } from "../log.js";
 import { runNow, type BriefDeps } from "./run.js";
 import { etLong, etParts, etShort } from "./time.js";
@@ -187,9 +187,27 @@ export class BriefingChat {
         case "prompt":
           return await this.applyNow({ kind: "prompt", name: this.def(command.name).name, prompt: command.text });
         case "source-add": {
+          const entries = [{ url: command.url, label: command.label }, ...(command.more ?? [])];
+          if (entries.length === 1) {
+            const def = this.def(command.name);
+            const { source, note } = await probedSource(command.url, command.label, this.probe, this.deps.now(), def);
+            return `${await this.applyNow({ kind: "add_source", name: def.name, source })}\n${note}`;
+          }
+          // Each line is checked and saved on its own, in order, so one address that is refused leaves the others added.
+          const lines: string[] = [];
+          for (const entry of entries) {
+            try {
+              const def = this.def(command.name);
+              const { source, note } = await probedSource(entry.url, entry.label, this.probe, this.deps.now(), def);
+              const shown = preview(this.deps.ledger, { kind: "add_source", name: def.name, source }, this.deps.now());
+              lines.push(`${apply(this.deps.ledger, shown.change, this.deps.now())} ${note}`);
+            } catch (err) {
+              if (!(err instanceof ChangeError || err instanceof ProbeError)) throw err;
+              lines.push(err.message);
+            }
+          }
           const def = this.def(command.name);
-          const { source, note } = await probedSource(command.url, command.label, this.probe, this.deps.now(), def);
-          return `${await this.applyNow({ kind: "add_source", name: def.name, source })}\n${note}`;
+          return [...lines, `The ${def.title} routine now has ${def.sources.length} source${def.sources.length === 1 ? "" : "s"}.`].join("\n");
         }
         case "source-remove": {
           const def = this.def(command.name);
@@ -269,8 +287,9 @@ export class BriefingChat {
     return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), ...(this.deps.web ? { web: this.deps.web() } : {}), now: this.deps.now, ...(this.deps.ownerId !== undefined ? { scope: this.deps.scope(this.deps.ownerId) } : {}) };
   }
 
-  // Sends one routine now and leaves its record, as the timer's run does. A routine with no sources may look things up, which takes up to
-  // minutes, so it goes on beside the command queue and says so; a run that finds a question of the owner's in progress is not made.
+  // Sends one routine now and leaves its record, as the timer's run does. A routine with no sources may look things up, and one with a saved
+  // search searches, which takes up to minutes, so it goes on beside the command queue and says so; a run that finds a question of the
+  // owner's in progress is not made.
   async run(name: string): Promise<string> {
     const def = this.def(name);
     this.deps.effect?.();
@@ -288,7 +307,8 @@ export class BriefingChat {
     });
     const said = (text: string) => this.deps.chat.sendMessage(this.deps.ownerId, text, { plain: true }).catch(() => undefined);
     const wait = (err: Deferred) => `The ${def.title} routine was not run: ${err.blocker === "chat" ? "a lookup of yours is in progress" : "another routine's lookup is in progress"}. Ask again once it is done.`;
-    if (def.sources.length > 0 || !this.deps.background) {
+    const searches = def.sources.some((source) => source.kind === "search");
+    if ((def.sources.length > 0 && !searches) || !this.deps.background) {
       // The briefing is sent from inside the run, so a run that failed after Telegram refused it is judged by the update's own sends too.
       await job.catch((err) => {
         this.deps.result?.();
@@ -315,7 +335,7 @@ export class BriefingChat {
     const defs = this.defs();
     const existing = defs.find((def) => def.name === wanted || def.title.toLowerCase() === wanted);
     if (!existing) throw new ChangeError(`There is no routine named ${wanted}. The routines are ${defs.map((def) => def.name).join(", ") || "none yet"}.`);
-    return this.deps.gate.ask(`Run the ${existing.title} routine now?`, [existing.sources.length ? `It reads its ${existing.sources.length} sources and sends the result here once.` : "It writes from its prompt alone and sends the result here once. If its prompt asks about something a public page would answer, or for the last 30 days, your yes also lets it run that web lookup or 30-day research, spending up to 2 searches and 8 pages."], () => this.run(existing.name));
+    return this.deps.gate.ask(`Run the ${existing.title} routine now?`, [existing.sources.length ? `It reads its ${existing.sources.length} sources and sends the result here once.${searchNote(existing)}` : "It writes from its prompt alone and sends the result here once. If its prompt asks about something a public page would answer, or for the last 30 days, your yes also lets it run that web lookup or 30-day research, spending up to 2 searches and 8 pages."], () => this.run(existing.name));
   }
 
   // --- lookups --------------------------------------------------------------
@@ -367,12 +387,19 @@ function sourceIdOf(def: BriefingDef, wanted: string): string {
   return found.id;
 }
 
+// What a run of a routine with saved searches spends, said before the owner's yes.
+function searchNote(def: BriefingDef): string {
+  const count = def.sources.filter((source) => source.kind === "search").length;
+  return count ? ` Its ${count} saved search${count === 1 ? "" : "es"} spend${count === 1 ? "s" : ""} ${count} of the routines' searches and open${count === 1 ? "s" : ""} up to ${count * SEARCH_PAGES} public pages.` : "";
+}
+
 export type BriefCommand =
   | { action: "list" | "usage" | "forwarded" }
   | { action: "show" | "log" | "run" | "remove" | "on" | "off"; name: string }
   | { action: "time"; name: string; days: number[] | undefined; time: string; date?: string }
   | { action: "prompt"; name: string; text: string }
-  | { action: "source-add"; name: string; url: string; label: string | undefined }
+  // `more` holds the further lines of a message that lists several sources, each added as the first is.
+  | { action: "source-add"; name: string; url: string; label: string | undefined; more?: { url: string; label: string | undefined }[] }
   | { action: "source-remove"; name: string; id: string };
 
 export const BRIEF_USAGE = `/routine list: the routines and when each next goes out (/brief works too)
@@ -380,7 +407,7 @@ export const BRIEF_USAGE = `/routine list: the routines and when each next goes 
 /routine run <name>: run it now
 /routine time <name> <day> <h:mm am|pm>: move it, for example /routine time rust wed 8:00 am; /routine time <name> on <date> <time> for a single day, such as /routine time rust on dec 25 9am
 /routine on <name>, /routine off <name>, or pause and resume
-/routine source add <name> <address> [label]; /routine source remove <name> <source>
+/routine source add <name> <address> [label], or one address and label to a line for several; /routine source remove <name> <source>
 /routine prompt <name> <what it does each time>
 /routine remove <name>: asks you to say yes
 Or say it in words, such as "move Rust to 8am" or "add a routine that reminds me to stretch tomorrow at 9am".`;

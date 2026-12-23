@@ -54,7 +54,7 @@ The bot answers only your Telegram account, in your private chat with it.
 ## Routines
 
 A routine is a name, a title, a schedule (weekdays and one time in America/New_York, or one date, after
-which it turns off), a prompt of at most 1,500 characters, on or off, and up to 25 saved sources. There can be
+which it turns off), a prompt of at most 4,000 characters (its line breaks kept), on or off, and up to 25 saved sources. There can be
 20. With sources, a routine is a briefing: Tuber reads the sources and writes up what is new, checking every claim
 against them (below). With none, one tool-free model call writes from the prompt, the time and the first lines of the
 routine's own last five messages; it fetches nothing, links nothing, and the message is recorded as not checked
@@ -98,13 +98,15 @@ How one is made:
 1. Code reads the listed sources, official first, at most 30 seconds each: RSS and
    Atom feeds, GitHub releases, issues and search, Hacker News (Algolia),
    Reddit, Discourse, Homebrew casks, endoflife.date, go.dev/dl, the Rust stable
-   manifest, GitHub security advisories, and web pages through the browser service.
-   About 60,000 tokens of excerpts are kept.
+   manifest, GitHub security advisories, web pages through the browser service,
+   and saved Brave searches (below). About 60,000 tokens of excerpts are kept.
 2. The window runs from the last briefing of that name (at most eight days) and
    adds the three days before it, marked as older. Anything a dated log of earlier
-   briefings already gave is dropped.
+   briefings already gave is dropped, and the titles they gave in the last 30 days
+   go to the writer, so a new page about the same work goes in only as an update
+   that says what changed.
 3. A model with no tools, the one `model` shows, returns JSON that cites item
-   numbers. It writes no addresses. It must have passed its check; in a paid trial
+   numbers, under short headings unless the prompt asks for none. It writes no addresses. It must have passed its check; in a paid trial
    it is not asked.
 4. Code checks every claim: the cited items must exist, and each version, advisory
    ID (CVE, GHSA, RUSTSEC, GO, JDK) and date in it must be in those items. A claim
@@ -144,11 +146,11 @@ Fixed `/routine` commands (`/brief` is the same command) are recognized without 
 | --- | --- |
 | `/routine list` | each routine, whether it is on, its time, the next one and the last sent |
 | `/routine show <name>` | its prompt and sources; `/routine log <name>` lists what it last sent |
-| `/routine run <name>` | runs it at once, since you typed it, logs it and records the run like the timer's; with no sources, a prompt a public page would answer or that asks for the last 30 days can use a web lookup or 30-day research for that run, which goes on beside the command queue. Asking in words ("run the Go routine") puts a question first and runs only after your typed yes |
+| `/routine run <name>` | runs it at once, since you typed it, logs it and records the run like the timer's; with no sources, a prompt a public page would answer or that asks for the last 30 days can use a web lookup or 30-day research for that run, which goes on beside the command queue, as a run with a saved search does. Asking in words ("run the Go routine") puts a question first and runs only after your typed yes |
 | `/routine time <name> <day> <h:mm am\|pm>` | moves it, for example `/routine time rust wed 8:00 am`; the day may be left out |
 | `/routine time <name> on <date> <h:mm am\|pm>` | makes it a one-day routine, for example `on dec 25 9am`, `on tomorrow 9am` or `on 2026-12-25 9am`; it turns off after that day and a past date is refused |
 | `/routine on <name>`, `/routine off <name>` (or `resume`, `pause`) | turns it on or off |
-| `/routine source add <name> <address> [label]`, `/routine source remove <name> <source>` | edits its sources |
+| `/routine source add <name> <address> [label]`, `/routine source remove <name> <source>` | edits its sources; after `/routine source add <name>`, one address and label to a line adds several, each checked on its own |
 | `/routine prompt <name> <words>` | changes what it does each time |
 | `/routine remove <name>` | asks, and removes it only after your yes |
 
@@ -163,6 +165,16 @@ model is told which routine you mean, and nothing it said.
 A source is saved only when it is an https feed or a GitHub project on a public
 host (loopback, private and link-local addresses are refused, redirects included)
 and it answers with dated items. A routine added in words has no sources until you add one.
+
+A Brave search address, such as `https://search.brave.com/search?q=LLM+evaluation+methodology`, is saved as
+its words, which get the same checks as a typed question's search words: no link, email, id, key or long
+number, and at most 12 words. Saving it searches nothing. At each run, with `TUBER_SEARCH=on`, a Brave key and
+a ready model, and never in a paid trial, code makes that one search for pages Brave first saw in the window,
+from the routines' 300 searches, and waits for the next poll while a question you typed holds the browser. It
+opens at most four results through the public-only browser, never a link the routine's briefings gave in the
+last 30 days, and keeps a page only when the page gives its own publication date inside the window. Brave sees
+only the saved words. When it cannot search, the briefing says so on its not-reached line and goes out from the
+other sources.
 
 `latest_version` (JDK, Go, Rust, Spring projects, Claude Code, Codex, or any GitHub
 `owner/name`), `release_notes` (summarized by the same tool-less writer and

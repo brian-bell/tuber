@@ -7,7 +7,9 @@ export interface SearchResult {
   url: string;
 }
 
-export type Search = (query: string, signal: AbortSignal) => Promise<SearchResult[]>;
+// `freshness` is Brave's own filter, such as 2026-12-16to2026-12-23. It is the day Brave first saw a page, not the day the page says it
+// was published, so a caller that needs the publication date still reads it from the page.
+export type Search = (query: string, signal: AbortSignal, options?: { freshness?: string }) => Promise<SearchResult[]>;
 
 export class SearchError extends Error {}
 
@@ -15,8 +17,8 @@ const ENDPOINT = "https://api.search.brave.com/res/v1/web/search";
 export const RESULTS_ASKED = 8;
 
 export function braveSearch(key: string, send: typeof fetch = fetch): Search {
-  return async (query, signal) => {
-    const url = `${ENDPOINT}?${new URLSearchParams({ q: query, count: String(RESULTS_ASKED), safesearch: "moderate", text_decorations: "false" })}`;
+  return async (query, signal, options = {}) => {
+    const url = `${ENDPOINT}?${new URLSearchParams({ q: query, count: String(RESULTS_ASKED), safesearch: "moderate", text_decorations: "false", ...(options.freshness ? { freshness: options.freshness } : {}) })}`;
     let res: Response;
     try {
       res = await send(url, { headers: { accept: "application/json", "x-subscription-token": key, "user-agent": USER_AGENT }, signal, redirect: "manual" });
