@@ -315,9 +315,11 @@ export async function composeDigest(def: BriefingDef, deps: DigestDeps): Promise
   if (teams.length && !remembered && web && deps.hold) {
     // Calendar and Weather start only once the browser is admitted, so a deferred run has read and asked nothing; the browser is let go when
     // Sports ends, while they may still be running.
+    // The morning's spend is read again once admitted: another process may have searched while this one waited for the browser.
     sports = await deps.hold(async () => {
+      const again = deps.memo?.get();
       others = calendarAndWeather();
-      return lookUp();
+      return again ?? lookUp();
     });
   } else {
     others = calendarAndWeather();

@@ -792,6 +792,34 @@ test("renaming the routine during its Sports lookup does not give the morning te
   assert.equal(world.searched.length, spent);
 });
 
+// Intent: the ten-search morning holds when another process searched while this one waited for the browser.
+test("a run admitted to the browser reads the morning's spend again and searches nothing when another run has just searched", async () => {
+  const world = sportsWeb();
+  let reads = 0;
+  const memo = { get: () => (++reads > 1 ? { lines: ["I did not look up the games again: this morning's searches were already used."], citations: [] } : undefined), set: () => assert.fail("a run that found the spend must not search or save") };
+  const hold = async <T,>(run: () => Promise<T>) => run();
+  const digest = await composeDigest(digestDef([SOURCES[3]!]), { fetch: web, google: undefined, writer: { unavailable: "no model" }, sports: { web: world.web }, hold, memo, now: () => MORNING });
+  assert.equal(world.searched.length, 0);
+  assert.match(digest.text, /searches were already used/);
+});
+
+// Intent: a run that crosses midnight spends against the morning it began on, so the next morning's lookup is not suppressed.
+test("a lookup that runs past midnight records its spend for the day it began", async (t) => {
+  const world = sportsWeb();
+  const late = new Date("2026-12-23T23:59:50-05:00");
+  const { ledger, deps, def } = setup(t, digestDef(), late);
+  let crossed = false;
+  deps.now = () => (crossed ? new Date("2026-12-24T00:00:20-05:00") : late);
+  const { page, resolve } = world.web;
+  const search: SportsWeb["search"] = async (query, signal) => {
+    crossed = true;
+    return world.web.search(query, signal);
+  };
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
+  await runNow(deps, def, new Tally());
+  assert.equal(JSON.parse(ledger.setting(digestSpentKey("morning"))!).day, "2026-12-23");
+});
+
 // Intent: closing yesterday's slot as missed cannot delete today's early manual result, which belongs to today's slot.
 test("marking yesterday's slot missed leaves a valid Sports result of today", async (t) => {
   const world = sportsWeb();
