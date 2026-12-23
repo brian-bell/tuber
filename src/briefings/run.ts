@@ -165,15 +165,15 @@ async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Comp
   const day = etParts(deps.now()).date;
   const memoKey = digestSportsKey(def.name);
   // What a morning's lookup found is kept for this save and day, its words for six hours. That its searches were spent is kept apart, for the
-  // same save and day, and outlives the send: any later run of the day, scheduled or explicit, shows the words or says so instead of
+  // routine's day whatever save made them (an edit does not buy ten more), and outlives the send: any later run of the day, scheduled or explicit, shows the words or says so instead of
   // searching again, so a morning never spends more than ten. A run with search off never reads either. Every write is made only while the
   // routine is still the save the run began with.
   const spentLine = "I did not look up the games again: this morning's searches were already used.";
   const spentKey = digestSpentKey(def.name);
-  const mine = (raw: string | undefined): { day?: string; rev?: string; at?: number; part?: SportsPart } | undefined => {
+  const mine = (raw: string | undefined, rev: boolean): { day?: string; rev?: string; at?: number; part?: SportsPart } | undefined => {
     try {
       const kept = JSON.parse(raw ?? "") as { day?: string; rev?: string; at?: number; part?: SportsPart };
-      return kept.day === day && kept.rev === def.rev ? kept : undefined;
+      return kept.day === day && (!rev || kept.rev === def.rev) ? kept : undefined;
     } catch {
       return undefined;
     }
@@ -181,16 +181,16 @@ async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Comp
   const memo = {
     get: (): SportsPart | undefined => {
       if (!("web" in sports)) return undefined;
-      const kept = mine(deps.ledger.setting(memoKey));
+      const kept = mine(deps.ledger.setting(memoKey), true);
       if (!kept) deps.ledger.whileUnchanged(def, () => deps.ledger.forgetSetting(memoKey));
       if (kept?.part && deps.now().getTime() - (kept.at ?? 0) < MEMO_MS) return kept.part;
       if (kept?.part) deps.ledger.whileUnchanged(def, () => deps.ledger.forgetSetting(memoKey));
-      return mine(deps.ledger.setting(spentKey)) ? { lines: [spentLine], citations: [] } : undefined;
+      return mine(deps.ledger.setting(spentKey), false) ? { lines: [spentLine], citations: [] } : undefined;
     },
     set: (part: SportsPart) => {
       deps.ledger.whileUnchanged(def, () => {
         deps.ledger.setSetting(memoKey, JSON.stringify({ day, rev: def.rev, at: deps.now().getTime(), part }));
-        deps.ledger.setSetting(spentKey, JSON.stringify({ day, rev: def.rev }));
+        deps.ledger.setSetting(spentKey, JSON.stringify({ day }));
       });
     },
   };
@@ -273,8 +273,16 @@ function finishOnce(ledger: Ledger, def: BriefingDef): void {
 }
 // The morning's saved Sports result goes when its slot ends, and only while the routine is still the save the run began with; the record
 // that its searches were spent stays for the day.
-function forgetSports(ledger: Ledger, def: BriefingDef): void {
-  ledger.whileUnchanged(def, () => ledger.forgetSetting(digestSportsKey(def.name)));
+function forgetSports(ledger: Ledger, def: BriefingDef, day: string): void {
+  ledger.whileUnchanged(def, () => {
+    // A slot that closes is for its own day: another day's early manual result is not its to delete.
+    try {
+      if ((JSON.parse(ledger.setting(digestSportsKey(def.name)) ?? "") as { day?: string }).day !== day) return;
+    } catch {
+      return;
+    }
+    ledger.forgetSetting(digestSportsKey(def.name));
+  });
 }
 // False when the routine was edited, replaced or removed since the run's plan was made, and nothing was written.
 function mark(ledger: Ledger, def: BriefingDef, day: string, state: Parameters<Ledger["setSlot"]>[2], attempts: number, at: string): boolean {
@@ -341,7 +349,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
   for (const { def, day } of work.missed) {
     if (!mark(deps.ledger, def, day, "failed", deps.ledger.slot(def.name, day)?.attempts ?? 0, now.toISOString())) continue;
     tally.add("missed", `The ${def.title} briefing for ${etShort(day)} was not sent`);
-    forgetSports(deps.ledger, def);
+    forgetSports(deps.ledger, def, day);
     finishOnce(deps.ledger, def);
   }
   let sent = 0;
@@ -354,7 +362,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
     try {
       await deliver(deps, def, day, tally);
       mark(deps.ledger, def, day, "sent", attempts, deps.now().toISOString());
-      forgetSports(deps.ledger, def);
+      forgetSports(deps.ledger, def, day);
       finishOnce(deps.ledger, def);
       sent++;
     } catch (err) {
@@ -370,7 +378,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
       tally.add("problem", `The ${def.title} briefing could not be sent: ${reasonOf(err)}`);
       if (attempts >= MAX_ATTEMPTS) {
         if (!mark(deps.ledger, def, day, "failed", attempts, deps.now().toISOString())) continue;
-        forgetSports(deps.ledger, def);
+        forgetSports(deps.ledger, def, day);
         finishOnce(deps.ledger, def);
         await deps.chat?.sendMessage(deps.ownerId!, `The ${def.title} briefing for ${etLong(day)} was not sent: ${errorText(err)}`, { plain: true }).catch(() => undefined);
       }
@@ -390,7 +398,7 @@ export async function runNow(deps: BriefDeps, def: BriefingDef, tally: Tally): P
   const state = deps.ledger.slot(def.name, today.date)?.state;
   if (scheduledOn(def, today.date) && today.minutes >= opensAt(def) && (state === undefined || state === "trying")) {
     mark(deps.ledger, def, today.date, "sent", (deps.ledger.slot(def.name, today.date)?.attempts ?? 0) + 1, now.toISOString());
-    forgetSports(deps.ledger, def);
+    forgetSports(deps.ledger, def, today.date);
   }
   if (def.date && def.date <= today.date) finishOnce(deps.ledger, def);
   tally.slots = slotsOf(deps.ledger);

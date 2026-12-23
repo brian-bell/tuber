@@ -755,6 +755,20 @@ test("an explicit run after the scheduled send went out spends no more searches,
   assert.equal(ledger.setting(digestSpentKey("morning")), undefined);
 });
 
+// Intent: closing yesterday's slot as missed cannot delete today's early manual result, which belongs to today's slot.
+test("marking yesterday's slot missed leaves a valid Sports result of today", async (t) => {
+  const world = sportsWeb();
+  const early = new Date("2026-12-23T11:00:00.000Z");
+  const { ledger, deps, def } = setup(t, digestDef(), early);
+  const { search, page, resolve } = world.web;
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
+  await runNow(deps, def, new Tally());
+  assert.equal(world.searched.length, 4);
+  assert.equal(JSON.parse(ledger.setting(digestSportsKey("morning"))!).day, "2026-12-23");
+  await runDue(deps, { missed: [{ def: ledger.briefings().find((entry) => entry.name === "morning")!, day: "2026-12-22" }], due: [] } as ReturnType<typeof plan>, new Tally());
+  assert.equal(JSON.parse(ledger.setting(digestSportsKey("morning"))!).day, "2026-12-23");
+});
+
 // Intent: a run that began before a routine was saved again changes nothing of the newer save's, its saved Sports result included.
 test("a stale run neither reads, overwrites nor clears the saved Sports of the routine's newer save", async (t) => {
   const world = sportsWeb();
@@ -854,10 +868,10 @@ test("a saved Sports result is not reused by an edited routine or a run with sea
   chat.sendMessage = async (...args) => (refuse ? Promise.reject(new Error("telegram refused it")) : send(...args));
   await assert.rejects(runDue(deps, plan(ledger, MORNING), new Tally()), /no briefing could be sent/);
   assert.equal(world.searched.length, 4);
-  // The routine was saved again since: its retry looks the games up afresh.
+  // The routine was saved again since (a rename): the old save's words are not shown, and the morning's ten searches still hold.
   ledger.saveBriefing({ ...ledger.briefings().find((entry) => entry.name === "morning")!, title: "Morning digest again" });
   await assert.rejects(runDue(deps, plan(ledger, MORNING), new Tally()), /no briefing could be sent/);
-  assert.equal(world.searched.length, 8);
+  assert.equal(world.searched.length, 4);
   refuse = false;
   // Search switched off: the kept result is not shown.
   const off = { ...deps, web: { searchBlocked: "search is not on" } } as BriefDeps;
