@@ -119,19 +119,35 @@ const channelPattern = (name: string) => new RegExp(`(?<![\\w+])${name.replace(/
 const BROADCAST = /\b(?:will\s+(?:air|be (?:shown|broadcast|televised|streamed))|airs?|broadcast|televised|streams?|streaming|watch|TV|channel|network)\b|\b(?:on|via)\s+(?!(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|the)\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\d)/i;
 // A passage that denies a channel ("not on ESPN") does not confirm it.
 const denied = (pattern: RegExp, passage: string): boolean => new RegExp(`\\b(?:not|never|no longer|isn't|won't|aren't|unavailable)\\b[^.;]{0,30}${pattern.source}`, "i").test(passage);
-// `spans` are the passages the statement cites, which together already name the game's day and team: a channel is confirmed only by one of them.
-function channelChecked(text: string, spans: string[]): string | undefined {
+// A passage that names two sides ("Boston at New York", "A vs B") is another fixture's listing unless it also names this team.
+const FIXTURE = /\b(?:at|vs\.?|v|@)\s+[A-Z]|[A-Za-z]\s[–-]\s[A-Z]/;
+interface Cited {
+  id: string;
+  text: string;
+}
+// `spans` are the passages the statement cites. A channel is confirmed only by one that names the team asked about, or one from the
+// same page as a passage that does and that does not read as another fixture's listing.
+function channelChecked(text: string, spans: Cited[], ask: Ask): string | undefined {
   const said = text.replace(/\bUSA Net\b/gi, "USA Network");
   const found = [BROADCAST, SPANISH_TV, ...CHANNELS.map(channelPattern)].map((pattern) => new RegExp(pattern.source, "i").exec(said)?.index).filter((at): at is number => at !== undefined);
   const cut = found.length ? Math.min(...found) : said.length;
-  const base = said.slice(0, cut).replace(/[,;\s]*(?:(?:and|is|will be|to be)\s*)*$/i, "").replace(/[.\s]+$/, "");
-  if (!EASTERN_START.test(base)) return undefined;
+  let base = said.slice(0, cut).replace(/[,;\s]*(?:(?:and|is|will be|to be)\s*)*$/i, "").replace(/[.\s]+$/, "");
+  if (!EASTERN_START.test(base)) {
+    // The start came after the broadcast words: keep the words before them and the verified start.
+    const start = EASTERN_START.exec(said)?.[0];
+    if (!start || !/[a-z]{3}/i.test(base)) return undefined;
+    base = `${base} at ${start}`;
+  }
   const tail = said.slice(cut);
+  const names = (value: string) => ask.names.some((name) => value.toLowerCase().includes(name.toLowerCase()));
+  const pageOf = (id: string) => id.trim().split(".")[0];
+  const teamPages = new Set(spans.filter((span) => names(span.text)).map((span) => pageOf(span.id)));
   const channel = CHANNELS.find((name) => {
     const pattern = channelPattern(name);
     return pattern.test(tail) && spans.some((span) => {
-      const passage = span.replace(/\bUSA Net\b/gi, "USA Network");
-      return pattern.test(passage) && !denied(pattern, passage);
+      const passage = span.text.replace(/\bUSA Net\b/gi, "USA Network");
+      const ties = names(passage) || (teamPages.has(pageOf(span.id)) && !FIXTURE.test(passage));
+      return ties && pattern.test(passage) && !denied(pattern, passage);
     });
   });
   return channel ? `${base} on ${channel}.` : `${base}; TV channel not confirmed.`;
@@ -178,7 +194,7 @@ async function lookup(web: SportsWeb, ask: Ask, signal: AbortSignal): Promise<Ou
     const cited = (spans: string[]) => spans.map((id) => evidence.spans.get(id.trim())?.text ?? "").join("\n");
     const standing = raw.claims.filter((claim) => tied(claim.text, cited(claim.spans), ask)).flatMap((claim) => {
       if (ask.kind !== "game") return [claim];
-      const text = channelChecked(claim.text, claim.spans.map((id) => evidence.spans.get(id.trim())?.text ?? ""));
+      const text = channelChecked(claim.text, claim.spans.map((id) => ({ id: id.trim(), text: evidence.spans.get(id.trim())?.text ?? "" })), ask);
       return text ? [{ ...claim, text }] : [];
     });
     const kept = verifyReading({ claims: standing, conflicts: [] }, evidence).claims.slice(0, 2);

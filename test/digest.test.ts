@@ -857,6 +857,11 @@ test("a game keeps its opponent and start, and a TV channel that no cited page n
   // "on Wednesday" is a day, not the start of a broadcast, so the verified game and its supported channel both stay.
   const dated = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play the Milwaukee Bucks on Wednesday at 8:00 PM ET on FanDuel Sports Network North.", phrase: "8:00 PM ET", also: ["Where to watch: FanDuel Sports Network North"] }] });
   assert.deepEqual((await sportsPart([WOLVES], dated.web, undefined, MORNING)).lines, ["Today:", "• The Timberwolves play the Milwaukee Bucks on Wednesday at 8:00 PM ET on FanDuel Sports Network North."]);
+  // A channel from another fixture's listing on the same page does not confirm this game's; a start after the broadcast words is kept.
+  const listing = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on ESPN.", phrase: "8:00 PM ET", also: ["Boston Celtics at New York Knicks, ESPN"] }] });
+  assert.deepEqual((await sportsPart([WOLVES], watchedOn("Boston Celtics at New York Knicks, ESPN", listing), undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);
+  const late = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play on ESPN at 8:00 PM ET", phrase: "8:00 PM ET" }] });
+  assert.deepEqual((await sportsPart([WOLVES], late.web, undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at 8:00 PM ET; TV channel not confirmed."]);
   const none = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET.", phrase: "8:00 PM ET" }] });
   assert.deepEqual((await sportsPart([WOLVES], none.web, undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);
 });
