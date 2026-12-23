@@ -1,0 +1,112 @@
+{
+    "@context": [
+        "https://geojson.org/geojson-ld/geojson-context.jsonld",
+        {
+            "@version": "1.1",
+            "wx": "https://api.weather.gov/ontology#",
+            "s": "https://schema.org/",
+            "geo": "http://www.opengis.net/ont/geosparql#",
+            "unit": "http://codes.wmo.int/common/unit/",
+            "@vocab": "https://api.weather.gov/ontology#",
+            "geometry": {
+                "@id": "s:GeoCoordinates",
+                "@type": "geo:wktLiteral"
+            },
+            "city": "s:addressLocality",
+            "state": "s:addressRegion",
+            "distance": {
+                "@id": "s:Distance",
+                "@type": "s:QuantitativeValue"
+            },
+            "bearing": {
+                "@type": "s:QuantitativeValue"
+            },
+            "value": {
+                "@id": "s:value"
+            },
+            "unitCode": {
+                "@id": "s:unitCode",
+                "@type": "@id"
+            },
+            "forecastOffice": {
+                "@type": "@id"
+            },
+            "forecastGridData": {
+                "@type": "@id"
+            },
+            "publicZone": {
+                "@type": "@id"
+            },
+            "county": {
+                "@type": "@id"
+            }
+        }
+    ],
+    "id": "https://api.weather.gov/points/40.6848,-80.107",
+    "type": "Feature",
+    "geometry": {
+        "type": "Point",
+        "coordinates": [
+            -80.107,
+            40.6848
+        ]
+    },
+    "properties": {
+        "@id": "https://api.weather.gov/points/40.6848,-80.107",
+        "@type": "wx:Point",
+        "cwa": "PBZ",
+        "type": "land",
+        "forecastOffice": "https://api.weather.gov/offices/PBZ",
+        "gridId": "PBZ",
+        "gridX": 73,
+        "gridY": 77,
+        "forecast": "https://api.weather.gov/gridpoints/PBZ/73,77/forecast",
+        "forecastHourly": "https://api.weather.gov/gridpoints/PBZ/73,77/forecast/hourly",
+        "forecastGridData": "https://api.weather.gov/gridpoints/PBZ/73,77",
+        "observationStations": "https://api.weather.gov/gridpoints/PBZ/73,77/stations",
+        "relativeLocation": {
+            "type": "Feature",
+            "geometry": {
+                "type": "Point",
+                "coordinates": [
+                    -80.063904,
+                    40.6867305
+                ]
+            },
+            "properties": {
+                "city": "Seven Fields",
+                "state": "PA",
+                "distance": {
+                    "unitCode": "wmoUnit:m",
+                    "value": 2975.6912610217
+                },
+                "bearing": {
+                    "unitCode": "wmoUnit:degree_(angle)",
+                    "value": 266
+                }
+            }
+        },
+        "forecastZone": "https://api.weather.gov/zones/forecast/PAZ014",
+        "county": "https://api.weather.gov/zones/county/PAC019",
+        "fireWeatherZone": "https://api.weather.gov/zones/fire/PAZ014",
+        "timeZone": "America/New_York",
+        "radarStation": "KPBZ",
+        "astronomicalData": {
+            "sunrise": "2026-12-23T07:41:47-05:00",
+            "sunset": "2026-12-23T16:57:24-05:00",
+            "transit": "2026-12-23T12:19:35-05:00",
+            "civilTwilightBegin": "2026-12-23T07:10:56-05:00",
+            "civilTwilightEnd": "2026-12-23T17:28:14-05:00",
+            "nauticalTwilightBegin": "2026-12-23T06:36:29-05:00",
+            "nauticalTwilightEnd": "2026-12-23T18:02:42-05:00",
+            "astronomicalTwilightBegin": "2026-12-23T06:03:09-05:00",
+            "astronomicalTwilightEnd": "2026-12-23T18:36:02-05:00"
+        },
+        "nwr": {
+            "transmitter": "KIH35",
+            "sameCode": "042019",
+            "areaBroadcast": "https://api.weather.gov/radio/KIH35/broadcast",
+            "pointBroadcast": "https://api.weather.gov/points/40.6848,-80.107/radio"
+        }
+    }
+}

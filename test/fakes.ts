@@ -1,3 +1,5 @@
+import type { CalendarReader } from "../src/digest/calendar.js";
+import { GoogleError } from "../src/google.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -269,6 +271,52 @@ export class FakeYouTube implements GoogleCalls {
     const from = Number(url.searchParams.get("pageToken") ?? 0);
     const next = from + this.pageSize;
     return { items: items.slice(from, next), ...(next < items.length ? { nextPageToken: String(next) } : {}) } as T;
+  }
+}
+
+// The owner's Google calendars as the Calendar API answers for them: events carry the fields the real API sends (a description, a
+// location, guests with addresses) unless the request names the fields wanted, as the API honours it, so a read that asks for no more
+// than it keeps leaves them out. A calendar's id that is not held answers 404, as Google does when an id stops resolving.
+export class FakeCalendar implements CalendarReader {
+  readonly calendars = new Map<string, { summary: string; events: Record<string, unknown>[] }>();
+  // Every address asked for, in order; the stand-in takes no method, so it can only be read.
+  readonly asked: string[] = [];
+
+  hold(id: string, summary: string, events: Record<string, unknown>[] = []): void {
+    this.calendars.set(id, { summary, events });
+  }
+
+  async call<T>(address: string): Promise<T> {
+    this.asked.push(address);
+    const url = new URL(address);
+    const path = decodeURIComponent(url.pathname.replace("/calendar/v3", ""));
+    if (path === "/users/me/calendarList") return { items: [...this.calendars].map(([id, { summary }]) => ({ id, summary })) } as T;
+    const entry = /^\/users\/me\/calendarList\/(.+)$/.exec(path);
+    if (entry) {
+      const held = this.calendars.get(entry[1]!);
+      if (!held) throw new GoogleError(404, "Google answered HTTP 404: Not Found");
+      return { id: entry[1], summary: held.summary } as T;
+    }
+    const events = /^\/calendars\/(.+)\/events$/.exec(path);
+    if (!events) throw new GoogleError(404, "Google answered HTTP 404: Not Found");
+    const held = this.calendars.get(events[1]!);
+    if (!held) throw new GoogleError(404, "Google answered HTTP 404: Not Found");
+    const min = Date.parse(url.searchParams.get("timeMin")!);
+    const max = Date.parse(url.searchParams.get("timeMax")!);
+    const at = (when: { date?: string; dateTime?: string } | undefined) => Date.parse(when?.dateTime ?? `${when?.date}T00:00:00-05:00`);
+    const within = held.events.filter((event) => at(event.start as never) < max && at(event.end as never) > min);
+    const wanted = /items\((.*)\)/.exec(url.searchParams.get("fields") ?? "")?.[1];
+    const keep = wanted ? new Set(wanted.replace(/\([^)]*\)/g, "").split(",")) : undefined;
+    const shown = within.map((event) =>
+      keep
+        ? Object.fromEntries(
+            Object.entries(event)
+              .filter(([key]) => keep.has(key))
+              .map(([key, value]) => [key, key === "attendees" ? (value as { self?: boolean; responseStatus?: string }[]).map(({ self, responseStatus }) => ({ ...(self ? { self } : {}), responseStatus })) : value]),
+          )
+        : event,
+    );
+    return { items: shown } as T;
   }
 }
 

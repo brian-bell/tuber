@@ -14,10 +14,13 @@ import { openPage } from "../research/pages.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
 import type { SearchDeps } from "./readers.js";
 import { webStep, type RoutineWeb } from "./web.js";
-import { renderBriefing, renderList, renderLookup, renderPlain, type Cited, type Rendered } from "./render.js";
+import { escapeHtml, renderBriefing, renderList, renderLookup, renderPlain, type Cited, type Rendered } from "./render.js";
 import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, scheduledOn } from "./time.js";
 import type { BriefingDef, BriefingSlot } from "./types.js";
 import { verify } from "./verify.js";
+import { composeDigest } from "../digest/compose.js";
+import type { CalendarReader } from "../digest/calendar.js";
+import { isDigest } from "../digest/sources.js";
 import { EARLIER_LINES, parseWriterOutput, plainPrompt, withoutAddresses, writerPrompt, type Write } from "./writer.js";
 
 // How often a failing slot is tried before it is given up.
@@ -38,6 +41,8 @@ export interface BriefDeps {
   scope?: string;
   // How a routine with no saved sources may look its prompt up on the web; absent where nothing may (a preview).
   web?: RoutineWeb;
+  // The owner's Google sign-in, which a morning digest reads the calendars through; absent where there is none.
+  google?: CalendarReader | undefined;
 }
 
 export interface Due {
@@ -80,7 +85,7 @@ export const slotsOf = (ledger: Ledger): BriefingSlot[] =>
 export interface Composed extends Rendered {
   // Sent as plain text, split by Telegram's own rule, in place of the html.
   plain?: string;
-  kind: "briefing" | "list";
+  kind: "briefing" | "list" | "digest";
   notReached: string[];
   failed: string[];
   sources: SourceStatus[];
@@ -144,8 +149,28 @@ function searchDeps(deps: BriefDeps): SearchDeps | { blocked: string } {
 export const EARLIER_TITLES = 60;
 const TITLE_CHARS = 160;
 
+// A morning digest: one plain message, sent every run. What is kept of it names no event: the log says how many there were, and chat
+// recall keeps only the weather and sports lines code wrote.
+async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
+  const digest = await composeDigest(def, { fetch: deps.read.fetch, google: deps.google, writer: deps.writer, now: deps.now });
+  const lead = `${digest.events} event${digest.events === 1 ? "" : "s"} on ${digest.calendars} calendar${digest.calendars === 1 ? "" : "s"}`;
+  const lines = [...(digest.parts.weather ?? []).map((line) => `Weather: ${line}`), ...(digest.parts.sports ?? []).map((line) => `Sports: ${line}`)];
+  return {
+    plain: digest.text,
+    html: escapeHtml(digest.text),
+    entry: { lead, versions: [], links: [], ids: [] },
+    claims: [{ text: `Calendar: ${lead}`, from: [] }, ...lines.map((text) => ({ text, from: [] as string[] }))],
+    kind: "digest",
+    notReached: [],
+    failed: [],
+    sources: [],
+    ...(digest.note ? { note: `the Calendar part is code's own lines: ${digest.note}` } : {}),
+  };
+}
+
 export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
   if (def.sources.length === 0) return composePlain(deps, def);
+  if (isDigest(def)) return composeDigestRun(deps, def);
   const now = deps.now();
   const since = windowStart(deps.ledger.lastBriefingSent(def.name), now);
   const logSince = new Date(now.getTime() - LOG_DAYS * 86_400_000).toISOString();
@@ -225,7 +250,7 @@ async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Ta
   const sentAt = deps.now().toISOString();
   // The message is out; a routine the owner removed, replaced or edited meanwhile gets no history or reply index from it.
   const written = deps.ledger.whileUnchanged(def, () => {
-    deps.ledger.addBriefingLog({ name: def.name, day, sentAt, kind: composed.kind, entry: composed.entry });
+    deps.ledger.addBriefingLog({ name: def.name, day, sentAt, kind: composed.kind === "digest" ? "briefing" : composed.kind, entry: composed.entry });
     // Indexed by every number Telegram gave the message, so a reply to any part finds it.
     // The message is already out: a failure to index it is logged, never a reason to send it again.
     try {

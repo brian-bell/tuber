@@ -26,7 +26,7 @@ import { asksForLookup, asksForReplacement, BRIEFING_WORD, BROWSE_CAPABILITY, is
 import { existsSync } from "node:fs";
 import { Kernel, type LookupHost, type Ref } from "./kernel/kernel.js";
 import { ANSWER_WINDOW_MS, newRef, questionScope, type QuestionKind, type QuestionLink } from "./questions.js";
-import { googleAuth } from "./google.js";
+import { GoogleAuth, googleAuth } from "./google.js";
 import { engineClient, type RunEngine } from "./last30/engine.js";
 import { LAST30_LIMITS } from "./last30/limits.js";
 import { modelAsk } from "./last30/model.js";
@@ -254,6 +254,7 @@ export class Bot {
         }),
       fetch: web?.fetch ?? fetch,
       ...(web?.resolve ? { resolve: web.resolve } : {}),
+      google: () => this.deps.last30?.google ?? googleAuth(config),
       now: () => new Date(this.now),
       // A run asked for in chat goes on beside the queue, so later messages are answered meanwhile.
       background: (job) => {
@@ -313,7 +314,8 @@ export class Bot {
   }
 
   private status(): Promise<string> {
-    return statusReport(this.deps.config, this.deps.ledger, this.deps.client, this.now, this.deps.mailbox);
+    const auth = this.deps.last30?.google instanceof GoogleAuth ? this.deps.last30.google : googleAuth(this.deps.config);
+    return statusReport(this.deps.config, this.deps.ledger, this.deps.client, this.now, this.deps.mailbox, auth ? () => auth.grantedScopes() : undefined);
   }
 
   // Resolves once the message is handled; the caller need not wait.

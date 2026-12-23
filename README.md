@@ -121,6 +121,39 @@ tried. A quiet week is one line and asks no model. Friday's sources include
 x.ai's changelog, which turns this machine away, so it shows as not reached and the
 feeds that replace it are used.
 
+### A morning digest
+
+A routine whose sources are all of the digest's three kinds sends a morning digest instead of a briefing: one plain
+message, every time it goes out (weekends and light days included), with **Calendar**, **Weather** and **Sports**
+in that order, no links and no list of sources. You paste each source as an address and Tuber maps it to a JSON
+service; none is opened as a page, and a routine cannot mix these with feed or page sources.
+
+| Source | Address | Read from |
+| --- | --- | --- |
+| A Google calendar | `https://calendar.google.com/calendar/embed?src=<calendar id>` and, optionally, `&title=<its name>` | the Calendar API, with your Google sign-in. If the id stops resolving, the one calendar with that title is read instead, and the digest says so |
+| A forecast | `https://forecast.weather.gov/MapClick.php?lat=40.6848&lon=-80.107` | api.weather.gov |
+| A team | an ESPN team page, such as `https://www.espn.com/nhl/team/_/name/pit/pittsburgh-penguins` or `https://www.espn.com/soccer/team/_/id/363/chelsea` | the NHL (`api-web.nhle.com`) and MLB (`statsapi.mlb.com`) for their local channels; ESPN's schedule JSON for the NFL, the NBA and soccer |
+
+- **Calendar** is today's events (New York time) from every calendar listed. Each item holds only a title, its times
+  or all-day, the calendar's title and whether your own answer is still pending; never a description, a location, a
+  guest, a link or an attachment, and cancelled and declined events and working-location entries are left out. Code
+  marks every overlap of two timed events and every answer still pending. With a ready model (never in a paid trial)
+  the writer turns the items into a short conversational part and an opening line, and code drops any line whose time
+  or number is not in the items it cites; otherwise code's own lines go out. This is the one place a model reads your
+  calendar, so event titles and times reach the gateway and the model's company. An empty day is one line.
+- **Weather** is the National Weather Service's forecast for the point: conditions, high and low, rain or snow at 30%
+  or more (with the hours at 50% or more), wind at 20 mph or gusts at 30 mph, then sunset and the moon, which Tuber
+  computes itself. A forecast that cannot be read is said in one line and the sunset and moon stay.
+- **Sports** is yesterday's finals (games that started on yesterday's New York date, with the score and home or away)
+  and today's games (opponent, home or away, start time in ET and TV, national first, then the team's own channel).
+  Teams that are off are left out, and with no game at all it says "Nobody plays." Nothing is searched.
+
+A part that cannot be read says so in one line and the rest goes out. Without the calendar permission the Calendar part
+says to sign in to Google again with setup. The log, the status record and the reply index keep how many events there
+were, never their titles, and a digest joins chat context only when you reply to it or name it. Ask in chat to add a routine with
+the addresses as its sources (it is made after your typed yes), then `/routine run morning` to see it, or add a source
+later with `/routine source add morning <address>`.
+
 On the machine (the first two send to the chat; `--print` sends nothing):
 
 ```sh
@@ -882,7 +915,8 @@ its record is the `repairs` job.
 
 Make an OAuth client of your own in the Google Cloud console:
 
-1. Create a project and enable the Gmail API and the YouTube Data API v3.
+1. Create a project and enable the Gmail API, the YouTube Data API v3 and the Google Calendar API (for the
+   [morning digest](#a-morning-digest)).
 2. Set up the consent screen for external users and publish it **In production**.
    A client left in testing signs you out after seven days. The app stays
    unverified, which Google warns about when you sign in.
@@ -894,7 +928,11 @@ browser to an address on the machine itself; if you signed in on another one,
 that page fails to load, and you paste its address into setup instead (`s`
 skips the sign-in). The sign-in lets Tuber read your mail and change its labels
 (`gmail.modify`) and manage your YouTube account (`youtube.force-ssl`, for saved
-videos). Tuber sends no mail. Delete the downloaded file afterwards.
+videos) and read your calendars (`calendar.events.readonly` and `calendar.calendarlist.readonly`, both
+read-only: Tuber sends the Calendar API only GET requests and creates, changes, accepts or declines nothing).
+Allow all of the permissions on Google's page. Tuber sends no mail. Delete the downloaded file afterwards.
+`tuber-run status` prints `calendar: read-only` when Google reports both calendar permissions as granted; a sign-in made
+before this release lacks them, so run setup again and answer `y` to sign in again.
 
 If Google stops accepting the sign-in, run setup again and answer `y` when it
 offers to sign in again. Entering a different client drops the kept sign-in.

@@ -50,7 +50,8 @@ export interface BriefingSnapshot {
   provider: string;
   name: string;
   title: string;
-  kind: "briefing" | "list";
+  // A morning digest (src/digest) is recalled only when a message replies to it or names it.
+  kind: "briefing" | "list" | "digest";
   sentAt: string;
   // Every Telegram message the delivery was sent as; messageId is the first of them.
   ids?: number[];

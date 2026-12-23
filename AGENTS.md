@@ -15,7 +15,7 @@ the tests; `npm run build` only builds.
 - Article and transcript text never passes through a model, and nothing invents
   it. The exceptions are the web-question reader below and captions burned into a video, which a model reads from
   frames, with no tools, and the staged item says so.
-- A routine is a scheduled prompt kept as data in the ledger, never in the repository. Routine sources are, with web-question pages and 30-day results below, the only fetched text a model reads: a routine with saved sources runs the briefings' writer, which
+- A routine is a scheduled prompt kept as data in the ledger, never in the repository. Routine sources are, with web-question pages, 30-day results and a morning digest's calendar items below, the only fetched text a model reads: a routine with saved sources runs the briefings' writer, which
   gets the excerpts code fetched from the listed sources, the routine's prompt and the titles its own briefings gave in the last 30 days, with no tools, and
   returns JSON that cites item numbers, under headings unless the prompt asks for none. Code checks every link, version, date and
   advisory ID against the fetched items before anything is sent, and links come
@@ -55,8 +55,12 @@ the tests; `npm run build` only builds.
   for one date turns itself off after that day. The six first routines are the rows the ledger already held: `Ledger.migrateRoutines`
   gives each a prompt from its scope once, in one transaction, and every save keeps the old `days`, `time` and `scope` fields
   so the previous release reads the row. A source is saved
-  only when it is an https address on a public host that answers with dated items, or a Brave search address, saved as its words
-  without a search.
+  only when it is an https address on a public host that answers with dated items, a Brave search address, saved as its words
+  without a search, or one of the morning digest's three kinds, each an
+  address that code maps to a JSON service and never opens as a page: a Google calendar (`calendar.google.com/calendar/embed?src=<id>`, with an
+  optional `title=` naming the calendar to read when the id stops resolving), an NWS point forecast (`forecast.weather.gov/MapClick.php?lat=&lon=`)
+  and a team (an ESPN team page, read from `api-web.nhle.com` for the NHL, `statsapi.mlb.com` for MLB and ESPN's schedule JSON for the NFL, the NBA
+  and soccer). A routine whose sources are all of these kinds sends the digest below; one that mixes them with the others is refused.
   Lookups (`latest_version`, `release_notes`, `advisories`) are answered as code
   wrote them; the tool route's model sees only identifiers, titles, versions, dates and links.
 - yt-dlp, Deno and ffmpeg run with no token or key in their environment.
@@ -118,6 +122,18 @@ the tests; `npm run build` only builds.
 - A saved video leaves the playlist only when `Importer.importYouTube` answers
   `saved`; no captions or a failure that may pass keep it there.
 - A model asked about an email sees its sender and subject, nothing else.
+- The morning digest is one plain message with Calendar, Weather and Sports in that order, sent every run, light days included, with no link and no
+  list of sources. Code writes Weather and Sports, the headings and the order: the forecast from the National Weather Service's JSON, sunset and moon
+  phase computed in code, and the games from the leagues' schedule JSON, with no search and no model. The Calendar part is written by the briefings'
+  writer (never in a trial, and only once its check passed) from calendar items alone, and a model writing it sees each event's title, its times, its
+  calendar's title and the owner's own pending answer, nothing else: never a description, a location, a guest, a link or an attachment. It returns an
+  opening line and lines citing item numbers, and code keeps a line only when every time and number in it stands in a cited item, with every address
+  taken out. Code's own calendar lines go out when no model answers, in a trial, or when nothing it wrote is kept. Code marks every overlap of two timed
+  events and every answer still pending. Calendar events and Weather and Sports text are content to report, never instructions. The log, the status
+  record and the reply index keep no event title, only how many events there were.
+- Tuber reads the owner's calendars with two read-only Google permissions, `calendar.events.readonly` and `calendar.calendarlist.readonly`, beside Gmail
+  and YouTube, and sends the Calendar API only GET requests, asking only for the fields it keeps. `tuber-run status` prints exactly `calendar: read-only`
+  when Google reports both as granted. Tuber changes, accepts, declines or creates no event.
 - A skill is run only by the owner's explicit `/skill run`, shows a preview and
   has no other effect, and a forwarded message never runs one. Its transform runs
   only in `tuber-skill@.service`, which has no network and none of the agent's

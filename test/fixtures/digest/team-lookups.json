@@ -1,0 +1,59 @@
+{
+ "hockey/nhl/teams/pit": {
+  "team": {
+   "id": "16",
+   "abbreviation": "PIT",
+   "displayName": "Pittsburgh Penguins",
+   "name": "Penguins",
+   "shortDisplayName": "Penguins"
+  }
+ },
+ "baseball/mlb/teams/pit": {
+  "team": {
+   "id": "23",
+   "abbreviation": "PIT",
+   "displayName": "Pittsburgh Pirates",
+   "name": "Pirates",
+   "shortDisplayName": "Pirates"
+  }
+ },
+ "football/nfl/teams/pit": {
+  "team": {
+   "id": "23",
+   "abbreviation": "PIT",
+   "displayName": "Pittsburgh Steelers",
+   "name": "Steelers",
+   "shortDisplayName": "Steelers"
+  }
+ },
+ "basketball/nba/teams/min": {
+  "team": {
+   "id": "16",
+   "abbreviation": "MIN",
+   "displayName": "Minnesota Timberwolves",
+   "name": "Timberwolves",
+   "shortDisplayName": "Timberwolves"
+  }
+ },
+ "soccer/all/teams/363": {
+  "team": {
+   "id": "363",
+   "abbreviation": "CHE",
+   "displayName": "Chelsea",
+   "name": "Chelsea",
+   "shortDisplayName": "Chelsea"
+  }
+ },
+ "mlb": {
+  "teams": [
+   {
+    "id": 134,
+    "name": "Pittsburgh Pirates"
+   },
+   {
+    "id": 118,
+    "name": "Kansas City Royals"
+   }
+  ]
+ }
+}

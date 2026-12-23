@@ -90,7 +90,9 @@ export function select(turns: Turn[], ledger: Ledger, scope: string, incoming: I
   // Any message of a delivery finds it.
   const snapshotAt = (id: number | null) => (id === null ? undefined : snapshots.find((snapshot) => snapshot.messageId === id || snapshot.ids?.includes(id)));
   const asksAboutSources = ASKS_SOURCES.test(text);
-  const recent = snapshots.filter((snapshot) => now - Date.parse(snapshot.sentAt) <= RECENT_MS);
+  // A morning digest holds the owner's calendar, so it is carried only when the message replies to it or names it, never as the newest.
+  const unnamedOnly = snapshots.filter((snapshot) => snapshot.kind !== "digest");
+  const recent = unnamedOnly.filter((snapshot) => now - Date.parse(snapshot.sentAt) <= RECENT_MS);
   const newestOf = (list: BriefingSnapshot[]) => list.reduce((a, b) => (Date.parse(b.sentAt) > Date.parse(a.sentAt) ? b : a));
   const newest = recent.length > 0 ? newestOf(recent) : undefined;
   // The briefing the conversation last picked, which "the digest" keeps meaning unless a newer one was sent since.
@@ -147,7 +149,7 @@ export function select(turns: Turn[], ledger: Ledger, scope: string, incoming: I
   const named = byName(pool).length > 0 || today || yesterdays ? byName(pool) : byName(snapshots);
   // With no name the briefing meant is the one the conversation is about, then the recent ones.
   // A pick that a newer delivery has overtaken no longer holds: the newest is meant, not a question back.
-  const unnamed = dated || latest ? pool : activeBriefing ? [activeBriefing] : lastPick && newest ? [newest] : recent;
+  const unnamed = dated || latest ? pool.filter((snapshot) => snapshot.kind !== "digest") : activeBriefing ? [activeBriefing] : lastPick && newest ? [newest] : recent;
   const found = named.length > 0 ? named : cued ? unnamed : [];
   // The newest of one briefing's deliveries is meant, and "the latest" is the newest of all.
   const fits = found.length === 0 ? [] : latest || found.every((snapshot) => snapshot.name === found[0]!.name) ? [newestOf(found)] : found;

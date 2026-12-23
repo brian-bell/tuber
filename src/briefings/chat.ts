@@ -39,10 +39,12 @@ import { ProbeError, resolveAll, type ProbeDeps } from "./probe.js";
 import { SEARCH_PAGES, type ReadDeps } from "./readers.js";
 import { errorText } from "../log.js";
 import { runNow, type BriefDeps } from "./run.js";
+import type { CalendarReader } from "../digest/calendar.js";
 import { etLong, etParts, etShort } from "./time.js";
 import { slotView } from "./slots.js";
 import type { BriefingDef, Item, SourceDef } from "./types.js";
 import { verify } from "./verify.js";
+import { isDigest } from "../digest/sources.js";
 import { Deferred } from "./admission.js";
 import type { RoutineWeb } from "./web.js";
 import { parseWriterOutput, writerPrompt } from "./writer.js";
@@ -67,6 +69,8 @@ export interface ChatBriefingDeps {
   web?: () => RoutineWeb;
   fetch: typeof fetch;
   resolve?: ProbeDeps["resolve"];
+  // The owner's Google sign-in when there is one, looked up when used: a digest's calendars are read and checked through it.
+  google?: () => CalendarReader | undefined;
   now: () => Date;
   gate: ChangeGate;
   // The key a briefing is kept under for a chat (chat/scope.ts).
@@ -102,7 +106,7 @@ export class BriefingChat {
   }
 
   private get probe(): ProbeDeps {
-    return { fetch: this.deps.fetch, resolve: this.deps.resolve ?? resolveAll };
+    return { fetch: this.deps.fetch, resolve: this.deps.resolve ?? resolveAll, google: this.deps.google?.() };
   }
 
   private get lookup(): LookupDeps {
@@ -138,7 +142,7 @@ export class BriefingChat {
     return [
       `${def.title} (${def.name}): ${def.enabled ? "on" : "off"}, ${when(def)}`,
       `Prompt: ${def.prompt}`,
-      def.sources.length ? `Sources (${def.sources.length}):` : "No sources: it writes from its prompt alone, with nothing checked against a source. If its prompt asks about something a public page would answer, or for the last 30 days, a run looks it up on the web or researches the last 30 days instead (at most 2 searches and 8 pages, from a share of the monthly searches), and says in one line when it cannot.",
+      isDigest(def) ? `A morning digest: one message every time it goes out, even on a light day, with Calendar, Weather and Sports in that order, no links and no list of sources. Its sources (${def.sources.length}), which code reads through their services and never opens as pages:` : def.sources.length ? `Sources (${def.sources.length}):` : "No sources: it writes from its prompt alone, with nothing checked against a source. If its prompt asks about something a public page would answer, or for the last 30 days, a run looks it up on the web or researches the last 30 days instead (at most 2 searches and 8 pages, from a share of the monthly searches), and says in one line when it cannot.",
       ...def.sources.map((source) => `• ${source.id}: ${source.label}${source.official ? "" : " (community)"}, ${source.url}`),
     ].join("\n");
   }
@@ -290,7 +294,7 @@ export class BriefingChat {
   // --- running --------------------------------------------------------------
 
   private briefDeps(): BriefDeps {
-    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), ...(this.deps.web ? { web: this.deps.web() } : {}), now: this.deps.now, ...(this.deps.ownerId !== undefined ? { scope: this.deps.scope(this.deps.ownerId) } : {}) };
+    return { ledger: this.deps.ledger, chat: this.deps.chat, ownerId: this.deps.ownerId, read: this.deps.read, writer: this.deps.writer(), google: this.deps.google?.(), ...(this.deps.web ? { web: this.deps.web() } : {}), now: this.deps.now, ...(this.deps.ownerId !== undefined ? { scope: this.deps.scope(this.deps.ownerId) } : {}) };
   }
 
   // Sends one routine now and leaves its record, as the timer's run does. A routine with no sources may look things up, and one with a saved

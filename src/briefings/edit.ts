@@ -6,6 +6,7 @@ import type { Ledger } from "../ledger.js";
 import { probeSource, ProbeError, type ProbeDeps } from "./probe.js";
 import { addDays, etParts, WEEKDAYS, weekdayOf } from "./time.js";
 import type { BriefingDef, SourceDef } from "./types.js";
+import { DigestSourceError, isDigest, mixesKinds, parseDigestAddress, probeDigest } from "../digest/sources.js";
 
 export class ChangeError extends Error {}
 
@@ -21,6 +22,7 @@ export type Change =
 
 // About what one typed Telegram message can carry after "/routine prompt <name>", since Telegram cuts a message at 4,096 characters.
 export const MAX_PROMPT = 4_000;
+const MIXED = "A routine reads either calendars, a forecast and teams for a morning digest, or feeds and pages for a briefing, not both. Make a separate routine for the other kind.";
 export const MAX_SOURCES = 25;
 export const MAX_ROUTINES = 20;
 export const NAME = /^[a-z][a-z0-9-]{0,23}$/;
@@ -172,6 +174,7 @@ export function preview(ledger: Ledger, change: Change, now: Date): Preview {
       const def = find(ledger, change.name);
       if (def.sources.length >= MAX_SOURCES) throw new ChangeError(`The ${def.title} routine already has ${MAX_SOURCES} sources.`);
       if (def.sources.some((source) => source.url === change.source.url)) throw new ChangeError(`${def.title} already reads ${change.source.url}.`);
+      if (mixesKinds([...def.sources, change.source])) throw new ChangeError(MIXED);
       return {
         change,
         title: `Add a source to the ${def.title} routine?`,
@@ -217,7 +220,8 @@ export function preview(ledger: Ledger, change: Change, now: Date): Preview {
       if (!prompt) throw new ChangeError("Give the routine a prompt.");
       if (prompt.length > MAX_PROMPT) throw new ChangeError(`Keep the prompt to ${MAX_PROMPT.toLocaleString("en-US")} characters; this one has ${prompt.length.toLocaleString("en-US")}.`);
       if (def.sources.length > MAX_SOURCES) throw new ChangeError(`A routine has at most ${MAX_SOURCES} sources.`);
-      const reads = def.sources.length ? `${def.sources.length} source${def.sources.length === 1 ? "" : "s"}: ${def.sources.map((source) => source.label).join(", ")}` : "no sources, so it writes from its prompt alone, with nothing checked against a source";
+      if (mixesKinds(def.sources)) throw new ChangeError(MIXED);
+      const reads = isDigest(def) ? `${def.sources.length} digest source${def.sources.length === 1 ? "" : "s"}: ${def.sources.map((source) => source.label).join(", ")}; it sends one message every run, with no list of sources` : def.sources.length ? `${def.sources.length} source${def.sources.length === 1 ? "" : "s"}: ${def.sources.map((source) => source.label).join(", ")}` : "no sources, so it writes from its prompt alone, with nothing checked against a source";
       return {
         change: { ...change, def: { ...def, prompt, scope: prompt } },
         title: `Add a ${def.title} routine?`,
@@ -274,6 +278,24 @@ export function apply(ledger: Ledger, change: Change, now: Date): string {
 
 // A source for the owner's address, saved only if it answers with dated items.
 export async function probedSource(address: string, label: string | undefined, deps: ProbeDeps, now: Date, def?: Pick<BriefingDef, "sources">): Promise<{ source: SourceDef; note: string }> {
+  let digest;
+  try {
+    digest = parseDigestAddress(address);
+  } catch (err) {
+    if (err instanceof DigestSourceError) throw new ChangeError(`I did not add ${address}: ${err.message}.`);
+    throw err;
+  }
+  if (digest) {
+    let source;
+    try {
+      source = await probeDigest(digest, deps);
+    } catch (err) {
+      if (err instanceof DigestSourceError) throw new ChangeError(`I did not add ${address}: ${err.message}.`);
+      throw err;
+    }
+    const name = label?.trim() || source.label;
+    return { source: { ...source, id: sourceId(def ?? { sources: [] }, name), label: name }, note: `It answered as ${source.label}; a digest reads it through its service and never opens it as a page.` };
+  }
   let found;
   try {
     found = await probeSource(address, deps, new Date(now.getTime() - 14 * 86_400_000));
