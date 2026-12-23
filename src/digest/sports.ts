@@ -132,25 +132,29 @@ function channelChecked(text: string, spans: Cited[], ask: Ask): string | undefi
   const found = [BROADCAST, SPANISH_TV, ...CHANNELS.map(channelPattern)].map((pattern) => new RegExp(pattern.source, "i").exec(said)?.index).filter((at): at is number => at !== undefined);
   const cut = found.length ? Math.min(...found) : said.length;
   const clean = (value: string) => value.replace(/[,;\s]*(?:(?:and|is|will be|to be)\s*)*$/i, "").replace(/[.\s]+$/, "");
+  const tail = said.slice(cut);
+  // What follows the broadcast words, with the channel and those words taken out, is kept only where it goes on with the game (an
+  // opponent, a venue or the start); words about the broadcast itself are not.
+  const rest = clean(CHANNELS.reduce((value, name) => value.replace(new RegExp(channelPattern(name).source, "gi"), ""), tail).replace(/^[\s,;]*(?:(?:will\s+)?(?:air|be (?:shown|broadcast|televised|streamed)|stream|watch|broadcast|televised)\s*)?(?:on|via)?\s*/i, ""));
+  const goesOn = /^(?:at|in|against|vs\.?|versus|away|home|from)\b/i.test(rest) && !BROADCAST.test(rest) && !SPANISH_TV.test(rest);
   let base = clean(said.slice(0, cut));
   if (!EASTERN_START.test(base)) {
-    // The start came after the broadcast words: keep the words before them and what follows with the channel and broadcast words taken
-    // out, and where that leaves no start, the verified start alone.
     const start = EASTERN_START.exec(said)?.[0];
     if (!start || !/[a-z]{3}/i.test(base)) return undefined;
-    const rest = CHANNELS.reduce((value, name) => value.replace(new RegExp(channelPattern(name).source, "gi"), ""), said.slice(cut)).replace(/^[\s,;]*(?:(?:will\s+)?(?:air|be (?:shown|broadcast|televised|streamed)|stream|watch|broadcast|televised)\s*)?(?:on|via)?\s*/i, "");
-    const kept = clean(rest);
-    base = EASTERN_START.test(kept) && !new RegExp(BROADCAST.source, "i").test(kept) && !SPANISH_TV.test(kept) ? `${base} ${kept}` : `${base} at ${start}`;
-  }
-  const tail = said.slice(cut);
+    base = goesOn && EASTERN_START.test(rest) ? `${base} ${rest}` : `${base} at ${start}`;
+  } else if (goesOn) base = `${base} ${rest}`;
+  const start = (EASTERN_START.exec(base)?.[0] ?? "").replace(/\s+/g, "").toLowerCase();
   const names = (value: string) => ask.names.some((name) => value.toLowerCase().includes(name.toLowerCase()));
   const pageOf = (id: string) => id.trim().split(".")[0];
-  const starts = spans.filter((span) => EASTERN_START.test(span.text) && names(span.text));
+  // Words of the statement that name the other side; a passage that lists two sides must carry them as well.
+  const others = (base.match(/\b[A-Z][a-z]+\b/g) ?? []).filter((word) => word !== "The" && !ask.names.some((name) => name.toLowerCase().includes(word.toLowerCase())));
+  const startsHere = (passage: string) => [...passage.matchAll(new RegExp(EASTERN_START.source, "gi"))].some((match) => match[0].replace(/\s+/g, "").toLowerCase() === start);
+  const starts = spans.filter((span) => names(span.text) && startsHere(span.text) && (!FIXTURE.test(span.text) || others.every((word) => span.text.includes(word))));
   const channel = CHANNELS.find((name) => {
     const pattern = channelPattern(name);
     return pattern.test(tail) && spans.some((span) => {
       const passage = span.text.replace(/\bUSA Net\b/gi, "USA Network");
-      const ties = starts.includes(span) || (starts.some((start) => pageOf(start.id) === pageOf(span.id)) && !FIXTURE.test(passage));
+      const ties = starts.includes(span) || (starts.some((one) => pageOf(one.id) === pageOf(span.id)) && !FIXTURE.test(passage));
       return ties && pattern.test(passage) && !denied(pattern, passage);
     });
   });
