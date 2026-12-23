@@ -96,7 +96,6 @@ export class Ledger {
     this.db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
-      PRAGMA secure_delete = ON;
       CREATE TABLE IF NOT EXISTS readings (key TEXT PRIMARY KEY, reading_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS checks (model TEXT PRIMARY KEY, suite TEXT NOT NULL, passed INTEGER NOT NULL, at TEXT NOT NULL);
