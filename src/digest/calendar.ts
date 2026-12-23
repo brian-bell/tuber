@@ -160,7 +160,10 @@ export function calendarLines(items: CalItem[], many: boolean, remarks: Map<CalI
 // The marks code puts on the calendar however the part was written: every overlap and every answer still pending.
 export function markLines(items: CalItem[]): string[] {
   const lines: string[] = [];
-  for (const [a, b] of overlaps(items)) lines.push(`Overlap: ${a.title} (${a.calendar}) and ${b.title} (${b.calendar}), ${clockET(a.start < b.start ? b.start : a.start)} to ${clockET(a.end < b.end ? a.end : b.end)}.`);
+  // Every overlap of a crowded day names two times, which are few: each is formatted once.
+  const times = new Map<number, string>();
+  const clock = (at: Date) => times.get(at.getTime()) ?? (times.set(at.getTime(), clockET(at)), times.get(at.getTime())!);
+  for (const [a, b] of overlaps(items)) lines.push(`Overlap: ${a.title} (${a.calendar}) and ${b.title} (${b.calendar}), ${clock(a.start < b.start ? b.start : a.start)} to ${clock(a.end < b.end ? a.end : b.end)}.`);
   const pending = sorted(items).filter((item) => item.pending);
   if (pending.length) lines.push(`Waiting on your answer: ${pending.map((item) => item.title).join("; ")}.`);
   return lines;

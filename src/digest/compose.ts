@@ -216,6 +216,7 @@ interface Section {
 }
 
 const NOTICE = 240;
+const MOST_OVERLAPS = DIGEST_LIMIT / 40;
 
 // One message of at most DIGEST_LIMIT characters. It leaves out rows from the end of whichever of Calendar and Sports holds most, then
 // the opening, then shortens notices; the headings and every notice stay for as long as they can. `shown` is what was kept, so nothing
@@ -223,6 +224,15 @@ const NOTICE = 240;
 function fit(head: string, opening: string, sections: Section[]): { text: string; shown: Record<string, string[]> } {
   const kept = sections.map((section) => ({ ...section, lines: section.lines.length ? [...section.lines] : [NO_PART[section.name]], left: 0, notices: 0, clashes: 0 }));
   let lead = opening;
+  // A crowded day holds tens of thousands of overlap pairs, and no message can show more than MOST_OVERLAPS of them (each line is longer than
+  // 40 characters): the rest are counted at once, so the message is never rebuilt around them.
+  const crowded = kept.find((part) => part.name === "Calendar")!;
+  const clashing = crowded.lines.filter((line) => line.startsWith("Overlap: "));
+  if (clashing.length > MOST_OVERLAPS) {
+    let shown = 0;
+    crowded.lines = crowded.lines.filter((line) => !line.startsWith("Overlap: ") || ++shown <= MOST_OVERLAPS);
+    crowded.clashes = clashing.length - MOST_OVERLAPS;
+  }
   const build = (): string =>
     [head, ...(lead ? ["", lead] : []), ...kept.flatMap((part) => ["", [part.name, ...part.lines, ...(part.left > 0 ? [`…and ${part.left} more.`] : []), ...(part.clashes > 0 ? [`…and ${part.clashes} more overlaps.`] : []), ...(part.notices > 0 ? [`…and ${part.notices} more notices.`] : [])].join("\n")])].join("\n");
   const rowsOf = (part: (typeof kept)[number]) => part.lines.filter(part.row).length;
@@ -231,7 +241,6 @@ function fit(head: string, opening: string, sections: Section[]): { text: string
     part.lines = part.lines.filter((line, at) => !(part.name === "Sports" && line.endsWith(":") && !part.row(part.lines[at + 1] ?? "")));
   };
   let text = build();
-  let fitted = false;
   while (text.length > DIGEST_LIMIT) {
     const room = kept.filter((part) => part.name !== "Weather" && rowsOf(part) > 0).sort((x, y) => rowsOf(y) - rowsOf(x))[0];
     if (room) {
@@ -246,26 +255,6 @@ function fit(head: string, opening: string, sections: Section[]): { text: string
       const calendar = kept.find((part) => part.name === "Calendar")!;
       // Excess overlaps go first and are counted, so a failed read or an answer still pending is the last notice to give way.
       const clash = calendar.lines.findLastIndex((line) => line.startsWith("Overlap: "));
-      if (clash >= 0 && !fitted) {
-        // A day can hold tens of thousands of overlaps: all of them go at once and only the prefix that fits comes back, with its length
-        // counted as lines are added, so the message is not rebuilt for each one.
-        fitted = true;
-        const first = calendar.lines.findIndex((line) => line.startsWith("Overlap: "));
-        const all = calendar.lines.filter((line) => line.startsWith("Overlap: "));
-        calendar.lines = calendar.lines.filter((line) => !line.startsWith("Overlap: "));
-        calendar.clashes = all.length;
-        let room = DIGEST_LIMIT - build().length - 40;
-        const back: string[] = [];
-        for (const line of all) {
-          if (line.length + 1 > room) break;
-          back.push(line);
-          room -= line.length + 1;
-        }
-        calendar.lines.splice(first, 0, ...back);
-        calendar.clashes = all.length - back.length;
-        text = build();
-        continue;
-      }
       if (clash >= 0) {
         calendar.lines.splice(clash, 1);
         calendar.clashes += 1;
