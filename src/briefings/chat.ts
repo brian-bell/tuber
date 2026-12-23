@@ -94,7 +94,7 @@ const trim = (text: string, max: number) => (text.length > max ? `${text.slice(0
 
 export class BriefingChat {
   constructor(private readonly deps: ChatBriefingDeps) {
-    deps.gate.execute = (action) => (action.kind === "run" ? this.run(action.name) : this.confirmed(action.change));
+    deps.gate.execute = (action, started) => (action.kind === "run" ? this.run(action.name, started) : this.confirmed(action.change));
   }
 
   private async confirmed(change: Change): Promise<string> {
@@ -296,9 +296,11 @@ export class BriefingChat {
   // Sends one routine now and leaves its record, as the timer's run does. A routine with no sources may look things up, and one with a saved
   // search searches, which takes up to minutes, so it goes on beside the command queue and says so; a run that finds a question of the
   // owner's in progress is not made.
-  async run(name: string): Promise<string> {
+  async run(name: string, started?: () => void): Promise<string> {
     const def = this.def(name);
     this.deps.effect?.();
+    // The routine is resolved and the start is marked: a confirmed run's saved action is no longer needed, whatever the run then waits on.
+    started?.();
     // A run that waits for the browser is recorded as waiting, not as a failure.
     let waited: Deferred | undefined;
     const job = recordRun(this.deps.statusDir, "briefings", async (tally) => {

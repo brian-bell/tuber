@@ -284,7 +284,7 @@ export class Ledger {
   // deletion, the library), so a bot or owner set up afterwards cannot inherit it. A row is claimed by the one update that answers it, so a
   // replay of that update finds its own claim and no other can answer; its words are removed once the claim has read them, and the claim is
   // released in the write that removes the update.
-  // A replay of the update that asked a question Telegram already accepted keeps that question, its ref and its deadline, and says so.
+  // A replay of the update that asked a question Telegram already accepted keeps that question, its ref and its deadline.
   askQuestion(q: { kind: string; scope: string; ref: string; details: string; expires: number; askedBy: number | undefined }): { ref: string; expires: number; kept: boolean } {
     const held = this.db.prepare("SELECT ref, expires, message, asked_by, scope FROM questions WHERE kind = ?").get(q.kind);
     if (held && q.askedBy !== undefined && Number(held.asked_by) === q.askedBy && held.scope === q.scope && held.message !== null) {
@@ -294,9 +294,9 @@ export class Ledger {
     return { ref: q.ref, expires: q.expires, kept: false };
   }
 
-  // Whether the update put a question that Telegram accepted, so its replay has nothing left to show.
-  askedAndShown(update: number | undefined): boolean {
-    return update !== undefined && this.db.prepare("SELECT 1 FROM questions WHERE asked_by = ? AND message IS NOT NULL").get(update) !== undefined;
+  // Whether this bot's update put a question that Telegram accepted, so a replay of it has nothing left to show.
+  askedAndShown(bot: string, update: number | undefined): boolean {
+    return update !== undefined && this.db.prepare("SELECT 1 FROM questions WHERE asked_by = ? AND message IS NOT NULL AND substr(scope, 1, ?) = ?").get(update, bot.length + 1, `${bot}:`) !== undefined;
   }
 
   question(kind: string, scope: string): StoredQuestion | undefined {

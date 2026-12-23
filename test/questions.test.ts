@@ -54,7 +54,7 @@ test("plan check 1: a yes whose reply Telegram refused is not run again when the
 const rust = (store: Ledger) => store.briefings().find((def) => def.name === "rust")!;
 const revisionOf = (store: Ledger) => (JSON.parse(String(store.database.prepare("SELECT definition FROM briefings WHERE name = 'rust'").get()!.definition)) as { rev: string }).rev;
 
-async function cut(kind: "delete" | "change" | "run", point: "before-mark" | "after-effect") {
+async function cut(kind: "delete" | "change" | "run", point: "before-mark" | "after-effect" | "after-start") {
   const dir = folder();
   const l = library();
   const seed = (store: Ledger) => {
@@ -69,13 +69,13 @@ async function cut(kind: "delete" | "change" | "run", point: "before-mark" | "af
   (await life(dir, l, asking)).store.close();
 
   const label = kind === "delete" ? "a deletion" : kind === "change" ? "a routine change" : "a routine run";
-  const at = point === "before-mark" ? { label, when: "before" } : kind === "delete" ? "delete-effect" : kind === "change" ? "change-effect" : { label, when: "after" };
+  const at = point === "before-mark" ? { label, when: "before" } : point === "after-start" ? "run-start" : kind === "delete" ? "delete-effect" : kind === "change" ? "change-effect" : { label, when: "after" };
   const child = spawn(process.execPath, [join(import.meta.dirname, "question-child.js"), JSON.stringify({ dir, at, run: kind === "run" })], { stdio: ["ignore", "ignore", "inherit"] });
   const signal = await new Promise<string | null>((resolve) => child.on("exit", (_code, sig) => resolve(sig)));
   assert.equal(signal, "SIGKILL", "the child was killed at the boundary, not ended on its own");
 
   const left = Ledger.open(dir);
-  const before = { time: rust(left).time, rev: revisionOf(left) };
+  const before = { time: rust(left).time, rev: revisionOf(left), details: left.questions().map((row) => row.details) };
   left.close();
   const effects = existsSync(join(dir, "effects.log")) ? readFileSync(join(dir, "effects.log"), "utf8").trim().split("\n") : [];
   const after = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 300, ...(kind === "run" ? { seed } : {}) });
@@ -112,6 +112,15 @@ for (const kind of ["delete", "change", "run"] as const) {
     after.store.close();
   });
 }
+
+test("plan check 5: a run killed after the routine's run began is not run again, its question's words were gone by then, and exactly one start happened", async () => {
+  const { after, before, effects } = await cut("run", "after-start");
+  assert.deepEqual(effects, ["run started"], "one start in the killed process");
+  assert.deepEqual(before.details, ["{}"], "the question's words left the row at the start mark, before the run waited on anything");
+  assert.match(after.chat.texts[0]!, /interrupted a routine run/);
+  assert.equal(after.model.plain, 0, "no second start in the reopened process");
+  after.store.close();
+});
 
 test("plan check 2: reopened 11 minutes after the question, its words are gone before the reply, a yes is told it expired and nothing is called", async () => {
   const dir = folder();
@@ -352,7 +361,7 @@ test("a replay of the update that asked a question Telegram accepted keeps that 
   assert.equal(after.message, before.message);
   assert.equal(after.details === "{}", false, "the asking update did not take its own question");
   assert.equal(after.claimedBy, undefined);
-  assert.equal(replayed.chat.texts.filter((text) => /^Delete /.test(text)).length, 1, "the question is asked again as a reply, and it is the same question");
+  assert.deepEqual(replayed.chat.texts, [], "the replay shows nothing, so the question stays the one that was shown");
   replayed.store.close();
 
   // And the yes typed to the first question still deletes.
@@ -442,6 +451,29 @@ test("a replay of an update whose routine question Telegram accepted shows nothi
   yes.store.close();
 });
 
+test("a question one bot's update asked is not found for another bot's update of the same number", () => {
+  const store = Ledger.open(folder());
+  store.askQuestion({ kind: "delete", scope: "7001:42:lib", ref: "delete:x", details: "{}", expires: T0 + 10 * MIN, askedBy: 11 });
+  assert.equal(store.askedAndShown("7001", 11), false, "not shown until Telegram accepted it");
+  store.setQuestionMessage("delete", "7001:42:lib", 5);
+  assert.equal(store.askedAndShown("7001", 11), true);
+  assert.equal(store.askedAndShown("7002", 11), false);
+  assert.equal(store.askedAndShown("7001", undefined), false);
+  store.close();
+});
+
+test("a replay of a /delete whose question Telegram accepted shows no second prompt", async () => {
+  const dir = folder();
+  const l = library();
+  let ask: TelegramUpdate | undefined;
+  const first = await life(dir, l, { updates: (chat) => [(ask = chat.says("/delete rd_essay"))] });
+  first.store.database.prepare("INSERT INTO pending_updates (bot, update_id, body) VALUES (?, ?, ?)").run("7001", ask!.update_id, JSON.stringify(ask));
+  first.store.close();
+  const replayed = await life(dir, l, { at: T0 + MIN, firstMessage: 300 });
+  assert.deepEqual(replayed.chat.texts, []);
+  replayed.store.close();
+});
+
 test("a saved update that is not the owner's, left with a claim on a question, is dropped with its claim when the bot starts", async () => {
   const dir = folder();
   const l = library();
@@ -460,6 +492,23 @@ test("a saved update that is not the owner's, left with a claim on a question, i
   assert.deepEqual(after.store.questions(), [], "the claim did not outlive its update");
   assert.deepEqual(l.deleted, []);
   after.store.close();
+});
+
+test("a briefing that is older than seven days when the choice is answered is not picked by the answer", async () => {
+  const dir = folder();
+  const l = library();
+  const seed = (store: Ledger, scope: string) => {
+    if (store.snapshots(OWNER, scope, "2000-01-01T00:00:00Z").length > 0) return;
+    for (const [id, name, title] of [[90, "rustblog", "Rust blog"], [91, "langnews", "Language news"]] as const) {
+      store.addSnapshot({ chatId: OWNER, messageId: id, provider: scope, name, title, kind: "briefing", sentAt: "2026-12-23T12:00:00.000Z", claims: [{ text: "pelican-claim-text.", from: ["Feed"] }], sources: [] });
+    }
+  };
+  (await life(dir, l, { updates: typed("what was in that digest?"), seed })).store.close();
+  // The ledger still holds them (pruning runs on a timer) though they are now past the seven days chat may read.
+  const aged = (store: Ledger) => store.database.prepare("UPDATE briefing_snapshots SET sent_at = '2026-12-10T12:00:00.000Z'").run();
+  const answered = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 200, updates: typed("the Rust one"), seed: aged });
+  assert.equal(answered.prompts.some((prompt) => prompt.includes("pelican-claim-text")), false);
+  answered.store.close();
 });
 
 test("a briefing choice keeps only the briefings it offered, and a briefing the ledger pruned meanwhile is not brought back by the answer", async () => {
@@ -483,7 +532,7 @@ test("a briefing choice keeps only the briefings it offered, and a briefing the 
   pruned.store.close();
 });
 
-test("plan check 6: a declined routine proposal's words are in neither of the kernel's files, while open or closed, nor in any byte of either database or their write-ahead files afterwards", async () => {
+test("plan check 6: a declined routine proposal's words are in neither kernel file while open or closed, and in no file of the state folder after both databases close", async () => {
   const dir = folder();
   const l = library();
   const marker = "zebra-marker-4c1f7a90";
@@ -503,7 +552,7 @@ test("plan check 6: a declined routine proposal's words are in neither of the ke
   // The write-ahead file is present while the kernel is open, and it is among the files read.
   assert.ok(open.some((name) => name === "session.sqlite-wal"), `the kernel's write-ahead file was read: ${open.join(", ")}`);
   assert.deepEqual(open.filter((name) => name.startsWith("holds")), []);
-  assert.ok(readdirSync(dir).some((name) => name.endsWith("-wal") && !name.startsWith("session")), "the ledger's write-ahead file is among the files read");
+  assert.ok(readdirSync(dir).some((name) => name.endsWith("-wal") && !name.startsWith("session")), "the ledger's write-ahead file is present while it is open (found here, not read; its bytes are read only if it survives the close)");
   assert.equal(declined.store.questions().length, 0);
   assert.equal(JSON.stringify(declined.store.database.prepare("SELECT * FROM questions").all()).includes(marker), false);
   assert.equal(rust(declined.store).prompt.includes(marker), false);

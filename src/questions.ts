@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 // Part durable-questions of TUBE-139's approved plan. A question the owner may answer is a ledger row (src/ledger.ts, `questions`) and a kernel task that
-// sleeps on one answer signal until the question's deadline. Only the task's kind and ref reach the kernel's file.
+// sleeps on one answer signal until the question's deadline. Only the task's kind, ref and that absolute deadline reach the kernel's file.
 export const ANSWER_WINDOW_MS = 10 * 60_000;
 
 export type QuestionKind = "delete" | "change" | "which" | "briefing";

@@ -4,7 +4,7 @@ import { life, library, typed, T0, MIN } from "./question-life.js";
 
 // One life of the bot that kills itself with SIGKILL at a named boundary of a yes, so the test can open what a real crash leaves.
 // Run by test/questions.test.ts as a child process over a disposable state folder.
-const spec = JSON.parse(process.argv[2]!) as { dir: string; at: "delete-effect" | "change-effect" | { label: string; when: "before" | "after" }; run: boolean };
+const spec = JSON.parse(process.argv[2]!) as { dir: string; at: "delete-effect" | "change-effect" | "run-start" | { label: string; when: "before" | "after" }; run: boolean };
 const die = (): never => {
   process.kill(process.pid, "SIGKILL");
   throw new Error("unreachable");
@@ -21,6 +21,7 @@ await life(spec.dir, l, {
   at: T0 + MIN,
   firstMessage: 200,
   updates: typed("yes"),
+  ...(spec.at === "run-start" ? { onRun: () => { log("run started"); die(); } } : {}),
   ...(spec.run ? { seed: (store) => store.saveBriefing({ ...store.briefings().find((def) => def.name === "rust")!, sources: [] }) } : {}),
   breakStore: (store) => {
     if (spec.at === "change-effect") {

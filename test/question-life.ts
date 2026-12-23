@@ -58,6 +58,8 @@ export interface Over {
   atSend?: (store: Ledger) => void;
   fatal?: (err: Error) => void;
   breakStore?: (store: Ledger) => void;
+  // Called when a routine without sources makes its one model call: the observable start of a run.
+  onRun?: () => void;
 }
 
 // One life of the bot over a state folder: it reads the given updates, then stops once nothing more arrives. The clock starts at `at` and runs on,
@@ -100,6 +102,7 @@ export async function life(dir: string, library: Library, over: Over = {}): Prom
       const system = JSON.stringify(prompt[0]);
       if (system.includes("You write one short scheduled message")) {
         tally.plain++;
+        over.onRun?.();
         return says("Stretch your legs.");
       }
       if (prompt.at(-1)!.role === "tool" || !over.call) return says("Done.");

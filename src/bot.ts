@@ -630,6 +630,8 @@ export class Bot {
     const chatId = message.chat.id;
     // The update's number claims each question, so its own replay finds it again and no other update can answer it.
     const claimant = currentTrace()?.update ?? message.message_id;
+    // A question this update asked was already shown and noted, so its reply is not made again (a new one could name another action than the one a yes will do), and nothing else is claimed or answered for it.
+    if (this.guarded(() => this.deps.ledger.askedAndShown(this.botId, currentTrace()?.update))) return;
     // Any message, of whatever kind, takes the waiting question: only the very next one can answer it.
     const waiting = this.takeOwn<Waiting>("briefing", message, claimant);
     // The same holds for "Which one do you mean?": a command or a confirmation that comes first also ends it.
@@ -747,8 +749,6 @@ export class Bot {
         return;
       }
       case "free": {
-        // A question this update asked was already shown and noted: its reply is not made again, which could name another action than the one a yes will do.
-        if (this.guarded(() => this.deps.ledger.askedAndShown(currentTrace()?.update))) return;
         const choice = this.offered.has(message.message_id);
         const answer = await this.think(message, command.text, command.typed !== false, waiting);
         if (answer.after) currentTrace()?.continuing();
@@ -1420,7 +1420,8 @@ export class Bot {
   }
 
   private stillOffered(waiting: Waiting, scope: string): BriefingSnapshot[] {
-    return this.deps.ledger.snapshots(waiting.chatId, scope, "").filter((snapshot) => waiting.offered.includes(snapshot.messageId));
+    // The same seven days select reads, so a briefing too old to be asked about is not picked either.
+    return this.deps.ledger.snapshots(waiting.chatId, scope, new Date(this.now - 7 * 86_400_000).toISOString()).filter((snapshot) => waiting.offered.includes(snapshot.messageId));
   }
 
   // The conversation: no tools, and the recent conversation with the newest briefing.
@@ -1429,7 +1430,7 @@ export class Bot {
     const now = this.now;
     const chatId = message.chat.id;
     // The answer to "Which briefing do you mean?" settles the question that was put, not a new one.
-    const pick = waiting && waiting.chatId === chatId && waiting.scope === scope ? pickOffered(this.stillOffered(waiting, scope), message.reply_to_message?.message_id, text) : undefined;
+    const pick = typed && waiting && waiting.chatId === chatId && waiting.scope === scope ? pickOffered(this.stillOffered(waiting, scope), message.reply_to_message?.message_id, text) : undefined;
     const said = pick && waiting ? waiting.text : text;
     const chosen = select(this.memory, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text: said, now, ...(pick ? { pick } : {}) });
     if ("ask" in chosen) {
