@@ -3,7 +3,7 @@
 // and is recorded failed if the day ends without it. Nothing falls back to another
 // provider: with no usable model, a trial, or nothing that checks out, the dated
 // list of what the sources said goes out instead.
-import { digestSportsKey, type Ledger, type SourceStatus } from "../ledger.js";
+import { digestSpentKey, digestSportsKey, type Ledger, type SourceStatus } from "../ledger.js";
 import { errorText, log } from "../log.js";
 import { reasonOf, type SweepResult, type Tally } from "../record.js";
 import type { Chat } from "../telegram.js";
@@ -164,29 +164,34 @@ async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Comp
   // Only the Sports lookup holds the public browser; a question or another routine using it leaves this run for the next poll.
   const day = etParts(deps.now()).date;
   const memoKey = digestSportsKey(def.name);
-  // What a morning's lookup found, and that its searches were spent, is kept for this save and day until the slot is sent, and its words for
-  // six hours: any run of that pending slot, scheduled or explicit, shows or says it instead of searching again, so a morning never spends
-  // more than ten. A run with search off never reads it. Every write is made only while the routine is still the save the run began with.
+  // What a morning's lookup found is kept for this save and day, its words for six hours. That its searches were spent is kept apart, for the
+  // same save and day, and outlives the send: any later run of the day, scheduled or explicit, shows the words or says so instead of
+  // searching again, so a morning never spends more than ten. A run with search off never reads either. Every write is made only while the
+  // routine is still the save the run began with.
   const spentLine = "I did not look up the games again: this morning's searches were already used.";
+  const spentKey = digestSpentKey(def.name);
+  const mine = (raw: string | undefined): { day?: string; rev?: string; at?: number; part?: SportsPart } | undefined => {
+    try {
+      const kept = JSON.parse(raw ?? "") as { day?: string; rev?: string; at?: number; part?: SportsPart };
+      return kept.day === day && kept.rev === def.rev ? kept : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   const memo = {
     get: (): SportsPart | undefined => {
       if (!("web" in sports)) return undefined;
-      try {
-        const kept = JSON.parse(deps.ledger.setting(memoKey) ?? "") as { day?: string; rev?: string; at: number; part?: SportsPart };
-        if (kept.day !== day || kept.rev !== def.rev) {
-          // A record of another save or day is cleared only by a run that is itself the current save.
-          deps.ledger.whileUnchanged(def, () => deps.ledger.forgetSetting(memoKey));
-          return undefined;
-        }
-        if (kept.part && deps.now().getTime() - kept.at < MEMO_MS) return kept.part;
-        if (kept.part) deps.ledger.whileUnchanged(def, () => deps.ledger.setSetting(memoKey, JSON.stringify({ day, rev: def.rev, at: kept.at })));
-        return { lines: [spentLine], citations: [] };
-      } catch {
-        return undefined;
-      }
+      const kept = mine(deps.ledger.setting(memoKey));
+      if (!kept) deps.ledger.whileUnchanged(def, () => deps.ledger.forgetSetting(memoKey));
+      if (kept?.part && deps.now().getTime() - (kept.at ?? 0) < MEMO_MS) return kept.part;
+      if (kept?.part) deps.ledger.whileUnchanged(def, () => deps.ledger.forgetSetting(memoKey));
+      return mine(deps.ledger.setting(spentKey)) ? { lines: [spentLine], citations: [] } : undefined;
     },
     set: (part: SportsPart) => {
-      deps.ledger.whileUnchanged(def, () => deps.ledger.setSetting(memoKey, JSON.stringify({ day, rev: def.rev, at: deps.now().getTime(), part })));
+      deps.ledger.whileUnchanged(def, () => {
+        deps.ledger.setSetting(memoKey, JSON.stringify({ day, rev: def.rev, at: deps.now().getTime(), part }));
+        deps.ledger.setSetting(spentKey, JSON.stringify({ day, rev: def.rev }));
+      });
     },
   };
   const digest = await composeDigest(def, { fetch: deps.read.fetch, google: deps.google, writer: deps.writer, sports, ...(hold ? { hold } : {}), memo, now: deps.now });
@@ -266,7 +271,8 @@ export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Compos
 function finishOnce(ledger: Ledger, def: BriefingDef): void {
   if (def.date) ledger.whileUnchanged(def, () => ledger.saveBriefing({ ...def, enabled: false }));
 }
-// The morning's saved Sports result goes when its slot ends, and only while the routine is still the save the run began with.
+// The morning's saved Sports result goes when its slot ends, and only while the routine is still the save the run began with; the record
+// that its searches were spent stays for the day.
 function forgetSports(ledger: Ledger, def: BriefingDef): void {
   ledger.whileUnchanged(def, () => ledger.forgetSetting(digestSportsKey(def.name)));
 }
@@ -335,6 +341,7 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
   for (const { def, day } of work.missed) {
     if (!mark(deps.ledger, def, day, "failed", deps.ledger.slot(def.name, day)?.attempts ?? 0, now.toISOString())) continue;
     tally.add("missed", `The ${def.title} briefing for ${etShort(day)} was not sent`);
+    forgetSports(deps.ledger, def);
     finishOnce(deps.ledger, def);
   }
   let sent = 0;

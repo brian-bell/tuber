@@ -17,7 +17,7 @@ import { CALENDAR_EVENTS_SCOPE, CALENDAR_LIST_SCOPE, GoogleAuth, GoogleError } f
 import { Tally } from "../src/record.js";
 import { calendarLine } from "../src/status.js";
 import { FakeCalendar, FakeChat, ledger as freshLedger, OWNER } from "./fakes.js";
-import { digestSportsKey } from "../src/ledger.js";
+import { digestSpentKey, digestSportsKey } from "../src/ledger.js";
 import { fixture } from "./sources.js";
 
 // Intent: the approved plan for tuber's morning digest (the owner's ask: "build a morning briefing for tuber ... a short,
@@ -714,6 +714,23 @@ test("an explicit send while a scheduled one is pending spends no more searches,
   assert.equal(world.searched.length, 4);
   assert.match(chat.sent[0]!.text, /I did not look up the games again: this morning's searches were already used\./);
   assert.equal(ledger.setting(digestSportsKey(def.name)), undefined);
+});
+
+// Intent: the approved ten searches a morning also hold when the scheduled send succeeded and the owner then asks for the digest again.
+test("an explicit run after the scheduled send went out spends no more searches, and says the morning's searches were used", async (t) => {
+  const world = sportsWeb();
+  const { ledger, chat, deps, def } = setup(t);
+  const { search, page, resolve } = world.web;
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
+  await runDue(deps, plan(ledger, MORNING), new Tally());
+  assert.equal(world.searched.length, 4);
+  assert.match(chat.sent[0]!.text, /Penguins lost 4-3/);
+  await runNow(deps, def, new Tally());
+  assert.equal(world.searched.length, 4);
+  assert.match(chat.sent[1]!.text, /I did not look up the games again: this morning's searches were already used\./);
+  // Removing the routine takes the record of its spend with it.
+  ledger.deleteBriefing("morning");
+  assert.equal(ledger.setting(digestSpentKey("morning")), undefined);
 });
 
 // Intent: a run that began before a routine was saved again changes nothing of the newer save's, its saved Sports result included.

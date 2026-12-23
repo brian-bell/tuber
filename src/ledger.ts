@@ -89,6 +89,7 @@ export interface RepairRow {
 
 // Where a digest keeps the Sports result of an unsent morning, so that a deleted routine takes it along.
 export const digestSportsKey = (name: string): string => `digest-sports:${name}`;
+export const digestSpentKey = (name: string): string => `digest-spent:${name}`;
 
 export class Ledger {
   private readonly db: DatabaseSync;
@@ -602,6 +603,7 @@ export class Ledger {
     this.db.prepare("DELETE FROM briefings WHERE name = ?").run(name);
     this.db.prepare("DELETE FROM briefing_slots WHERE name = ?").run(name);
     this.forgetSetting(digestSportsKey(name));
+    this.forgetSetting(digestSpentKey(name));
     this.db.prepare("DELETE FROM briefing_log WHERE name = ?").run(name);
     this.db.prepare("DELETE FROM briefing_snapshots WHERE name = ?").run(name);
   }
