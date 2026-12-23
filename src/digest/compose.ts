@@ -45,12 +45,13 @@ export interface Digest {
 const MONTH_DAY = /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b/gi;
 const CLOCK = /\b(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?m\b\.?/gi;
 const NOON = /\b(noon|midnight)\b/gi;
-// A remark is emphasis, not a fact: every word of it that says something (four letters or more) must be one of the event's own words or a plain
+// A remark is emphasis, not a fact: every word of it that says something (three letters or more) must be one of the event's own words or a plain
 // word about the day, so prose cannot add what an event is ("virtual school day"), reverse it or ask the owner to act. Words that act or negate
 // are refused even where a title has them: code's row already says what the event is.
 const ACTS = /\b(?:off|no|not|never|none|cancel\w*|closed|free|skip\w*|instead|delay\w*|postpone\w*|moved?|reschedul\w*|early|late|optional|ignore|disregard|must|should|please|call|pay|bring|send|reply|accept|decline|confirm)\b/i;
-const PLAIN = new Set("today this that then with from your have will here there when they them their before after until during later tonight morning afternoon evening heads busy quiet ahead plan time start starts starting ends ending runs running day days long short over also just only first next last both each same".split(" "));
-const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z']{4,}/g) ?? [];
+// Words that say when or how an event relates to another ("ends", "until", "before") are left out: code's row owns the times and the order.
+const PLAIN = new Set("the and for are has was its you our but all can now today this that then with your have will here there when they them their tonight morning afternoon evening heads busy quiet ahead plan time day days long short also just only first next last both each same".split(" "));
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z']{3,}/g) ?? [];
 const NUMBER = /\d+(?:[.,:]\d+)*/g;
 // "one" is left out because it is ordinary prose; the rest are counts a model could invent.
 const NUMBER_WORD = /\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen|twice|thrice)\b/gi;
@@ -59,7 +60,8 @@ const normalClock = (hour: string, minute: string | undefined, half: string): st
 
 // True when every time, date, number and spelled-out count in `text` is whole in the cited items (or is today's own date).
 export function grounded(text: string, cited: CalItem[], today: string): boolean {
-  const times = new Set(cited.flatMap((item) => (item.allDay ? [] : [clockOf(item.start), clockOf(item.end)])));
+  // A time a sentence gives is when an item starts, so "ends at 4 PM" cannot pass for an event that begins at 4 PM.
+  const times = new Set(cited.flatMap((item) => (item.allDay ? [] : [clockOf(item.start)])));
   for (const match of text.matchAll(CLOCK)) if (!times.has(normalClock(match[1]!, match[2], match[3]!))) return false;
   for (const match of text.matchAll(NOON)) if (!times.has(match[1]!.toLowerCase() === "noon" ? "12:00 PM" : "12:00 AM")) return false;
   let rest = text.replace(CLOCK, " ").replace(NOON, " ");
@@ -77,8 +79,10 @@ export function grounded(text: string, cited: CalItem[], today: string): boolean
     if (!isToday && !heldDays.has(key)) return false;
   }
   rest = rest.replace(MONTH_DAY, " ");
+  // A year that stands apart from a date ("Dec 23 of 2025") must be this year, whatever a title says.
+  for (const year of rest.match(/\b(?:19|20)\d{2}\b/g) ?? []) if (year !== today.slice(0, 4)) return false;
   const held = new Set(haystack.match(NUMBER) ?? []);
-  for (const number of rest.match(NUMBER) ?? []) if (!held.has(number)) return false;
+  for (const number of rest.match(NUMBER) ?? []) if (!held.has(number) && number !== today.slice(0, 4)) return false;
   for (const word of rest.match(NUMBER_WORD) ?? []) if (!new RegExp(`\\b${word}\\b`, "i").test(haystack)) return false;
   return true;
 }
@@ -148,7 +152,7 @@ const reasonOf = (err: unknown): string =>
 
 const sources = (def: BriefingDef, kind: SourceDef["kind"]) => def.sources.filter((source) => source.kind === kind);
 
-async function calendarPart(def: BriefingDef, deps: DigestDeps, now: Date): Promise<{ lines: string[]; opening: string; events: number; calendars: number; written: boolean; note?: string }> {
+async function calendarPart(def: BriefingDef, deps: DigestDeps, now: Date): Promise<{ lines: string[]; opening: string; events: number; calendars: number; written: boolean; note?: string; compact?: Map<string, string> }> {
   const calendars = sources(def, "calendar");
   if (!deps.google) {
     return { lines: ["I cannot read the calendars yet: sign in to Google again with setup and allow the two calendar permissions."], opening: "", events: 0, calendars: 0, written: false };
@@ -165,8 +169,11 @@ async function calendarPart(def: BriefingDef, deps: DigestDeps, now: Date): Prom
   }
   const items = reads.flatMap((read) => read.items);
   const found = reads.filter((read) => read.byTitle).map((read) => `I read the calendar named ${read.label} because its saved id no longer resolved.`);
-  const base = { events: items.length, calendars: reads.length };
   const tail = [...markLines(items), ...found, ...failed];
+  const compact = new Map<string, string>(failed.map((line) => [line, "I could not read a calendar."] as const));
+  const waiting = markLines(items).find((line) => line.startsWith("Waiting on your answer"));
+  if (waiting) compact.set(waiting, `Waiting on your answer: ${items.filter((item) => item.pending).length} events.`);
+  const base = { events: items.length, calendars: reads.length, compact };
   const own = (): string[] => [...calendarLines(items, reads.length > 1), ...tail];
   // A day with nothing on it is said in one line, with no model asked.
   if (items.length === 0) return { ...base, lines: failed.length > 0 ? [...failed, ...found] : own(), opening: "", written: false };
@@ -194,6 +201,8 @@ interface Section {
   lines: string[];
   // Whether a line may be left out to fit; notices (overlaps, answers waiting, failures) never are, until nothing else is left.
   row: (line: string) => boolean;
+  // A short form of a notice that must not vanish (a failed read, answers waiting), used where its full words cannot fit.
+  compact?: Map<string, string>;
 }
 
 const NOTICE = 240;
@@ -220,7 +229,7 @@ function fit(head: string, opening: string, sections: Section[]): { text: string
       tidy(room);
     } else if (lead) lead = "";
     else if (kept.some((part) => part.lines.some((line) => line.length > NOTICE))) {
-      for (const part of kept) part.lines = part.lines.map((line) => (line.length > NOTICE ? `${line.slice(0, NOTICE - 1)}…` : line));
+      for (const part of kept) part.lines = part.lines.map((line) => (line.length > NOTICE ? (part.compact?.get(line) ?? `${line.slice(0, NOTICE - 1)}…`) : line));
     } else {
       // Only notices are left: the last of the Calendar's go, counted, so Weather and Sports are never what gives way.
       const calendar = kept.find((part) => part.name === "Calendar")!;
@@ -232,8 +241,21 @@ function fit(head: string, opening: string, sections: Section[]): { text: string
         text = build();
         continue;
       }
+      // Then recovered-calendar notices, counted; then the pending and failed notices shrink to their short forms; only then does one go, counted.
+      const recovered = calendar.lines.findLastIndex((line) => line.startsWith("I read the calendar named "));
+      const full = calendar.lines.findIndex((line) => calendar.compact?.has(line));
+      if (recovered >= 0 || full >= 0) {
+        if (recovered >= 0) {
+          calendar.lines.splice(recovered, 1);
+          calendar.notices += 1;
+        } else calendar.lines[full] = calendar.compact!.get(calendar.lines[full]!)!;
+        text = build();
+        continue;
+      }
       if (calendar.lines.length <= 1) break;
-      calendar.lines.pop();
+      const rank = (line: string) => (line.startsWith("Waiting on your answer") ? 2 : line.startsWith("I could not read") ? 3 : 1);
+      const low = Math.min(...calendar.lines.map(rank));
+      calendar.lines.splice(calendar.lines.findLastIndex((line) => rank(line) === low), 1);
       calendar.notices += 1;
     }
     text = build();
@@ -276,7 +298,7 @@ export async function composeDigest(def: BriefingDef, deps: DigestDeps): Promise
   }
   const [calendar, weather] = await others!;
   const { text, shown } = fit(heading(def, now), calendar?.opening ?? "", [
-    { name: "Calendar", lines: calendar?.lines ?? [], row: (line) => line.startsWith("• ") },
+    { name: "Calendar", lines: calendar?.lines ?? [], row: (line) => line.startsWith("• "), ...(calendar?.compact ? { compact: calendar.compact } : {}) },
     { name: "Weather", lines: weather?.lines ?? [], row: () => false },
     { name: "Sports", lines: sports?.lines ?? [], row: (line) => line.startsWith("• ") },
   ]);

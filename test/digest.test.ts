@@ -17,6 +17,7 @@ import { CALENDAR_EVENTS_SCOPE, CALENDAR_LIST_SCOPE, GoogleAuth, GoogleError } f
 import { Tally } from "../src/record.js";
 import { calendarLine } from "../src/status.js";
 import { FakeCalendar, FakeChat, ledger as freshLedger, OWNER } from "./fakes.js";
+import { digestSportsKey } from "../src/ledger.js";
 import { fixture } from "./sources.js";
 
 // Intent: the approved plan for tuber's morning digest (the owner's ask: "build a morning briefing for tuber ... a short,
@@ -266,6 +267,8 @@ test("a model writes the Calendar part and an opening line, and code drops a lin
           { text: "Dentist at 3:00 PM.", cites: [number(prompt, "Dentist")] },
           { text: "Both boys are off school all day, nothing to pack.", cites: [number(prompt, "School")] },
           { text: "A virtual school day.", cites: [number(prompt, "School")] },
+          { text: "School is out today.", cites: [number(prompt, "School")] },
+          { text: "Dentist ends at 4:00 PM.", cites: [number(prompt, "Dentist")] },
           { text: "Dentist is cancelled.", cites: [number(prompt, "Dentist")] },
           { text: "Practice moves to Dec 24.", cites: [number(prompt, "Sam hockey")] },
           { text: "Bring the 3 sticks.", cites: [number(prompt, "Sam hockey")] },
@@ -295,7 +298,9 @@ test("a model writes the Calendar part and an opening line, and code drops a lin
 
 test("a time or number that is in no cited item is not grounded", () => {
   const item = { title: "Dentist", allDay: false, start: new Date("2026-12-23T21:00:00Z"), end: new Date("2026-12-23T22:00:00Z"), calendar: "Primary", pending: false };
-  assert.equal(grounded("Dentist at 4 PM, until 5:00 pm.", [item], "2026-12-23"), true);
+  assert.equal(grounded("Dentist at 4 PM.", [item], "2026-12-23"), true);
+  // The time a sentence gives is the start; the end of the same event is not what "at" says.
+  assert.equal(grounded("Dentist at 5:00 pm.", [item], "2026-12-23"), false);
   assert.equal(grounded("Dentist at 4:15 PM.", [item], "2026-12-23"), false);
   assert.equal(grounded("Dentist, both boys are off.", [item], "2026-12-23"), true);
   assert.equal(grounded("Dentist, seven pickups after.", [item], "2026-12-23"), false);
@@ -307,6 +312,9 @@ test("a time or number that is in no cited item is not grounded", () => {
   assert.equal(grounded("Dentist on December 23.", [item], "2026-12-23"), true);
   assert.equal(grounded("Dentist on Dec 23, 2026.", [item], "2026-12-23"), true);
   assert.equal(grounded("Dentist on Dec 23, 2025.", [{ ...item, title: "Dentist 2025" }], "2026-12-23"), false);
+  // A year split from its date by a word is still a year, and a title that holds a number does not make it this year's.
+  assert.equal(grounded("Dentist on Dec 23 of 2025.", [{ ...item, title: "Dentist 2025" }], "2026-12-23"), false);
+  assert.equal(grounded("Dentist on Dec 23 of 2026.", [item], "2026-12-23"), true);
 });
 
 test("when the model fails or nothing it wrote can be checked, code's own calendar lines go out", async () => {
@@ -464,7 +472,7 @@ test("a morning that meets the share nearly spent searches only what is left, sa
   assert.equal(ledger.reserveRoutineSearch(MORNING.getTime(), RESEARCH_LIMITS.searchesPerWindow, share, RESEARCH_LIMITS.windowMs), false);
 });
 
-test("a game page that names another day, the women's side, a Spanish-language channel or no Eastern start is not the game the owner follows", async () => {
+test("a game page that names another day, the women's side or no Eastern start is not the game the owner follows", async () => {
   const pages: Record<string, string> = {
     [RECAP]: "<html><body><p>Buffalo Sabres 4-3 Pittsburgh Penguins, final, Monday, December 15, 2026.</p></body></html>",
     [PREVIEW]: "<html><body><p>Minnesota Lynx women's team at Milwaukee, December 23, 2026, 8:00 PM ET.</p></body></html>",
@@ -472,8 +480,6 @@ test("a game page that names another day, the women's side, a Spanish-language c
   const world = sportsWeb();
   const stale: SportsWeb = { ...world.web, page: async (url) => ({ url, body: pages[url] ?? "", contentType: "text/html", status: 200 }) };
   assert.deepEqual((await sportsPart([PENGUINS, WOLVES], stale, undefined, MORNING)).lines, ["I could not confirm the games for Penguins, Timberwolves."]);
-  const spanish = sportsWeb({ claim: () => [{ text: "The Timberwolves play the Bucks at 8:00 PM ET on Univision.", phrase: "8:00 PM ET" }] });
-  assert.deepEqual((await sportsPart([WOLVES], spanish.web, undefined, MORNING)).lines, ["I could not confirm the games for Timberwolves."]);
   const noStart = sportsWeb({ claim: () => [{ text: "The Timberwolves play the Bucks tonight on FanDuel Sports Network North.", phrase: "8:00 PM ET" }] });
   assert.deepEqual((await sportsPart([WOLVES], noStart.web, undefined, MORNING)).lines, ["I could not confirm the games for Timberwolves."]);
 });
@@ -584,6 +590,30 @@ test("after the owner asks about the digest, an unrelated question carries neith
   assert.match(render(exchange), /They lost 4-3 to Buffalo/);
 });
 
+// Intent: "source details on request": a Sports page is carried when a question asks where a fact came from, not for any question about the game.
+test("the pages a digest's Sports rows stand on are carried for a question about where they came from, and for no other", async (t) => {
+  const world = sportsWeb();
+  const { ledger, deps, def } = setup(t, digestDef(SOURCES.filter((entry) => entry.kind !== "calendar")));
+  const { search, page, resolve } = world.web;
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
+  await runNow(deps, def, new Tally());
+  const sentAt = ledger.snapshots(OWNER, "k", "1970-01-01T00:00:00Z")[0]!;
+  const memory = ChatMemory.ram();
+  const at = MORNING.getTime() + 3_600_000;
+  const ask = (messageId: number, text: string) => {
+    const chosen = select(memory, ledger, "k", { chatId: OWNER, messageId, replyTo: sentAt.messageId, text, now: at });
+    assert.ok("snapshots" in chosen);
+    return render(chosen);
+  };
+  for (const text of ["Where are they playing today?", "Is the page wrong about the score?", "What time does it start?"]) assert.doesNotMatch(ask(700, text), /espn\.com/, text);
+  for (const text of ["Where did that score come from?", "What is your source?", "Give me the link"]) assert.match(ask(701, text), /Source page-1 \(www\.espn\.com/, text);
+  // A page a digest answer named earlier is not brought back by a question that is not about sources.
+  memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 710, replyMessage: 711, user: "where did that come from?", reply: "From https://www.espn.com/nhl/recap/_/gameId/401.", at });
+  const later = select(memory, ledger, "k", { chatId: OWNER, messageId: 712, replyTo: 711, text: "and the Penguins' next game?", now: at + 60_000 });
+  assert.ok("snapshots" in later);
+  assert.doesNotMatch(render(later), /espn\.com/);
+});
+
 test("a pasted ESPN address that is not a team's page is left to the ordinary path", () => {
   assert.equal(parseDigestAddress("https://www.espn.com/nhl/scoreboard"), undefined);
   assert.equal(parseDigestAddress("https://www.espn.com/nhl/standings/_/group/league"), undefined);
@@ -633,6 +663,28 @@ test("a send that is retried the same morning reuses the Sports already found an
   assert.match(chat.sent[0]!.text, /Penguins lost 4-3/);
 });
 
+// Intent: the approved ten searches a morning hold for an explicit run, and for a scheduled retry that comes after the saved result has expired.
+test("an explicit run never reads the saved Sports, and a retry after it expired says the morning's searches were used and spends none", async (t) => {
+  const world = sportsWeb();
+  const { ledger, chat, deps, def } = setup(t);
+  const { search, page, resolve } = world.web;
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
+  const send = chat.sendMessage.bind(chat);
+  let refuse = true;
+  chat.sendMessage = async (...args) => (refuse ? Promise.reject(new Error("telegram refused it")) : send(...args));
+  await assert.rejects(runDue(deps, plan(ledger, MORNING), new Tally()), /no briefing could be sent/);
+  assert.equal(world.searched.length, 4);
+  await assert.rejects(runNow(deps, def, new Tally()), /telegram refused it/);
+  assert.equal(world.searched.length, 8);
+  refuse = false;
+  const later = new Date(MORNING.getTime() + 7 * 3_600_000);
+  const afterwards = { ...deps, now: () => later } as BriefDeps;
+  await runDue(afterwards, plan(ledger, later), new Tally());
+  assert.equal(world.searched.length, 8);
+  assert.match(chat.sent[0]!.text, /I did not look up the games again: this morning's searches were already used\./);
+  assert.equal(ledger.setting(digestSportsKey(def.name)), undefined);
+});
+
 test("a digest deferred because a question holds the browser reads no calendar and no forecast and asks no model", async (t) => {
   const world = sportsWeb();
   const google = calendars();
@@ -655,7 +707,7 @@ test("a run of overlaps that alone fills the message leaves Weather and Sports w
   const digest = await composeDigest(digestDef([SOURCES[0]!, SOURCES[2]!]), { fetch: web, google, writer: { unavailable: "no model" }, sports: NO_SEARCH, now: () => MORNING });
   assert.ok(digest.text.length <= 4_000);
   assert.match(digest.text, /…and \d+ more overlaps\./);
-  assert.match(digest.text, /Waiting on your answer: Standing meeting 0/);
+  assert.match(digest.text, /Waiting on your answer: 70 events\./);
   assert.match(digest.text, /\nWeather\n[^]*Sunset [^]*\nSports\nNo teams are set up for this digest\.$/);
   for (const line of digest.parts.calendar) assert.ok(digest.text.includes(line));
 });
@@ -684,7 +736,10 @@ test("a failed calendar read and a pending answer outlast the overlaps when the 
   const digest = await composeDigest(digestDef(lost), { fetch: web, google, writer: { unavailable: "no model" }, sports: NO_SEARCH, now: () => MORNING });
   assert.ok(digest.text.length <= 4_000);
   assert.match(digest.text, /I could not read the Other calendar/);
-  assert.match(digest.text, /Waiting on your answer: /);
+  // Seventy answers cannot be named in one message, so the line says how many wait instead of stopping mid-title.
+  assert.match(digest.text, /Waiting on your answer: 70 events\./);
+  assert.doesNotMatch(digest.text, /…\n/);
+  assert.match(digest.text, /\nCalendar\n[^]*\nWeather\n[^]*\nSports\n/);
 });
 
 // Intent: the retry of an unsent slot may reuse its own morning's Sports, and nothing else may.
@@ -739,6 +794,15 @@ test("an exchange about one digest is not restored by naming another, even when 
 test("a game keeps its opponent and start, and a TV channel that no cited page names is said to be unconfirmed", async () => {
   const unnamed = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on ESPN.", phrase: "8:00 PM ET" }] });
   assert.deepEqual((await sportsPart([WOLVES], unnamed.web, undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);
+  const spanish = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on Univision.", phrase: "8:00 PM ET" }] });
+  assert.deepEqual((await sportsPart([WOLVES], spanish.web, undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);
+  const another = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET, and ESPN will air the game.", phrase: "8:00 PM ET" }] });
+  assert.deepEqual((await sportsPart([WOLVES], another.web, undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);
+  const watchedOn = (channel: string, game: ReturnType<typeof sportsWeb>) => ({ ...game.web, page: async (url: string) => ({ url, body: F("wolves-game.html").replace("FanDuel Sports Network North", channel), contentType: "text/html", status: 200 }) });
+  const plus = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on ESPN.", phrase: "8:00 PM ET", also: ["Where to watch: ESPN+"] }] });
+  assert.deepEqual((await sportsPart([WOLVES], watchedOn("ESPN+", plus), undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);
+  const alias = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on USA Net.", phrase: "8:00 PM ET", also: ["Where to watch: USA NET"] }] });
+  assert.deepEqual((await sportsPart([WOLVES], watchedOn("USA NET", alias), undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on USA Network."]);
   const none = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET.", phrase: "8:00 PM ET" }] });
   assert.deepEqual((await sportsPart([WOLVES], none.web, undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);
 });

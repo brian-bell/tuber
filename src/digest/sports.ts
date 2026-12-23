@@ -98,11 +98,11 @@ const EASTERN_START = /\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\s*(?:ET|EST|EDT)\b/i;
 const SCORE = /\d+\s*[-–]\s*\d+/;
 
 // A statement stands only when the passages it cites name the game's day and the men's side, and it carries what it is for: a score for a
-// final, an Eastern start and no Spanish-language channel for a game.
+// final, an Eastern start for a game.
 function tied(text: string, cited: string, ask: Ask): boolean {
   const lower = cited.toLowerCase();
   if (!namesDay(ask.date, cited) || OTHER_SIDE.test(cited) || !ask.names.some((name) => lower.includes(name.toLowerCase()))) return false;
-  return ask.kind === "final" ? SCORE.test(text) : EASTERN_START.test(text) && !SPANISH_TV.test(text);
+  return ask.kind === "final" ? SCORE.test(text) : EASTERN_START.test(text);
 }
 
 // A page is named by its address without a query or fragment: those can carry a tracking or access value, and the path names the page.
@@ -111,14 +111,22 @@ function publicPage(address: string): string {
   return `${url.origin}${url.pathname}`;
 }
 
-// A game's channel is kept only when a passage it cites names it; otherwise the game stays and the channel is said to be unconfirmed.
-const CHANNEL = /,?\s*(?:and\s+)?(?:on|via|watch on|broadcast on)\s+([A-Z0-9][^.;,]{1,50}?)(?=[.;,]|$)/;
-function channelChecked(text: string, cited: string): string {
-  const said = text.replace(/\bUSA Net\b/g, "USA Network");
-  const match = CHANNEL.exec(said);
-  const channel = match?.[1]?.trim();
-  if (match && channel && !SPANISH_TV.test(channel) && cited.toLowerCase().replace(/\bUSA Net\b/g, "usa network").includes(channel.toLowerCase())) return said;
-  return `${(match ? said.replace(match[0], "") : said).replace(/[.\s]+$/, "")}; TV channel not confirmed.`;
+// The game's sentence and its channel are kept apart: code cuts the sentence at the first mention of a broadcast and writes the channel
+// itself, only when it is a United States English-language channel from this list that a passage tied to the same game names whole.
+const CHANNELS = ["ESPN2", "ESPN", "ABC", "NBC", "CBS Sports Network", "CBS", "FOX", "FS1", "FS2", "TNT", "TBS", "truTV", "USA Network", "Peacock", "Paramount+", "NBCSN", "NESN", "SportsNet Pittsburgh", "FanDuel Sports Network North", "FanDuel Sports Network", "MLB Network", "NHL Network", "NBA TV", "Victory+", "Apple TV", "Prime Video", "Netflix", "ESPN+"];
+const channelPattern = (name: string) => new RegExp(`(?<![\\w+])${name.replace(/[+]/g, "\\+")}(?![\\w+]|\\s+deportes)`, "i");
+const BROADCAST = /[,;]?\s*(?:and\s+)?(?:\b(?:on|via|watch(?:ing)? on|broadcast on|airs? on|stream(?:s|ing)? on)\b|\b(?:will|to)\s+(?:air|be (?:shown|broadcast|televised|streamed))\b|\b(?:TV|televised|broadcast|channel|network)\b)[^]*$/i;
+function channelChecked(text: string, cited: string): string | undefined {
+  const said = text.replace(/\bUSA Net\b/gi, "USA Network");
+  const cut = BROADCAST.exec(said);
+  const head = cut ? said.slice(0, cut.index) : said;
+  // A channel named before the broadcast cue ("..., and ESPN will air it") is cut with everything after it.
+  const early = [SPANISH_TV, ...CHANNELS.map(channelPattern)].map((pattern) => new RegExp(pattern.source, "i").exec(head)?.index).filter((at): at is number => at !== undefined);
+  const base = (early.length ? head.slice(0, Math.min(...early)) : head).replace(/[,;\s]*(?:and\s*)?$/i, "").replace(/[.\s]+$/, "");
+  if (!EASTERN_START.test(base)) return undefined;
+  const evidence = cited.replace(/\bUSA Net\b/gi, "USA Network");
+  const channel = cut && CHANNELS.find((name) => channelPattern(name).test(cut[0]) && channelPattern(name).test(evidence));
+  return channel ? `${base} on ${channel}.` : `${base}; TV channel not confirmed.`;
 }
 
 const usable = (results: SearchResult[]): string[] => {
@@ -160,7 +168,11 @@ async function lookup(web: SportsWeb, ask: Ask, signal: AbortSignal): Promise<Ou
   try {
     const raw = parseReaderOutput(await web.read(evidence.text, signal));
     const cited = (spans: string[]) => spans.map((id) => evidence.spans.get(id.trim())?.text ?? "").join("\n");
-    const standing = raw.claims.filter((claim) => tied(claim.text, cited(claim.spans), ask)).map((claim) => (ask.kind === "game" ? { ...claim, text: channelChecked(claim.text, cited(claim.spans)) } : claim));
+    const standing = raw.claims.filter((claim) => tied(claim.text, cited(claim.spans), ask)).flatMap((claim) => {
+      if (ask.kind !== "game") return [claim];
+      const text = channelChecked(claim.text, cited(claim.spans));
+      return text ? [{ ...claim, text }] : [];
+    });
     const kept = verifyReading({ claims: standing, conflicts: [] }, evidence).claims.slice(0, 2);
     // A reader that stated something no passage could be tied to the game leaves the game unconfirmed, not off.
     if (raw.claims.length > 0 && kept.length === 0) return "unconfirmed";

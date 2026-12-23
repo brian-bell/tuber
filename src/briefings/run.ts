@@ -3,7 +3,7 @@
 // and is recorded failed if the day ends without it. Nothing falls back to another
 // provider: with no usable model, a trial, or nothing that checks out, the dated
 // list of what the sources said goes out instead.
-import type { Ledger, SourceStatus } from "../ledger.js";
+import { digestSportsKey, type Ledger, type SourceStatus } from "../ledger.js";
 import { errorText, log } from "../log.js";
 import { reasonOf, type SweepResult, type Tally } from "../record.js";
 import type { Chat } from "../telegram.js";
@@ -157,22 +157,26 @@ const MEMO_MS = 6 * 3_600_000;
 
 // A morning digest: one plain message, sent every run. What is kept of it names no event: the log says how many there were, and chat
 // recall keeps only the weather and sports lines code wrote.
-async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
+async function composeDigestRun(deps: BriefDeps, def: BriefingDef, retrying: boolean): Promise<Composed> {
   const lookup = deps.web?.lookup;
   const sports = deps.web?.searchBlocked || !lookup?.read ? { unavailable: deps.web?.searchBlocked ?? (lookup ? "pages are not read on this install" : "search is not set up here") } : { web: { ...lookup, reserve: routineReserve(deps.ledger, () => deps.now().getTime()), now: () => deps.now().getTime() } };
   const hold = "web" in sports && def.sources.some((source) => source.kind === "team") ? <T,>(run: () => Promise<T>) => holdingService(deps.ledger, "browser", () => deps.now().getTime(), run) : undefined;
   // Only the Sports lookup holds the public browser; a question or another routine using it leaves this run for the next poll.
   const day = etParts(deps.now()).date;
-  const memoKey = `digest-sports:${def.name}`;
-  // What the morning's lookup found is kept only for the retry of an unsent slot of this same save, and only for a few hours: a replaced or
-  // edited routine, an explicit run, or a run with search off never reads it.
-  const retrying = deps.ledger.slot(def.name, day)?.state === "trying";
+  const memoKey = digestSportsKey(def.name);
+  // What the morning's lookup found is kept only for the scheduled retry of an unsent slot of this same save: an explicit run, a replaced or
+  // edited routine or a run with search off never reads it. Past MEMO_MS only the fact that the morning's searches were spent is kept.
+  const spentLine = "I did not look up the games again: this morning's searches were already used.";
   const memo = {
     get: (): SportsPart | undefined => {
       if (!retrying || !("web" in sports)) return undefined;
       try {
         const kept = JSON.parse(deps.ledger.setting(memoKey) ?? "") as { day?: string; rev?: string; at: number; part: SportsPart };
-        return kept.day === day && kept.rev === def.rev && deps.now().getTime() - kept.at < MEMO_MS ? kept.part : undefined;
+        if (kept.day !== day || kept.rev !== def.rev) {
+          deps.ledger.forgetSetting(memoKey);
+          return undefined;
+        }
+        return deps.now().getTime() - kept.at < MEMO_MS ? kept.part : { lines: [spentLine], citations: [] };
       } catch {
         return undefined;
       }
@@ -202,9 +206,10 @@ async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Comp
   };
 }
 
-export async function compose(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
+// `retrying` is true only for the scheduled retry of a slot an earlier attempt left open.
+export async function compose(deps: BriefDeps, def: BriefingDef, retrying = false): Promise<Composed> {
   if (def.sources.length === 0) return composePlain(deps, def);
-  if (isDigest(def)) return composeDigestRun(deps, def);
+  if (isDigest(def)) return composeDigestRun(deps, def, retrying);
   const now = deps.now();
   const since = windowStart(deps.ledger.lastBriefingSent(def.name), now);
   const logSince = new Date(now.getTime() - LOG_DAYS * 86_400_000).toISOString();
@@ -274,9 +279,9 @@ function admit(ledger: Ledger, def: BriefingDef, day: string, attempts: number, 
   return admitted;
 }
 
-async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Tally): Promise<void> {
+async function deliver(deps: BriefDeps, def: BriefingDef, day: string, tally: Tally, retrying = false): Promise<void> {
   if (!deps.chat || deps.ownerId === undefined) throw new Error("the Telegram token and account are not set");
-  const composed = await compose(deps, def);
+  const composed = await compose(deps, def, retrying);
   const ids: number[] = [];
   const scope = deps.scope ?? "";
   const messageId = await deps.chat.sendMessage(deps.ownerId, composed.plain ?? composed.html, composed.plain === undefined ? { html: true, ids } : { plain: true, ids });
@@ -330,11 +335,13 @@ export async function runDue(deps: BriefDeps, work: Plan, tally: Tally): Promise
   for (const { def, day } of work.due) {
     const attempts = (deps.ledger.slot(def.name, day)?.attempts ?? 0) + 1;
     // A routine the owner changed or removed since the plan was made, or one already sent, is not started.
+    const retrying = deps.ledger.slot(def.name, day)?.state === "trying";
     if (!admit(deps.ledger, def, day, attempts, now.toISOString())) continue;
     tried++;
     try {
-      await deliver(deps, def, day, tally);
+      await deliver(deps, def, day, tally, retrying);
       mark(deps.ledger, def, day, "sent", attempts, deps.now().toISOString());
+      deps.ledger.forgetSetting(digestSportsKey(def.name));
       finishOnce(deps.ledger, def);
       sent++;
     } catch (err) {
@@ -369,6 +376,7 @@ export async function runNow(deps: BriefDeps, def: BriefingDef, tally: Tally): P
   const state = deps.ledger.slot(def.name, today.date)?.state;
   if (scheduledOn(def, today.date) && today.minutes >= opensAt(def) && (state === undefined || state === "trying")) {
     mark(deps.ledger, def, today.date, "sent", (deps.ledger.slot(def.name, today.date)?.attempts ?? 0) + 1, now.toISOString());
+    deps.ledger.forgetSetting(digestSportsKey(def.name));
   }
   if (def.date && def.date <= today.date) finishOnce(deps.ledger, def);
   tally.slots = slotsOf(deps.ledger);

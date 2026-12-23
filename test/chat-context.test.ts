@@ -1494,3 +1494,24 @@ test("the digest a reply is about is carried when three older ones were asked ab
 
   assert.match(carried(store, memory, { replyTo: 111, text: "and the second item?" }), /Briefing "Digest 90"/);
 });
+
+// Intent: "ask questions after a digest" without a digest leaking into other chat: a reply to an exchange about a morning digest stays that
+// digest's even after its record is gone, and a bare "look it up" never takes that exchange as its subject.
+test("a reply to an exchange about a digest whose record is gone is still that digest's, and unrelated chat recalls none of it", async () => {
+  const w = world();
+  const bot = boot(w);
+  // The conversation's scope is made with its first message.
+  await say(w, bot, "hello there");
+  // The digest was sent before the questions about it.
+  w.chat.messageId = 1000;
+  w.store.addSnapshot({ chatId: OWNER, messageId: 900, provider: scopeOf(w), name: "morning", title: "Morning digest", kind: "digest", sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: [{ text: "Sports: The Penguins lost 4-3 to the Buffalo Sabres at home.", from: [] }], sources: [] });
+  await say(w, bot, "who did the Penguins play?", 900);
+  const first = w.chat.sent.at(-1)!.messageId;
+  w.store.deleteBriefing("morning");
+  await say(w, bot, "and who scored first?", first);
+  assert.match(lastChat(w), /who did the Penguins play\?/);
+  await say(w, bot, "what is a good book on gardening?");
+  assert.doesNotMatch(lastChat(w), /Penguins|who scored first/);
+  await say(w, bot, "look it up");
+  assert.doesNotMatch(lastChat(w), /Penguins|who scored first/);
+});
