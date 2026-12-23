@@ -7,6 +7,8 @@ import { life, library, typed, T0, MIN } from "./question-life.js";
 const spec = JSON.parse(process.argv[2]!) as { dir: string; at: "delete-effect" | "change-effect" | "run-start" | { label: string; when: "before" | "after" }; run: boolean };
 const die = (): never => {
   process.kill(process.pid, "SIGKILL");
+  // The signal is taken by another thread of the process; this one must not run another statement, or a later write could land before it arrives.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
   throw new Error("unreachable");
 };
 const l = library();
