@@ -24,7 +24,7 @@ import { says } from "./models.js";
 // bot is killed between its arrival and its reply". Each test names its numbered check from that plan.
 
 // A host that has nothing to do, with the parts a test cares about replaced.
-const quiet = (over: Partial<KernelHost> = {}): KernelHost => ({ pending: () => false, begin: () => "run", run: async () => true, giveUp: async () => true, done: () => {}, ...over });
+const quiet = (over: Partial<KernelHost> = {}): KernelHost => ({ pending: () => false, begin: () => "run", run: async () => true, giveUp: async () => true, uncertain: async () => true, done: () => {}, ...over });
 const ref = (id: number): Ref => ({ key: `telegram:1:${id}`, id });
 
 const CHILD = join(import.meta.dirname, "kernel-child.js");
@@ -112,6 +112,65 @@ test("plan check 3: a model turn cut off twice sends the owner one line and make
   await stopCleanly(fourth);
   assert.equal(lines(dir, "sent.log").length, 1);
   assert.equal(lines(dir, "calls.log").length, 2);
+});
+
+// Intent: the captain's choice on the review's finding repeat-nonrepeatable-effect: "Avoid repeats and tell me when the result is uncertain".
+for (const [text, what] of [["sweep failed", "the sweep of failed readings"]] as const) {
+  test(`${text} cut off by a kill is not run again; the owner is told the result is unknown`, async () => {
+    const dir = folder();
+    deliver(dir, [text]);
+    const first = start(dir, "hang");
+    await until(() => lines(dir, "calls.log").length === 1, "the command's first call");
+    await kill(first);
+
+    const second = start(dir, "answer");
+    await until(() => lines(dir, "sent.log").length === 1, "the one line");
+    await stopCleanly(second);
+
+    assert.match(lines(dir, "sent.log")[0]!, new RegExp(`interrupted ${what}, so I did not run it again and cannot tell whether it finished`));
+    assert.equal(lines(dir, "calls.log").length, 1);
+
+    const third = start(dir, "answer");
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await stopCleanly(third);
+    assert.equal(lines(dir, "sent.log").length, 1);
+    assert.equal(lines(dir, "calls.log").length, 1);
+  });
+}
+
+test("/routine run cut off before its acknowledgement is not run again: no briefing, no model call, one line saying the result is unknown", async () => {
+  const dir = folder();
+  const store = Ledger.open(dir);
+  const chat = new FakeChat();
+  const update = chat.says("/routine run stretch");
+  store.admitUpdate("7001", "telegram_offset:7001", update.update_id, JSON.stringify(update));
+  // What the killed process left: the routine's run had begun, and nothing says it finished.
+  assert.equal(store.effectStarted("7001", update.update_id), false);
+  store.close();
+  const seed = await Kernel.open(dir, quiet());
+  await seed.admit({ key: `telegram:7001:${update.update_id}`, id: update.update_id });
+  await seed.close();
+
+  const { bot, chat: botChat, store: after, calls } = inProcess(dir, () => []);
+  after.saveBriefing({ name: "stretch", title: "Stretch", days: [1, 2, 3, 4, 5, 6, 7], time: "07:00", enabled: true, prompt: "Remind me to stretch", scope: "Remind me to stretch", created: "2026-12-01", sources: [] });
+  const stop = new AbortController();
+  botChat.getUpdates = async (_o, signal) => {
+    await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
+    return [];
+  };
+  await bot.openKernel();
+  const listening = bot.listen(stop.signal);
+  await until(() => {
+    const summary = JSON.parse(after.setting("kernel_summary") ?? "{}");
+    return summary.resumed === 1 && summary.unfinished === 0;
+  }, "the task to end");
+  stop.abort();
+  await listening;
+  assert.equal(botChat.sent.length, 1);
+  assert.match(botChat.sent[0]!.text, /interrupted a routine run, so I did not run it again and cannot tell whether it finished/);
+  assert.equal(calls(), 0);
+  assert.deepEqual(after.pendingUpdates("7001"), []);
+  after.close();
 });
 
 test("plan check 1 (order): updates the killed process left are answered in arrival order", async () => {

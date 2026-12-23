@@ -26,12 +26,15 @@ export interface Ref {
 export interface KernelHost {
   // Whether the update still has its saved row, and belongs to this bot's owner. A row already deleted means it was answered.
   pending(ref: Ref): boolean;
-  // Called as a run starts, once its turn has come: whether to run it, or tell the owner it was cut off twice.
-  begin(ref: Ref): "run" | "give-up";
+  // Called as a run starts, once its turn has come: whether to run it, to tell the owner it was cut off twice, or to tell them that a command
+  // which cannot safely run twice was interrupted and may or may not have finished.
+  begin(ref: Ref): "run" | "give-up" | "uncertain";
   // Handles the update to its end. False when a reply it owed was not accepted by Telegram, so the update must run again.
   run(ref: Ref): Promise<boolean>;
   // Tells the owner, in one line, that the update was cut off twice. False when Telegram did not accept it.
   giveUp(ref: Ref): Promise<boolean>;
+  // Tells the owner, in one line, that an interrupted command was not run again and its result is unknown. False when Telegram did not accept it.
+  uncertain(ref: Ref): Promise<boolean>;
   // Removes the update's saved row and anything kept for it; called before the task is recorded as ended.
   done(ref: Ref): void;
 }
@@ -268,10 +271,11 @@ function makeTask(kernel: () => Kernel, host: KernelHost, retryMs: number) {
           }
           await k.turn(ref);
           let sent: boolean;
-          if (host.begin(ref) === "give-up") {
+          const begun = host.begin(ref);
+          if (begun !== "run") {
             k.dispatched(ref);
-            sent = await host.giveUp(ref);
-            if (sent) k.change({ gaveUp: k.summary.gaveUp + 1 });
+            sent = await (begun === "give-up" ? host.giveUp(ref) : host.uncertain(ref));
+            if (sent && begun === "give-up") k.change({ gaveUp: k.summary.gaveUp + 1 });
           } else {
             const handled = host.run(ref);
             k.dispatched(ref);

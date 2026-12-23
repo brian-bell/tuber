@@ -327,9 +327,10 @@ export class Bot {
       kernelDir,
       {
         pending: (ref) => this.savedUpdate(ref) !== undefined,
-        begin: (ref) => (ledger.beginRun(this.botId, ref.id) >= 2 ? "give-up" : "run"),
+        begin: (ref) => this.startRun(ref),
         run: (ref) => this.runUpdate(ref),
         giveUp: (ref) => this.giveUp(ref),
+        uncertain: (ref) => this.uncertain(ref),
         done: (ref) => ledger.deleteUpdate(this.botId, ref.id),
       },
       { ...this.deps.kernelOptions, now: () => this.now, onFailure: fatal, onSummary: (summary) => ledger.setSetting("kernel_summary", JSON.stringify(summary)) },
@@ -357,6 +358,27 @@ export class Bot {
     return update;
   }
 
+  // What a run does: an unrepeatable command whose earlier run was cut off is not run again, because it may already have sent or spent what it
+  // does; the owner is told the result is unknown. Otherwise two cut-off model turns end an update, and everything else runs again.
+  private startRun(ref: Ref): "run" | "give-up" | "uncertain" {
+    const { ledger } = this.deps;
+    const cuts = ledger.beginRun(this.botId, ref.id);
+    const update = this.savedUpdate(ref);
+    if (update && this.unrepeatable(update) && ledger.effectStarted(this.botId, ref.id)) return "uncertain";
+    return cuts >= 2 ? "give-up" : "run";
+  }
+
+  private unrepeatable(update: TelegramUpdate): string | undefined {
+    const message = update.message;
+    if (!message) return undefined;
+    const command = this.typedCommand(message);
+    if (command.kind === "sweep") return "the newsletter sweep";
+    if (command.kind === "sweep-failed") return "the sweep of failed readings";
+    if (command.kind === "last30") return "a 30-day lookup";
+    if (command.kind === "brief" && command.brief.action === "run") return "a routine run";
+    return undefined;
+  }
+
   // Not async: the update must be in the queue's order before the kernel starts the next one.
   private runUpdate(ref: Ref): Promise<boolean> {
     const update = this.savedUpdate(ref);
@@ -368,16 +390,22 @@ export class Bot {
     return withTrace(trace, () => this.handle(update, arrival ? arrival.intake : this.admit(update))).then(() => !trace.unsent);
   }
 
+  private giveUp(ref: Ref): Promise<boolean> {
+    return this.notice(ref, "gave_up", () => "A restart cut off my answer to your last message twice, so I did not answer it again. Send it again if you still want an answer.");
+  }
+
+  private uncertain(ref: Ref): Promise<boolean> {
+    return this.notice(ref, "uncertain", (update) => `A restart interrupted ${this.unrepeatable(update) ?? "your last command"}, so I did not run it again and cannot tell whether it finished. Check what it did, then send the command again if you need it.`);
+  }
+
   // The one line, with a receipt of its send and its end like any other answer.
-  private async giveUp(ref: Ref): Promise<boolean> {
+  private async notice(ref: Ref, result: string, line: (update: TelegramUpdate) => string): Promise<boolean> {
     const update = this.savedUpdate(ref);
     const chatId = update?.message?.chat.id;
-    if (chatId === undefined) return true;
+    if (!update || chatId === undefined) return true;
     const trace = new Trace(ref.id);
-    receipt("cut_off", ref.id, { result: "gave_up" });
-    await withTrace(trace, () =>
-      this.deps.chat.sendMessage(chatId, "A restart cut off my answer to your last message twice, so I did not answer it again. Send it again if you still want an answer.").catch((err) => log(errorText(err))),
-    );
+    receipt("cut_off", ref.id, { result });
+    await withTrace(trace, () => this.deps.chat.sendMessage(chatId, line(update)).catch((err) => log(errorText(err))));
     trace.settle();
     return !trace.unsent;
   }

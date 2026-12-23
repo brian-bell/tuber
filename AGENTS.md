@@ -81,7 +81,7 @@ the tests; `npm run build` only builds.
   tasks start in update-number order into the same queue. After a restart each unfinished task runs again from the row, in order:
   repeatable steps run again and a reply may be sent a second time but never zero times (an update whose reply Telegram refused keeps its row
   and runs again a minute later), a model turn is started again once, and a run cut off inside a model turn twice sends the owner one line and
-  starts no third; a run cut off outside a model turn is not counted. A task of another bot token, or whose row is not the owner's private
+  starts no third; a run cut off outside a model turn is not counted. A command that cannot safely run twice (`/routine run`, `sweep`, `sweep failed`, a 30-day lookup) is marked started in the ledger before it runs; after a restart that finds it started and not finished, it is not run again, and the owner gets one line saying the result is unknown. A task of another bot token, or whose row is not the owner's private
   message, is dropped without a notice. The kernel opens no network connection. A storage error ends the process and
   systemd starts it again; a file the library refuses (not a database, corrupt) is set aside as `session.sqlite.refused-<date>` and a fresh one
   starts, with the ledger's rows recorded again, while a disk or lock error is a storage error and sets nothing aside. At start, a file past

@@ -1120,6 +1120,8 @@ journalctl -u 'tuber.service' --since '30 minutes ago' --grep '^tuber_chat '
 - `event=cut_off result=gave_up` says a restart cut the update's model turn off twice, so the owner got one line instead of an answer; the `send` and
   `end` lines that follow it say whether Telegram accepted that line. An update whose reply Telegram refused is run again a minute later, and
   its later `send` lines show the second try.
+- `event=cut_off result=uncertain` says a restart interrupted a command that cannot safely run twice (a routine run, a sweep, a 30-day lookup), so it was not run
+  again and the owner got one line saying its result is unknown; the `send` and `end` lines after it say whether Telegram accepted that line.
 - `event=send result=accepted|failed timing=immediate|late` is one send to Telegram,
   `late` once the update's own handling had ended (a lookup's answer).
 - `event=end result=replied|send_failed|no_reply replies=N failed=N` closes the update

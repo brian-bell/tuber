@@ -25,6 +25,13 @@ const settings = loadConfig({
 const store = Ledger.open(dir);
 store.recordCheck("anthropic/claude-opus-5.5", checkKey(settings, parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
 const library = new Library();
+// The sweep of failed readings reads the list first; where the model hangs, so does this, and either way one line says it was asked.
+const list = library.listReadings.bind(library);
+library.listReadings = async (offset, limit) => {
+  appendFileSync(join(dir, "calls.log"), "call sweep\n");
+  if (mode === "hang") return new Promise<never>(() => {});
+  return list(offset, limit);
+};
 const chat = new FakeChat();
 const stop = new AbortController();
 const send = chat.sendMessage.bind(chat);
