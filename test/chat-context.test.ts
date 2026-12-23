@@ -1515,3 +1515,17 @@ test("a reply to an exchange about a digest whose record is gone is still that d
   await say(w, bot, "look it up");
   assert.doesNotMatch(lastChat(w), /Penguins|who scored first/);
 });
+
+// Intent: "Look it up" means the message just before it, and only for an ordinary one: right after a digest exchange it takes no older question as its subject and searches nothing.
+test("an unthreaded 'look it up' right after a digest exchange sends no older question to the chooser", async () => {
+  const w = world();
+  const bot = boot(w, { TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000" });
+  await say(w, bot, "what is the capital of France?");
+  w.chat.messageId = 1000;
+  w.store.addSnapshot({ chatId: OWNER, messageId: 900, provider: scopeOf(w), name: "morning", title: "Morning digest", kind: "digest", sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: [{ text: "Sports: The Penguins lost 4-3 to the Buffalo Sabres at home.", from: [] }], sources: [] });
+  await say(w, bot, "who did the Penguins play?", 900);
+  const before = w.model.doGenerateCalls.length;
+  await say(w, bot, "look it up");
+  const seen = JSON.stringify(w.model.doGenerateCalls.slice(before).map((call) => call.prompt));
+  assert.doesNotMatch(seen, /capital of France|Penguins/);
+});

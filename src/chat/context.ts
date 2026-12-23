@@ -93,7 +93,7 @@ export function select(turns: Turn[], ledger: Ledger, scope: string, incoming: I
   const snapshotAt = (id: number | null) => (id === null ? undefined : snapshots.find((snapshot) => snapshot.messageId === id || snapshot.ids?.includes(id)));
   const asksAboutSources = ASKS_SOURCES.test(text);
   // Only a question about where a fact came from carries a digest's pages: "where are they playing" asks about the game, not its source.
-  const asksWhere = /\b(?:where (?:did|do|does|was|were|is|are)\b[^?.!]*\b(?:come|came|get|got|find|found|read|sourced?|from)\b|(?:come|came) from|how (?:do|did) you know|according to|sources?|links?|cite|citations?|proof|which pages?|what pages?|what page)\b/i.test(text);
+  const asksWhere = /\b(?:where (?:did|do|does|was|were|is|are)\b[^?.!]*\b(?:come|came|get|got|find|found|read|sourced?)\b|(?:come|came) from|how (?:do|did) you know|according to|sources?|links?|cite|citations?|proof|which pages?|what pages?|what page)\b/i.test(text);
   // A morning digest holds the owner's calendar, so it is carried only when the message replies to it or names it, never as the newest.
   const unnamedOnly = snapshots.filter((snapshot) => snapshot.kind !== "digest");
   const recent = unnamedOnly.filter((snapshot) => now - Date.parse(snapshot.sentAt) <= RECENT_MS);
@@ -206,8 +206,11 @@ export function render(chosen: Chosen): string {
     // Outcomes are carried when the person asks about reading the sources, and always for
     // the sources the message names. They come before the claims, so they are cut last.
     const named = (source: BriefingSnapshot["sources"][number]) => overlap(chosen.terms, terms(`${source.id} ${source.label}`)) > 0;
+    // A digest's page is carried for a request for its evidence, and then only the pages behind the claims the message is about, or all of
+    // them when it names none.
+    const about = snapshot.claims.filter((claim) => overlap(chosen.terms, terms(claim.text)) > 0).flatMap((claim) => claim.from);
     const outcomes = snapshot.sources
-      .filter((source) => (snapshot.kind === "digest" ? chosen.asksWhere === true : chosen.asksAboutSources || named(source)))
+      .filter((source) => (snapshot.kind === "digest" ? chosen.asksWhere === true && (about.length === 0 || about.includes(source.id)) : chosen.asksAboutSources || named(source)))
       // The source the message names first, then those that did not work.
       .sort((a, b) => Number(named(b)) - Number(named(a)) || Number(a.status === "read") - Number(b.status === "read"))
       .map((source) => {

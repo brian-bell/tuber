@@ -50,8 +50,9 @@ const NOON = /\b(noon|midnight)\b/gi;
 // are refused even where a title has them: code's row already says what the event is.
 const ACTS = /\b(?:off|no|not|never|none|cancel\w*|closed|free|skip\w*|instead|delay\w*|postpone\w*|moved?|reschedul\w*|early|late|optional|ignore|disregard|must|should|please|call|pay|bring|send|reply|accept|decline|confirm)\b/i;
 // Words that say when or how an event relates to another ("ends", "until", "before") are left out: code's row owns the times and the order.
-const PLAIN = new Set("the and for are has was its you our but all can now today this that then with your have will here there when they them their tonight morning afternoon evening heads busy quiet ahead plan time day days long short also just only first next last both each same".split(" "));
+const PLAIN = new Set("the and for are has was its you our but can now today this that then with your have will here there when they them their tonight morning afternoon evening heads busy quiet ahead plan time day days long short also just only first next last both each same".split(" "));
 const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z']{3,}/g) ?? [];
+const NUMERIC_DATE = /\b\d{1,4}[/-]\d{1,2}(?:[/-]\d{1,4})?\b/g;
 const NUMBER = /\d+(?:[.,:]\d+)*/g;
 // "one" is left out because it is ordinary prose; the rest are counts a model could invent.
 const NUMBER_WORD = /\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen|twice|thrice)\b/gi;
@@ -79,6 +80,11 @@ export function grounded(text: string, cited: CalItem[], today: string): boolean
     if (!isToday && !heldDays.has(key)) return false;
   }
   rest = rest.replace(MONTH_DAY, " ");
+  // A numeric date is one value too: today's own, or the same date written in a cited item, never two title numbers read apart.
+  const [todayYear, todayMonth, todayDay] = today.split("-").map(Number) as [number, number, number];
+  const todayForms = new Set([`${todayMonth}/${todayDay}`, `${todayMonth}/${todayDay}/${todayYear}`, `${todayMonth}/${todayDay}/${todayYear % 100}`, today]);
+  for (const date of rest.match(NUMERIC_DATE) ?? []) if (!todayForms.has(date.replace(/\/0(\d)/g, "/$1").replace(/^0(\d)/, "$1")) && !haystack.includes(date)) return false;
+  rest = rest.replace(NUMERIC_DATE, " ");
   // A year that stands apart from a date ("Dec 23 of 2025") must be this year, whatever a title says.
   for (const year of rest.match(/\b(?:19|20)\d{2}\b/g) ?? []) if (year !== today.slice(0, 4)) return false;
   const held = new Set(haystack.match(NUMBER) ?? []);
@@ -123,7 +129,10 @@ export function keepWritten(raw: string, items: CalItem[], today: string): Writt
   };
   const owned = (text: string, cited: CalItem[]) => {
     if (ACTS.test(text)) return false;
-    const own = new Set(cited.flatMap((item) => wordsOf(`${item.title} ${item.calendar}`)));
+    // Whether an event fills the day is its row's to say: only an all-day item may be called one.
+    if (cited.some((item) => !item.allDay) && /\b(?:all|whole|entire|every)\b/i.test(text)) return false;
+    // A plain School event is for the boys; that is the one context a remark may name beyond the title.
+    const own = new Set(cited.flatMap((item) => [...wordsOf(`${item.title} ${item.calendar}`), ...(/\bschool\b/i.test(item.title) ? ["both", "boys", "kids"] : [])]));
     return wordsOf(text).every((word) => own.has(word) || PLAIN.has(word));
   };
   const remarks = new Map<CalItem, string>();
@@ -169,9 +178,10 @@ async function calendarPart(def: BriefingDef, deps: DigestDeps, now: Date): Prom
   }
   const items = reads.flatMap((read) => read.items);
   const found = reads.filter((read) => read.byTitle).map((read) => `I read the calendar named ${read.label} because its saved id no longer resolved.`);
-  const tail = [...markLines(items), ...found, ...failed];
+  const marks = markLines(items);
+  const tail = [...marks, ...found, ...failed];
   const compact = new Map<string, string>(failed.map((line) => [line, "I could not read a calendar."] as const));
-  const waiting = markLines(items).find((line) => line.startsWith("Waiting on your answer"));
+  const waiting = marks.find((line) => line.startsWith("Waiting on your answer"));
   if (waiting) compact.set(waiting, `Waiting on your answer: ${items.filter((item) => item.pending).length} events.`);
   const base = { events: items.length, calendars: reads.length, compact };
   const own = (): string[] => [...calendarLines(items, reads.length > 1), ...tail];
@@ -221,6 +231,7 @@ function fit(head: string, opening: string, sections: Section[]): { text: string
     part.lines = part.lines.filter((line, at) => !(part.name === "Sports" && line.endsWith(":") && !part.row(part.lines[at + 1] ?? "")));
   };
   let text = build();
+  let fitted = false;
   while (text.length > DIGEST_LIMIT) {
     const room = kept.filter((part) => part.name !== "Weather" && rowsOf(part) > 0).sort((x, y) => rowsOf(y) - rowsOf(x))[0];
     if (room) {
@@ -235,6 +246,26 @@ function fit(head: string, opening: string, sections: Section[]): { text: string
       const calendar = kept.find((part) => part.name === "Calendar")!;
       // Excess overlaps go first and are counted, so a failed read or an answer still pending is the last notice to give way.
       const clash = calendar.lines.findLastIndex((line) => line.startsWith("Overlap: "));
+      if (clash >= 0 && !fitted) {
+        // A day can hold tens of thousands of overlaps: all of them go at once and only the prefix that fits comes back, with its length
+        // counted as lines are added, so the message is not rebuilt for each one.
+        fitted = true;
+        const first = calendar.lines.findIndex((line) => line.startsWith("Overlap: "));
+        const all = calendar.lines.filter((line) => line.startsWith("Overlap: "));
+        calendar.lines = calendar.lines.filter((line) => !line.startsWith("Overlap: "));
+        calendar.clashes = all.length;
+        let room = DIGEST_LIMIT - build().length - 40;
+        const back: string[] = [];
+        for (const line of all) {
+          if (line.length + 1 > room) break;
+          back.push(line);
+          room -= line.length + 1;
+        }
+        calendar.lines.splice(first, 0, ...back);
+        calendar.clashes = all.length - back.length;
+        text = build();
+        continue;
+      }
       if (clash >= 0) {
         calendar.lines.splice(clash, 1);
         calendar.clashes += 1;
