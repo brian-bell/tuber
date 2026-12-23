@@ -631,6 +631,14 @@ else
   systemctl disable --quiet --now tuber-sweep.timer tuber-videos.timer 2>/dev/null || true
   echo "Newsletter and saved-video sweeps start once Google is signed in and the chat account is set."
 fi
+# The repair sweep reports to the chat and reaches reading-lite, so it needs the same account.
+if [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -n "$(current TUBER_TELEGRAM_OWNER_ID)" ] && [ -n "$(current TUBER_READINGLITE_TOKEN)" ]; then
+  systemctl enable --quiet tuber-repairs.timer
+  systemctl restart tuber-repairs.timer
+else
+  systemctl disable --quiet --now tuber-repairs.timer 2>/dev/null || true
+  echo "The failed-reading repair sweep starts once the Telegram account and reading-lite token are set."
+fi
 # A briefing goes to the chat, so it needs the account the bot answers.
 if [ -n "$(current TUBER_TELEGRAM_TOKEN)" ] && [ -n "$(current TUBER_TELEGRAM_OWNER_ID)" ]; then
   systemctl enable --quiet tuber-brief.timer

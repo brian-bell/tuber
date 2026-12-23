@@ -18,6 +18,20 @@ export interface InboxItem {
   markdown_bytes: number;
 }
 
+// One row of reading-lite's list_readings, as far as a repair needs it.
+export interface ListedReading {
+  id: string;
+  status: "pending" | "ready" | "failed";
+  url: string | undefined;
+  title: string | undefined;
+  createdAt: string | undefined;
+  updatedAt: string | undefined;
+  // What reading-lite recorded; for a stale pending reading, its read-time overlay.
+  error: { code: string; message: string; stage?: string; httpStatus?: number; retryable: boolean } | undefined;
+  // The attempt that left the failure, which names it.
+  lastAttemptId: string | undefined;
+}
+
 export class ReadingLiteError extends Error {
   constructor(
     readonly status: number,
@@ -37,6 +51,8 @@ export interface ReadingLite {
   submitUrl(url: string): Promise<{ id: string; existing: boolean }>;
   importMarkdown(sourceUrl: string, markdown: string, title?: string): Promise<Record<string, unknown>>;
   getReading(id: string): Promise<Reading | null>;
+  // One page of the library, newest first.
+  listReadings(offset: number, limit: number): Promise<{ readings: ListedReading[]; hasMore: boolean }>;
   listInbox(): Promise<InboxItem[]>;
   getInboxItem(id: string): Promise<Record<string, unknown>>;
   getDiagnostics(id: string): Promise<Record<string, unknown>>;
@@ -166,6 +182,38 @@ export class ReadingLiteClient implements ReadingLite {
     if (tldr) reading.tldr = tldr;
     if (error) reading.error = error;
     return reading;
+  }
+
+  async listReadings(offset: number, limit: number): Promise<{ readings: ListedReading[]; hasMore: boolean }> {
+    const out = await this.call("list_readings", { limit, offset });
+    const rows = Array.isArray(out.readings) ? out.readings.map(record) : [];
+    const readings: ListedReading[] = [];
+    for (const row of rows) {
+      const id = text(row.id);
+      if (!id) continue;
+      const status = row.status === "ready" || row.status === "failed" ? row.status : "pending";
+      const failure = record(row.error ?? record(row.last_attempt).error);
+      const code = text(failure.code);
+      readings.push({
+        id,
+        status,
+        url: text(row.url),
+        title: text(row.title),
+        createdAt: text(row.created_at),
+        updatedAt: text(row.updated_at),
+        error: code
+          ? {
+              code,
+              message: text(failure.message) ?? "no reason was recorded",
+              ...(text(failure.stage) ? { stage: text(failure.stage)! } : {}),
+              ...(typeof failure.http_status === "number" ? { httpStatus: failure.http_status } : {}),
+              retryable: failure.retryable === true,
+            }
+          : undefined,
+        lastAttemptId: text(record(row.last_attempt).id),
+      });
+    }
+    return { readings, hasMore: out.has_more === true && rows.length > 0 };
   }
 
   async listInbox(): Promise<InboxItem[]> {

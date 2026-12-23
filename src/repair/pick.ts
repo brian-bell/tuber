@@ -34,7 +34,20 @@ export function discourseTopic(url: URL): { base: string; id: string } | null {
 }
 
 // The reasons that mean the page reached reading-lite but not as readable text.
-const UNREADABLE = new Set(["SourceRejectedError", "OpenAISourceRejectedError"]);
+const UNREADABLE = new Set(["SourceRejectedError", "OpenAISourceRejectedError", "GeminiSourceRejectedError"]);
+// reading-lite's own provider account or key trouble: the page is fine, and only the
+// owner can fix the account, so no fetch here would help. reading-lite records the
+// code of ProviderAccountError and TenantProviderKeyError as their name, not their
+// class name; SummarizerConfigError is recorded by its class name.
+const ACCOUNT_ERRORS = new Set([
+  "provider_key_invalid",
+  "provider_model_access",
+  "provider_insufficient_quota",
+  "hosted_provider_quota",
+  "provider_key_required",
+  "provider_key_undecryptable",
+  "SummarizerConfigError",
+]);
 const FETCH_ERRORS = new Set(["FetchTimeoutError", "TooManyRedirectsError", "DestinationResolutionError"]);
 
 export function pickFix(failure: Failure): Pick {
@@ -42,6 +55,13 @@ export function pickFix(failure: Failure): Pick {
   // reading-lite would not fetch it, so this machine, on the owner's own network,
   // must not either.
   if (code === "BlockedHostError") return { refuse: "reading-lite blocked that address as unsafe to fetch" };
+
+  if (ACCOUNT_ERRORS.has(code)) {
+    return { refuse: `reading-lite's own model account or key needs attention (${code}), which fetching the page again cannot fix` };
+  }
+  if (code === "RedditManualImportError") {
+    return { refuse: "reading-lite cannot fetch Reddit threads; they are imported with its reddit-import skill" };
+  }
 
   let url: URL;
   try {
@@ -62,6 +82,9 @@ export function pickFix(failure: Failure): Pick {
     return { refuse: `the site asks for a login or payment (HTTP ${httpStatus}), which I do not get around` };
   }
   if (fetchStage && (httpStatus === 404 || httpStatus === 410)) return { refuse: `the page is gone (HTTP ${httpStatus})` };
+
+  // A reading that sat pending past reading-lite's limit: processing never finished.
+  if (code === "stale_pending") return { fix: "retry" };
 
   const fetchFailed = fetchStage && (code === "BadStatusError" || FETCH_ERRORS.has(code));
   if (fetchFailed || UNREADABLE.has(code)) return { fix: discourseTopic(url) ? "discourse" : "browser" };

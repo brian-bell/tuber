@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { BriefingSlot } from "./briefings/types.js";
 import { errorText, log, redact } from "./log.js";
 
-export const JOBS = ["newsletters", "videos", "briefings"] as const;
+export const JOBS = ["newsletters", "videos", "repairs", "briefings"] as const;
 export type Job = (typeof JOBS)[number];
 export type Outcome = "changed" | "quiet" | "partial" | "failed";
 
@@ -54,7 +54,7 @@ export interface SweepResult {
 
 // The kinds that leave an item where it was, or could not be dealt with. They
 // make a run partial whether or not the chat is told again.
-const LEFT = ["problem", "temporary-failure", "not-removed", "cut-off", "empty", "truncated", "no-transcript", "source-failed", "missed"];
+const LEFT = ["problem", "temporary-failure", "not-removed", "cut-off", "empty", "truncated", "no-transcript", "source-failed", "missed", "left", "passing"];
 
 // Kept by the caller of a sweep, so what finished before a failure is still known.
 export class Tally {

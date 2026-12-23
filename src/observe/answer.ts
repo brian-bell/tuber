@@ -26,6 +26,7 @@ interface JobUnits {
 export const UNITS: JobUnits[] = [
   { name: "newsletters", timer: "tuber-sweep.timer", service: "tuber-sweep.service", record: "newsletters" },
   { name: "videos", timer: "tuber-videos.timer", service: "tuber-videos.service", record: "videos" },
+  { name: "repairs", timer: "tuber-repairs.timer", service: "tuber-repairs.service", record: "repairs" },
   { name: "briefings", timer: "tuber-brief.timer", service: "tuber-brief.service", record: "briefings" },
   { name: "updater", timer: "tuber-update.timer", service: "tuber-update.service", release: true },
 ];

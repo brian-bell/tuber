@@ -861,3 +861,26 @@ test("a bot with no skills installed says so", async () => {
 
   assert.deepEqual(chat.texts, ["No skills are installed."]);
 });
+
+// Intent: TUBE-130, "sweep failed" runs from the owner's own typed chat message,
+// uses no model, leaves a `repairs` record, and a forwarded or inline-bot one runs nothing.
+test("sweep failed repairs the failed readings from the chat, records the run, and a forwarded one runs nothing", async () => {
+  const library = new Library();
+  addFailed(library, MEDIUM);
+  library.listing.set(MEDIUM, { error: { code: "BadStatusError", message: "bad response status 403", stage: "fetch_source", httpStatus: 403, retryable: false }, lastAttemptId: "at_1", createdAt: "2026-12-16T22:37:37.760Z", updatedAt: undefined });
+  const { bot, chat, model, settings, opened } = setup({ library, env: { TUBER_STATE_DIR: mkdtempSync(join(tmpdir(), "tuber-state-")) } });
+
+  for (const mark of MARKS) await bot.handle(notTyped(chat, "sweep failed", mark));
+  assert.deepEqual([opened, library.inbox, library.submitted], [[], [], []]);
+  const asked = model.doGenerateCalls.length;
+
+  await bot.handle(chat.says("sweep failed"));
+  await bot.handle(chat.says("sweep failed"));
+
+  assert.equal(chat.texts.at(-2), `Repaired [Tittle](https://readinglite.ai/readings/${MEDIUM}): promote [the staged text](https://readinglite.ai/inbox/in_new1) and the reading keeps its link.`);
+  assert.equal(chat.texts.at(-1), "Nothing changed.");
+  assert.equal(model.doGenerateCalls.length, asked);
+  const read = readJob(settings.statusDir, "repairs");
+  assert.equal(read.state === "ok" ? read.file.last.outcome : read.state, "quiet");
+  assert.equal(read.state === "ok" ? read.file.outcomes.length : 0, 2);
+});

@@ -1,0 +1,11 @@
+[Unit]
+Description=Repair the failed readings in reading-lite
+
+[Timer]
+# New York time, whatever zone the machine is set to; before the 7:00 AM newsletter sweep.
+OnCalendar=*-*-* 06:00:00 America/New_York
+# A run missed while the machine was off runs when it is back.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

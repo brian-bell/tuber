@@ -32,6 +32,8 @@ const FILES: Record<string, string> = {
   "tuber-sweep.service": "calendar-service",
   "tuber-videos.timer": "calendar-timer",
   "tuber-videos.service": "calendar-service",
+  "tuber-repairs.timer": "calendar-timer",
+  "tuber-repairs.service": "calendar-service",
   "tuber-brief.timer": "calendar-timer",
   "tuber-brief.service": "calendar-service",
 };
@@ -200,7 +202,7 @@ test("what cannot be learned stays unknown, never late or on time", async (t) =>
       throw new Error("systemctl is missing");
     },
   });
-  assert.equal(gone.jobs.length, 4);
+  assert.equal(gone.jobs.length, 5);
   for (const j of gone.jobs) {
     assert.deepEqual([j.systemd, j.nextRun, j.late, j.lastTrigger, j.timer.loaded, j.unit.result], ["unavailable", null, null, null, false, null]);
   }
@@ -256,7 +258,7 @@ test("the server offers one tool, which is read-only, and answers with the three
   const text = (answer.content as { type: string; text: string }[])[0]!.text;
   const parsed = JSON.parse(text) as { statusDirectory: string; jobs: { name: string }[] };
   assert.equal(parsed.statusDirectory, "ok");
-  assert.deepEqual(parsed.jobs.map((j) => j.name), ["newsletters", "videos", "briefings", "updater"]);
+  assert.deepEqual(parsed.jobs.map((j) => j.name), ["newsletters", "videos", "repairs", "briefings", "updater"]);
 });
 
 // Intent: the approved plan for tuber's scheduled technical briefings, part 1:

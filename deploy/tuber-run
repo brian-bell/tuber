@@ -3,7 +3,7 @@
 # `bot` is left to the service, so a second one never polls the chat.
 case "${1:-}" in
   import | repair | status | check | search-check | sweep | skip | keep | brief) ;;
-  *) echo "usage: tuber-run import <url> | repair <reading link> | status | check [provider:model] | search-check | sweep newsletters [--list] | sweep videos | skip|keep [add|remove <sender>] | brief due|run <name>|list" >&2; exit 2 ;;
+  *) echo "usage: tuber-run import <url> | repair <reading link> | status | check [provider:model] | search-check | sweep newsletters [--list] | sweep videos | sweep failed [--list] [--notify] | skip|keep [add|remove <sender>] | brief due|run <name>|list" >&2; exit 2 ;;
 esac
 cd /var/lib/tuber || exit 1
 exec /opt/tuber/node/bin/node --disable-warning=ExperimentalWarning --env-file=/etc/tuber/tuber.env /opt/tuber/live/current/dist/src/cli.js "$@"

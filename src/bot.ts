@@ -45,6 +45,7 @@ import type { ReadingLite } from "./readinglite.js";
 import { activeModel, modelLine, gatewayLine, statusReport, usableModel } from "./status.js";
 import { recordRun, SetupFault } from "./record.js";
 import { sweep } from "./sweep.js";
+import { AlreadyRunning, exclusive, sweepFailed } from "./repairs.js";
 import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
 import { braveSearch, type Search } from "./research/brave.js";
 import { RESEARCH_LIMITS } from "./research/limits.js";
@@ -59,6 +60,7 @@ repair <reading link>: fetch a failed reading's text again and stage it
 repair <inbox link>: read a staged X post or YouTube video again and replace its text
 status: how I am doing
 sweep: take the newsletters out of your Gmail inbox now
+sweep failed: repair the failed readings in reading-lite now, up to 10 at a time, newest first
 skip: whose mail stays in your inbox; skip add <sender>, skip remove <sender>
 keep: whose mail is always imported; keep add <sender>, keep remove <sender>
 model: which model reads your messages; model <company/model> changes it; model auto, or model <company>/auto, lets Cloudflare's Auto Router pick among the models that passed their check
@@ -280,7 +282,7 @@ export class Bot {
     }
     const command = this.typedCommand(message);
     let done: Promise<void>;
-    if (command.kind === "import" || command.kind === "repair") {
+    if (command.kind === "import" || command.kind === "repair" || command.kind === "sweep-failed") {
       // These close an open delete question like any other message, in their
       // turn: a "yes" sent before one is answered first. The fetching does not wait.
       this.queue = this.queue.then(() => {
@@ -314,7 +316,7 @@ export class Bot {
       this.which = undefined;
     }
     try {
-      if (command.kind !== "import" && command.kind !== "repair") {
+      if (command.kind !== "import" && command.kind !== "repair" && command.kind !== "sweep-failed") {
         // Only the owner's own typing says yes to a deletion or a change: a
         // forwarded or inline-bot message carries their id but not their words.
         const typed = isTyped(message);
@@ -353,6 +355,9 @@ export class Bot {
         return;
       case "sweep":
         await send(await this.sweepNow());
+        return;
+      case "sweep-failed":
+        await send(await this.repairsNow());
         return;
       case "senders":
         await send(editSenders(this.deps.ledger, command.list, command.action, command.name));
@@ -449,6 +454,7 @@ export class Bot {
     if (command.kind === "skill" && (forwarded || (!typed && command.action === "run"))) command = { kind: "skill", action: "forwarded" };
     if (!typed && command.kind === "build" && (command.action === "start" || command.action === "cancel" || command.action === "publish")) command = { kind: "build", action: "forwarded" };
     if (!typed && command.kind === "brief" && !["list", "show", "log", "usage"].includes(command.brief.action)) command = { kind: "brief", brief: { action: "forwarded" } };
+    if (!typed && command.kind === "sweep-failed") command = { kind: "free", text: textOf(message), typed: false };
     if (!typed && command.kind === "delete") command = { kind: "delete", id: command.id, typed: false };
     // A change of model can widen who reads the conversation so far, so only the owner's own typed words make one.
     if (!typed && command.kind === "model" && command.spec) command = { kind: "free", text: textOf(message), typed: false };
@@ -553,6 +559,21 @@ export class Bot {
       throw err;
     });
     return lines.join("\n") || "Nothing new in your inbox.";
+  }
+
+  private async repairsNow(): Promise<string> {
+    const { config, ledger, client } = this.deps;
+    try {
+      const { lines } = await exclusive(config.stateDir, () =>
+        recordRun(config.statusDir, "repairs", (tally) =>
+          sweepFailed({ client, repairer: this.repairer(), ledger, baseUrl: config.readingLiteUrl }, tally),
+        ),
+      );
+      return lines.join("\n") || "Nothing changed.";
+    } catch (err) {
+      if (err instanceof AlreadyRunning) return err.message;
+      throw err;
+    }
   }
 
   private async think(message: TelegramMessage, text: string, typed: boolean, waiting: Waiting | undefined): Promise<Answer> {

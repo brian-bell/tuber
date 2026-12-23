@@ -78,6 +78,13 @@ export interface SlotRow {
 export type WebService = "browser" | "engine";
 const holdName = (service: WebService, who: "chat" | "routine"): string => `web_${service}_${who}_until`;
 
+export interface RepairRow {
+  failure: string;
+  outcome: string;
+  actions: number;
+  tries: number;
+}
+
 export class Ledger {
   private readonly db: DatabaseSync;
 
@@ -92,6 +99,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS checks (model TEXT PRIMARY KEY, suite TEXT NOT NULL, passed INTEGER NOT NULL, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mail (id TEXT PRIMARY KEY, outcome TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, outcome TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS repairs (reading_id TEXT PRIMARY KEY, failure TEXT NOT NULL, outcome TEXT NOT NULL, actions INTEGER NOT NULL, tries INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS briefings (name TEXT PRIMARY KEY, position INTEGER NOT NULL, definition TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS briefing_slots (name TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (name, day));
       ${CHAT_SCHEMA}
@@ -286,6 +294,25 @@ export class Ledger {
     this.db
       .prepare("INSERT INTO videos (id, outcome) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET outcome = excluded.outcome")
       .run(id, outcome);
+  }
+
+  // What a repair sweep did about a failed reading: the failure it last acted on (named
+  // by reading-lite's last attempt), what came of it, how many failures of this reading it
+  // has acted on, and how many tries this failure has had.
+  repair(readingId: string): RepairRow | undefined {
+    const row = this.db.prepare("SELECT failure, outcome, actions, tries FROM repairs WHERE reading_id = ?").get(readingId);
+    return row
+      ? { failure: String(row.failure), outcome: String(row.outcome), actions: Number(row.actions), tries: Number(row.tries) }
+      : undefined;
+  }
+
+  recordRepair(readingId: string, row: RepairRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO repairs (reading_id, failure, outcome, actions, tries) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(reading_id) DO UPDATE SET failure = excluded.failure, outcome = excluded.outcome, actions = excluded.actions, tries = excluded.tries`,
+      )
+      .run(readingId, row.failure, row.outcome, row.actions, row.tries);
   }
 
   // A routine as the ledger holds it. A row written before routines has no prompt, so its
