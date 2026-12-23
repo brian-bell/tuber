@@ -166,18 +166,15 @@ export const CLIENT = {
 } as const;
 
 // What leaves is what Tuber names, built here and not filtered from what pi's client offers: the bearer of
-// its own gateway token, its user agent, the body's type, the stream and the gateway headers for this setting.
+// its own gateway token, its user agent, the JSON type of the body and the reply, and the gateway headers for this setting.
 // pi's client adds x-stainless headers and takes the organization, project and custom headers of its
 // environment, a cf-aig directive among them; none of those is sent. An Auto Router request gets its own
 // cf-aig headers from the guard, which sits closer to the network.
 function clientless(send: typeof fetch, token: string, gateway: Record<string, string>): typeof fetch {
   return async (input, init) => {
-    const given = new Headers(init?.headers);
     const headers = new Headers(gateway);
-    for (const name of ["accept", "content-type"]) {
-      const value = given.get(name);
-      if (value !== null) headers.set(name, value);
-    }
+    headers.set("accept", "application/json");
+    headers.set("content-type", "application/json");
     headers.set("authorization", `Bearer ${token}`);
     headers.set("user-agent", CLIENT.userAgent);
     return send(input, { ...init, headers });

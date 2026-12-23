@@ -54,7 +54,7 @@ async function look(model: Model, instructions: string, images: Buffer[], maxOut
   const result = await send().catch((error: unknown) => (mayPass(error) ? send() : Promise.reject(error)));
   if (result.cutOff) throw new Error("the model's answer was cut off");
   if (result.stopReason !== "stop") throw new Error(`the model did not answer (${result.stopReason})`);
-  // A reply that stopped normally with no words at all is a refusal pi dropped, not an answer.
+  // A refusal can reach here as a normal stop with no words; an empty answer is rejected whatever its cause, and no captions are staged.
   if (!result.text.trim()) throw new Error("the model gave no answer");
   return result.text.trim();
 }

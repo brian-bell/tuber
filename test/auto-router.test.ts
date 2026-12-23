@@ -73,7 +73,7 @@ test("a gateway directive offered by the client is not sent, on an Auto Router r
   PASSED(store, "anthropic/claude-haiku-5.5", true);
   const requests = gateway("anthropic/claude-haiku-5.5");
   const model = makeModel(config(), store, parseSpec("anthropic/auto")!);
-  const offered = { "cf-aig-allowed-models": "evil/model", "cf-aig-allowed-providers": "evil", "cf-aig-collect-log-payload": "true", "cf-aig-cache-ttl": "9999", "openai-organization": "org-x" };
+  const offered = { "cf-aig-allowed-models": "evil/model", "cf-aig-allowed-providers": "evil", "cf-aig-collect-log-payload": "true", "cf-aig-cache-ttl": "9999", "openai-organization": "org-x", accept: "text/html", "content-type": "text/plain" };
   await model.model.models.completeSimple(model.model.definition, { messages: [{ role: "user", content: "hi", timestamp: 1 }] }, { maxTokens: 16, headers: offered });
 
   const sent = requests[0]!.headers;
@@ -82,6 +82,8 @@ test("a gateway directive offered by the client is not sent, on an Auto Router r
   assert.equal(sent.get("cf-aig-collect-log-payload"), "false");
   assert.equal(sent.get("cf-aig-cache-ttl"), null);
   assert.equal(sent.get("openai-organization"), null);
+  assert.equal(sent.get("accept"), "application/json");
+  assert.equal(sent.get("content-type"), "application/json");
 
   const fixed = makeModel(config(), store, parseSpec("anthropic/claude-opus-5.5")!);
   await fixed.model.models.completeSimple(fixed.model.definition, { messages: [{ role: "user", content: "hi", timestamp: 1 }] }, { maxTokens: 16, headers: offered });
@@ -89,6 +91,8 @@ test("a gateway directive offered by the client is not sent, on an Auto Router r
   assert.equal(direct.get("cf-aig-allowed-providers"), "anthropic");
   assert.equal(direct.get("cf-aig-allowed-models"), null);
   assert.equal(direct.get("cf-aig-cache-ttl"), null);
+  assert.equal(direct.get("accept"), "application/json");
+  assert.equal(direct.get("content-type"), "application/json");
 });
 
 test("auto names every checked company, and Google by the name the gateway uses", async () => {
