@@ -1,7 +1,7 @@
 // Reads what the status reader said to setup's one question on stdin and prints
 // "ok" or the reasons it is not a whole answer. Run by setup.sh as root, so it
 // reads nothing but its input.
-const JOBS = ["newsletters", "videos", "briefings", "updater"];
+const JOBS = ["newsletters", "videos", "repairs", "briefings", "updater"];
 const lines = require("node:fs").readFileSync(0, "utf8").split("\n").filter(Boolean);
 const reply = lines
   .map((line) => {

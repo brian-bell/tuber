@@ -205,7 +205,7 @@ test("a status key file is checked like the key, and one key is taken, once, and
 // answer that leaves out a job, not only a reader that does not answer.
 const checkScript = fileURLToPath(new URL("../../deploy/status-answer-check.cjs", import.meta.url));
 const job = (name: string, extra: object = {}) => ({ name, systemd: "ok", timer: { loaded: true }, record: "ok", ...extra });
-const whole = () => ({ statusDirectory: "ok", jobs: [job("newsletters"), job("videos"), job("briefings"), job("updater", { release: { commit: "abc" } })] });
+const whole = () => ({ statusDirectory: "ok", jobs: [job("newsletters"), job("videos"), job("repairs"), job("briefings"), job("updater", { release: { commit: "abc" } })] });
 const verdictOf = (answer: unknown) => {
   const reply = { jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: JSON.stringify(answer) }] } };
   return spawnSync("node", [checkScript], { encoding: "utf8", input: `${JSON.stringify(reply)}\n` }).stdout.trim();
@@ -215,10 +215,10 @@ test("setup's closing check accepts a whole answer and names what a well-formed 
   assert.equal(verdictOf(whole()), "ok");
   const noVideos = { ...whole(), jobs: whole().jobs.filter((j) => j.name !== "videos") };
   assert.match(verdictOf(noVideos), /does not hold videos once/);
-  assert.match(verdictOf({ ...whole(), jobs: [] }), /does not hold newsletters once.*videos.*updater/);
+  assert.match(verdictOf({ ...whole(), jobs: [] }), /does not hold newsletters once.*videos.*repairs.*updater/);
   assert.match(verdictOf({ ...whole(), jobs: [...whole().jobs, job("videos")] }), /does not hold videos once/);
   assert.match(verdictOf({ statusDirectory: "ok" }), /no jobs/);
-  assert.match(verdictOf({ ...whole(), jobs: [job("newsletters", { record: "unreadable" }), job("videos"), job("briefings"), job("updater", { release: { commit: "a" } })] }), /newsletters record is not whole/);
+  assert.match(verdictOf({ ...whole(), jobs: [job("newsletters", { record: "unreadable" }), job("videos"), job("repairs"), job("briefings"), job("updater", { release: { commit: "a" } })] }), /newsletters record is not whole/);
   assert.match(spawnSync("node", [checkScript], { encoding: "utf8", input: "" }).stdout, /no answer to the question/);
 });
 

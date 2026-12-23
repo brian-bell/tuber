@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { loadConfig, type Config } from "../src/config.js";
 import type { Mailbox, Message } from "../src/gmail.js";
 import { Ledger } from "../src/ledger.js";
-import { ReadingLiteError, type InboxItem, type Reading, type ReadingLite } from "../src/readinglite.js";
+import { ReadingLiteError, type InboxItem, type ListedReading, type Reading, type ReadingLite } from "../src/readinglite.js";
 import type { Chat, TelegramUpdate } from "../src/telegram.js";
 import type { GoogleCalls } from "../src/videos.js";
 
@@ -25,12 +25,44 @@ export class Library implements ReadingLite {
   processing: Reading["status"][] = ["pending", "ready"];
   // Why a reading that ends up failed says it did.
   failure: string | undefined;
+  // What list_readings adds for a failed reading: its error, last attempt and dates.
+  readonly listing = new Map<string, Pick<ListedReading, "error" | "lastAttemptId" | "createdAt" | "updatedAt">>();
   private readonly steps = new Map<string, Reading["status"][]>();
   private next = 1;
 
   add(reading: Reading): Reading {
     this.readings.set(reading.id, reading);
     return reading;
+  }
+
+  // A reading as reading-lite lists it once it failed: status failed with the error of its last attempt.
+  fail(
+    id: string,
+    url: string,
+    error: NonNullable<ListedReading["error"]>,
+    when: { attempt?: string; createdAt: string; updatedAt?: string },
+  ): Reading {
+    this.listing.set(id, { error, lastAttemptId: when.attempt, createdAt: when.createdAt, updatedAt: when.updatedAt });
+    this.diagnostics.set(id, { manifest: { status: "failed", error: { code: error.code, message: error.message } }, attempts: [] });
+    return this.add({ id, url, status: "failed", error: error.message });
+  }
+
+  // As list_readings does: newest first, a page at a time, has_more while rows remain, every status included.
+  async listReadings(offset: number, limit: number): Promise<{ readings: ListedReading[]; hasMore: boolean }> {
+    const rows: ListedReading[] = [...this.readings.values()].map((reading) => ({
+      id: reading.id,
+      status: reading.status,
+      url: reading.url,
+      title: reading.title,
+      createdAt: undefined,
+      updatedAt: undefined,
+      error: undefined,
+      lastAttemptId: undefined,
+      ...(reading.status === "failed" ? this.listing.get(reading.id) : {}),
+    }));
+    const newest = rows.map((row, order) => ({ row, order })).sort((a, b) => (b.row.createdAt ?? "").localeCompare(a.row.createdAt ?? "") || b.order - a.order);
+    const page = newest.slice(offset, offset + limit).map(({ row }) => row);
+    return { readings: page, hasMore: offset + page.length < rows.length };
   }
 
   async lookup(url: string): Promise<string | null> {

@@ -12,6 +12,8 @@ export type Command =
   | { kind: "repair"; id: string }
   | { kind: "status" }
   | { kind: "sweep" }
+  // Repairs the failed readings in reading-lite; only the owner's own typing starts it.
+  | { kind: "sweep-failed" }
   | { kind: "senders"; list: "skip" | "keep"; action?: "add" | "remove"; name?: string }
   | { kind: "model"; spec: string | undefined }
   // Only the explicit /skill form: a skill never runs from ordinary words.
@@ -102,6 +104,7 @@ export function parseCommand(text: string): Command {
   if (/^\/new$/i.test(trimmed)) return { kind: "new" };
 
   if (/^\/?sweep(\s+newsletters)?$/i.test(trimmed)) return { kind: "sweep" };
+  if (/^\/?sweep\s+failed$/i.test(trimmed)) return { kind: "sweep-failed" };
   const edit = /^\/?(skip|keep)(?:\s+list)?(?:\s+(add|remove)\s+(.+))?$/i.exec(trimmed);
   if (edit) {
     const list = edit[1]!.toLowerCase() as "skip" | "keep";

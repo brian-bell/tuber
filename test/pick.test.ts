@@ -51,3 +51,26 @@ test("a failure of reading-lite's own is not blamed on the site", () => {
   assert.deepEqual(pickFix(recorded(DISCOURSE)), { unknown: true });
   assert.deepEqual(pickFix(recorded(DISCOURSE, { retryable: true })), { fix: "retry" });
 });
+
+// TUBE-130: stale_pending is resubmitted, Gemini's rejection of a page opens the
+// browser as OpenAI's does, and reading-lite's own account, key and Reddit
+// errors are left with the reason. The codes are as reading-lite records them: a
+// provider account or key error under its code, SummarizerConfigError under its class name.
+test("a reading stuck pending is resubmitted", () => {
+  assert.deepEqual(pickFix(recorded(NPM, { code: "stale_pending", message: "pending > 300s", stage: undefined, httpStatus: undefined })), { fix: "retry" });
+});
+
+test("a page Gemini rejected is opened in the browser like one OpenAI rejected", () => {
+  for (const code of ["OpenAISourceRejectedError", "GeminiSourceRejectedError"]) {
+    assert.deepEqual(pickFix(recorded(NPM, { code, stage: "summarize", httpStatus: undefined })), { fix: "browser" }, code);
+  }
+});
+
+test("reading-lite's own account and key errors, and a Reddit thread, are left with their reason", () => {
+  for (const code of ["provider_key_invalid", "provider_model_access", "provider_insufficient_quota", "hosted_provider_quota", "provider_key_required", "provider_key_undecryptable", "SummarizerConfigError"]) {
+    const picked = pickFix(recorded(NPM, { code, retryable: true }));
+    assert.ok("refuse" in picked && picked.refuse.includes(code), code);
+  }
+  const reddit = pickFix(recorded(NPM, { code: "RedditManualImportError", url: "https://www.reddit.com/r/a/comments/1/x" }));
+  assert.ok("refuse" in reddit && /reddit-import/.test(reddit.refuse));
+});

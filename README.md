@@ -22,6 +22,8 @@ It runs on your own Linux machine and you talk to it through a Telegram bot.
 - `repair <reading link>` (or `repair: <link>`) fetches the text of a failed
   reading again and stages it in your inbox on the reading's own address, so
   promoting it fills that reading. See [Repairing](#repairing-a-failed-reading).
+- `sweep failed` repairs the failed readings in reading-lite now, as the 6:00 AM
+  timer does. See [Repairing failed readings](#repairing-failed-readings-in-bulk).
 - `repair <inbox link>` reads a staged X post or YouTube video from its source
   again and replaces the item's text, keeping its link: for an item staged before
   a fix to how its source is read.
@@ -834,6 +836,36 @@ looks and finds none. `TUBER_YOUTUBE_PLAYLIST` names another one.
 
 `sweep videos` runs it now, from the machine.
 
+## Repairing failed readings in bulk
+
+At 6:00 AM New York time each day, and when you send `sweep failed`, Tuber pages
+through your whole reading-lite library for readings whose status is `failed`
+(a reading stuck pending for over five minutes counts, as reading-lite shows it
+failed) and repairs them, newest first, through the same repair as the typed
+`repair`. Ready readings are never touched. Nothing is promoted: a fix is staged
+in your inbox on the reading's own address, and promoting it on the website fills
+that reading; a reading reading-lite can simply process again is resubmitted under
+its own id, which uses one of your reading slots.
+
+- A run does at most 10 things, and stages nothing while your inbox holds 180 or
+  more of its 200 items; it says so once, and goes on when there is room.
+- It acts once per failure, named by reading-lite's last attempt, and at most 3
+  times for one reading. A staged item you discard is not staged again; the
+  reading is fixed by hand with `repair <reading link>`. A passing error (the
+  browser timing out, the network) is tried again at the next run, up to 3 times.
+- A reading stuck pending, or one whose page a model refused to read, gets the
+  fix its reason names. A page blocked as unsafe, behind a login or payment, or
+  gone, a Reddit thread, and a failure of reading-lite's own model account or
+  key, are left with the reason. A reason no rule names is left too, with a
+  `repair <link>` for you to send, which may ask a model; the sweep asks none.
+- One chat message per run lists what was staged, resubmitted or newly left, with
+  links. A run with nothing new sends nothing, the same trouble is told once, and
+  a run that fails tells the chat once a day. Only one run goes at a time.
+
+`sweep failed --list` shows each failed reading, its reason and the fix it would
+get, and changes nothing. On the machine, `sweep failed [--list] [--notify]`;
+its record is the `repairs` job.
+
 ### The Google sign-in
 
 Make an OAuth client of your own in the Google Cloud console:
@@ -872,7 +904,7 @@ and the outcomes of its last 10 runs in one file, `<job>.json`. The folder
 belongs to `tuber` and only the group `tuber-status` can read it.
 
 A read-only reader answers over stdio with one tool, `sweeps`. For the newsletter
-sweep, the saved-video sweep, the briefings and the updater it gives the schedule, last trigger,
+sweep, the saved-video sweep, the failed-reading repair sweep, the briefings and the updater it gives the schedule, last trigger,
 next run, unit result and exit status from `systemctl show`, whether the timer is
 late (over 30 minutes past its time), the last record and the last 10 outcomes;
 for the updater, the release `/opt/tuber/live/current` points to and when it
@@ -913,7 +945,7 @@ An account named `tuber-status` that setup did not make is refused unless its ho
 is `/var/lib/tuber-status-home`, its shell `/bin/sh` and its password locked.
 Setup checks that `tuber-status` is in no other group and cannot read `/etc/tuber`
 or `/var/lib/tuber` before it installs a key, and ends by running the reader once
-as `tuber-status`: it says it answered only when the answer holds the newsletter, video, briefings and updater jobs once each and shows the status
+as `tuber-status`: it says it answered only when the answer holds the newsletter, video, repairs, briefings and updater jobs once each and shows the status
 folder read, every timer found and the release known; otherwise setup ends with
 an error, after everything else is done.
 
@@ -1024,8 +1056,10 @@ what code runs with your tokens.
   new connections.
 - `tuber.service`, `tuber-update.service`, `tuber-update.timer`,
   `tuber-sweep.service`, `tuber-sweep.timer`, `tuber-videos.service` and
-  `tuber-videos.timer`, `tuber-brief.service` and `tuber-brief.timer`. The sweep
-  timers are on once Google is signed in and your Telegram account is set; the
+  `tuber-videos.timer`, `tuber-repairs.service`, `tuber-repairs.timer`,
+  `tuber-brief.service` and `tuber-brief.timer`. The newsletter and video sweep
+  timers are on once Google is signed in and your Telegram account is set; the repair
+  timer once the Telegram account and reading-lite token are set; the
   briefing timer is on once the Telegram token and account are set.
 - `/usr/local/bin/tuber-sweeps`, which the status key starts, and its
   `authorized_keys` line in `/var/lib/tuber-status-home`, written only with
@@ -1047,6 +1081,7 @@ sudo -u tuber tuber-run check [company/model]
 sudo -u tuber tuber-run search-check
 sudo -u tuber tuber-run sweep newsletters [--list]
 sudo -u tuber tuber-run sweep videos
+sudo -u tuber tuber-run sweep failed [--list] [--notify]
 sudo -u tuber tuber-run skip [add|remove <sender>]
 sudo -u tuber tuber-run keep [add|remove <sender>]
 sudo -u tuber tuber-run brief list
@@ -1056,6 +1091,7 @@ ssh tuber-status@<machine> -i <key>   # the status reader: MCP over stdio, tool 
 journalctl -u tuber          # the service's log
 journalctl -u tuber-sweep    # the newsletter sweeps
 journalctl -u tuber-videos   # the saved-video sweeps
+journalctl -u tuber-repairs  # the failed-reading repairs
 journalctl -u tuber-brief    # the briefings
 ```
 

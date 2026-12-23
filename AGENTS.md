@@ -75,6 +75,13 @@ the tests; `npm run build` only builds.
   `google sign-in` is the one exception: its output is the token setup stores.
 - The agent never sends mail. It archives and marks read an email only when its
   full text is staged or saved, and never trashes or deletes one.
+- The failed-reading sweep (`src/repairs.ts`, `sweep failed`, `tuber-repairs.timer`) runs only from the owner's own typed
+  `sweep failed`, `tuber-run sweep failed` or its daily timer, one run at a time. It pages `list_readings`, keeps status
+  failed and repairs through `Repairer`, newest first, at most 10 actions a run: a fix is staged in the inbox, never
+  promoted, nothing is staged while the inbox holds 180 or more items, and nothing is deleted. The ledger keys each reading
+  by the failure acted on (reading-lite's last attempt id) and acts once per failure, at most 3 times per reading; a
+  passing error is retried at the next run, at most 3 times. A reason with no rule is left with its reason and a
+  `repair` link: the sweep makes no model call, and `--list` makes no fetch.
 - A saved video leaves the playlist only when `Importer.importYouTube` answers
   `saved`; no captions or a failure that may pass keep it there.
 - A model asked about an email sees its sender and subject, nothing else.

@@ -34,6 +34,7 @@ import { activeModel, statusReport, usableModel } from "./status.js";
 import { listSweep, sweep } from "./sweep.js";
 import { TelegramClient } from "./telegram.js";
 import { traceChat } from "./receipt.js";
+import { AlreadyRunning, exclusive, listFailed, sweepFailed } from "./repairs.js";
 import { sweepVideos } from "./videos.js";
 import { COMMIT } from "./version.js";
 
@@ -48,6 +49,9 @@ const USAGE = `usage: tuber <command>
   sweep newsletters       import the newsletters in your Gmail inbox
       [--list]            only say what it would do, changing nothing
       [--notify]          also send what changed to the Telegram chat
+  sweep failed            repair the failed readings in reading-lite: stage a
+      [--list]            fix or resubmit; --list only says what it would do
+      [--notify]          and --notify also sends what changed to the chat
   sweep videos            import the videos in your YouTube playlist and
       [--notify]          remove those saved; --notify also tells the chat
   brief due [--notify]    send the routines whose time has come
@@ -103,6 +107,7 @@ function known(command: string | undefined, args: string[]): boolean {
     case "check":
       return args.length <= 1;
     case "sweep":
+      if (args[0] === "failed") return args.length === 1 || (args.length === 2 && ["--list", "--notify"].includes(args[1]!));
       if (args[0] === "videos") return args.length === 1 || (args.length === 2 && args[1] === "--notify");
       return args[0] === "newsletters" && (args.length === 1 || (args.length === 2 && ["--list", "--notify"].includes(args[1]!)));
     case "skip":
@@ -129,12 +134,12 @@ function judgeFor(config: Config, ledger: Ledger) {
 async function sweepAndTell(
   config: Config,
   ledger: Ledger,
-  kind: "newsletter" | "video",
+  kind: "newsletter" | "video" | "repair",
   job: Job,
   run: (tally: Tally) => Promise<SweepResult>,
 ): Promise<number> {
   // Each kind keeps its own, so one sweep's success does not hide the other's trouble.
-  const key = kind === "video" ? "video_sweep_trouble" : "sweep_trouble";
+  const key = { newsletter: "sweep_trouble", video: "video_sweep_trouble", repair: "repair_sweep_trouble" }[kind];
   const { telegramToken, telegramOwnerId } = config;
   const chat = telegramToken && telegramOwnerId ? new TelegramClient(config.telegramUrl, telegramToken) : undefined;
   try {
@@ -300,6 +305,31 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       });
       return { client, importer };
     };
+    if (command === "sweep" && rest[0] === "failed") {
+      if (rest[1] === "--list") {
+        for (const line of await listFailed({ client: readingLite(config), ledger })) console.log(line);
+        return 0;
+      }
+      const run = async (tally: Tally) => {
+        const deps = beforeSweep(() => {
+          const { client, importer } = importerFor();
+          return { client, repairer: repairer(config, client, importer, ledger), ledger, baseUrl: config.readingLiteUrl };
+        });
+        return sweepFailed(deps, tally);
+      };
+      try {
+        // Held outside the record, so a second start leaves the first run's record alone.
+        return await exclusive(config.stateDir, async () => {
+          if (rest[1] === "--notify") return await sweepAndTell(config, ledger, "repair", "repairs", run);
+          console.log((await recordRun(config.statusDir, "repairs", run)).lines.join("\n") || "Nothing changed.");
+          return 0;
+        });
+      } catch (err) {
+        if (!(err instanceof AlreadyRunning)) throw err;
+        console.log(err.message);
+        return 0;
+      }
+    }
     if (command === "sweep") {
       const run = async (tally: Tally) => {
         const deps = beforeSweep(() => {

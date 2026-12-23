@@ -117,7 +117,9 @@ export class Repairer {
     }
   }
 
-  async repair(id: string): Promise<RepairResult> {
+  // known: the failure as reading-lite's list gave it, which a sweep already holds
+  // and which, for a stale pending reading, diagnostics do not show.
+  async repair(id: string, known?: Failure): Promise<RepairResult> {
     if (id.startsWith("in_")) return this.restage(id);
     const { client, baseUrl } = this.deps;
     const no = (reply: string) => ({ repaired: false, reply });
@@ -134,7 +136,7 @@ export class Repairer {
     let fix: Fix | undefined;
     try {
       if (!reading.url) throw new Error("it has no source address");
-      const failure = failureIn(reading.url, await client.getDiagnostics(id));
+      const failure = known ?? failureIn(reading.url, await client.getDiagnostics(id));
       const picked = pickFix(failure);
       if ("refuse" in picked) return no(`Could not repair ${link}: ${picked.refuse}.`);
       if ("fix" in picked) fix = picked.fix;

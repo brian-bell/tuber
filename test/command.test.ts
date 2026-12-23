@@ -44,3 +44,10 @@ test("only /skill list and /skill run <name> <text> name a skill", () => {
 test("a bare link still imports", () => {
   assert.deepEqual(parseCommand("https://paulgraham.com/greatwork.html"), { kind: "import", urls: ["https://paulgraham.com/greatwork.html"] });
 });
+
+// Intent: TUBE-130, "sweep failed" is a fixed command, and words around it go to the model.
+test("sweep failed is its own fixed command, with or without the slash", () => {
+  for (const text of ["sweep failed", "/sweep failed", "Sweep Failed"]) assert.deepEqual(parseCommand(text), { kind: "sweep-failed" }, text);
+  assert.equal(parseCommand("sweep failed readings please").kind, "free");
+  assert.deepEqual(parseCommand("sweep"), { kind: "sweep" });
+});
