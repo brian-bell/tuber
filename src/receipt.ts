@@ -36,6 +36,10 @@ export class Trace {
   private ended = false;
   private readonly lost: Unsent[] = [];
   private asked = false;
+  private continues = false;
+  private lateOk = 0;
+  private lateFailed = 0;
+  private lostLate: Unsent | undefined;
   private over!: () => void;
   // Resolves once the update's own handling and any slow answer it started have ended.
   readonly finished = new Promise<void>((resolve) => (this.over = resolve));
@@ -58,6 +62,20 @@ export class Trace {
     return this.asked;
   }
 
+  // The update started work that goes on after its reply: that reply is an acknowledgement, and sent again alone it would promise work that may never run.
+  get continued(): boolean {
+    return this.continues;
+  }
+
+  // The update's own reply was accepted and every later one was refused: the result of its slow work did not reach the owner.
+  get lateUnsent(): boolean {
+    return this.lateFailed > 0 && this.lateOk === 0;
+  }
+
+  get lateReply(): Unsent | undefined {
+    return this.lateUnsent ? this.lostLate : undefined;
+  }
+
   question(): void {
     this.asked = true;
   }
@@ -67,6 +85,13 @@ export class Trace {
   }
 
   sent(ok: boolean, reply?: Unsent): void {
+    if (this.settled) {
+      if (ok) this.lateOk++;
+      else {
+        this.lateFailed++;
+        if (reply && !this.lostLate) this.lostLate = reply;
+      }
+    }
     if (ok) this.accepted++;
     else {
       this.failed++;
@@ -78,6 +103,7 @@ export class Trace {
   // Work the update started that may still send; its end is the end of the update's replies.
   hold(): () => void {
     this.held++;
+    this.continues = true;
     let released = false;
     return () => {
       if (released) return;

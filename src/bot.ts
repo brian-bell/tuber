@@ -219,6 +219,7 @@ export class Bot {
         this.running.add(held);
         void held.finally(() => this.running.delete(held));
       },
+      effect: () => this.effect("a routine run"),
       gate: this.changes,
       scope: (chatId) => briefingScope(config, ledger, chatId),
     });
@@ -399,12 +400,22 @@ export class Bot {
     // Its command already ran to its end: only its reply is sent again.
     if (ledger.unsentOf(this.botId, ref.id) !== undefined) return "run";
     const update = this.savedUpdate(ref);
-    if (update && this.unrepeatable(update) && ledger.effectMarked(this.botId, ref.id)) return "uncertain";
+    if (update && ledger.effectMarked(this.botId, ref.id) !== undefined) return "uncertain";
     return cuts >= 2 ? "give-up" : "run";
   }
 
-  private unrepeatable(update: TelegramUpdate): string | undefined {
-    return update.message ? this.unrepeatableCommand(this.typedCommand(update.message)) : undefined;
+  // Records that the update being handled has reached an effect that cannot safely run twice. A ledger that cannot be written is a storage
+  // error: the command does not run, and the row stays for the next start whatever the owner is told.
+  private effect(label: string): void {
+    const trace = currentTrace();
+    if (!trace) return;
+    try {
+      this.deps.ledger.markEffect(this.botId, trace.update, label);
+    } catch (err) {
+      this.stored.add(trace.update);
+      this.kernel?.fail(err instanceof Error ? err : new Error(String(err)));
+      throw err;
+    }
   }
 
   // Commands whose effect is not undone by running them again. A 30-day or web lookup is not listed: its answer is a slow one that its own
@@ -412,7 +423,6 @@ export class Bot {
   private unrepeatableCommand(command: Command): string | undefined {
     if (command.kind === "sweep") return "the newsletter sweep";
     if (command.kind === "sweep-failed") return "the sweep of failed readings";
-    if (command.kind === "brief" && command.brief.action === "run") return "a routine run";
     return undefined;
   }
 
@@ -429,9 +439,8 @@ export class Bot {
     const trace = arrival?.trace ?? this.receive(update);
     // A routine's briefing runs on after its "Running" line: its row stays until the briefing has ended, so a restart in between finds the
     // effect marked and says the result is unknown. Waiting here holds this update's task, not the queue behind it.
-    const wait = this.unrepeatable(update) !== undefined;
     return withTrace(trace, () => this.handle(update, arrival ? arrival.intake : this.admit(update))).then(
-      () => (wait ? trace.finished : undefined),
+      () => (ledger.effectMarked(this.botId, ref.id) !== undefined ? trace.finished : undefined),
     ).then(
       () => this.ended(ref, trace),
       (err) => {
@@ -447,12 +456,13 @@ export class Bot {
     // A run that met a storage error ends the process, and whatever the owner was told of it is not an answer: the row stays for the next start.
     if (this.stored.delete(ref.id)) return false;
     ledger.turnEnded(this.botId, ref.id);
-    if (trace.unsent) {
-      // A confirmation question is never sent again as it was: a yes would answer whichever question is open by then.
-      const replies = trace.questioned ? trace.replies.map((reply) => ({ chatId: reply.chatId, text: ASK_AGAIN })) : trace.replies;
-      ledger.keepUnsent(this.botId, ref.id, JSON.stringify(replies));
-    }
-    return !trace.unsent;
+    // Sent again as they were: a result. Never as they were: a question (a yes would answer whichever is open by then) or an acknowledgement of
+    // work that went on after it, which a restart may have stopped.
+    const neutral = (reply: Unsent): Unsent => ({ chatId: reply.chatId, text: ASK_AGAIN });
+    const late = this.deps.ledger.effectMarked(this.botId, ref.id) !== undefined ? trace.lateReply : undefined;
+    const lost = trace.unsent ? trace.replies.map((reply) => (trace.questioned || trace.continued ? neutral(reply) : reply)) : late ? [late] : [];
+    if (lost.length > 0) ledger.keepUnsent(this.botId, ref.id, JSON.stringify(lost));
+    return lost.length === 0;
   }
 
   private async deliver(ref: Ref, replies: Unsent[]): Promise<boolean> {
@@ -470,7 +480,7 @@ export class Bot {
   }
 
   private uncertain(ref: Ref): Promise<boolean> {
-    return this.notice(ref, "uncertain", (update) => `A restart interrupted ${this.unrepeatable(update) ?? "your last command"}, so I did not run it again and cannot tell whether it finished. Check what it did, then send the command again if you need it.`);
+    return this.notice(ref, "uncertain", () => `A restart interrupted ${this.deps.ledger.effectMarked(this.botId, ref.id) ?? "your last command"}, so I did not run it again and cannot tell whether it finished. Check what it did, then send the command again if you need it.`);
   }
 
   // The one line, with a receipt of its send and its end like any other answer.
@@ -511,8 +521,8 @@ export class Bot {
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
       // The command is past the queue and every gate: from here its effect may happen, and a restart that finds this mark does not run it again.
-      const mark = currentTrace();
-      if (mark && this.unrepeatableCommand(command)) this.deps.ledger.markEffect(this.botId, mark.update);
+      const effect = this.unrepeatableCommand(command);
+      if (effect) this.effect(effect);
       await this.run(chatId, command, intake, message, waiting);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
@@ -902,6 +912,7 @@ export class Bot {
     const named = matching.length === 1 ? matching[0] : broken.length === 1 ? broken[0] : undefined;
     if (!named && broken.length > 1) {
       const options = (matching.length > 1 ? matching : broken).map((source) => ({ id: source.id, label: source.label, url: source.url, words: terms(`${source.id} ${source.label}`) }));
+      currentTrace()?.question();
       this.which = { chatId, text, guard, options };
       return { text: `More than one source failed: ${options.map((option) => option.label).join(", ")}. Which one do you mean?` };
     }
@@ -1381,7 +1392,7 @@ function savedForm(update: TelegramUpdate): TelegramUpdate {
   };
 }
 
-const ASK_AGAIN = "My answer to your last message did not reach you, and it asked you a question I can no longer keep open. Send your message again if you still want it.";
+const ASK_AGAIN = "My answer to your last message did not reach you, and it is not one I can send again as it was. Send your message again if you still want it.";
 
 const isTyped = (message: TelegramMessage): boolean => message.forward_origin === undefined && message.forward_date === undefined && message.via_bot === undefined;
 

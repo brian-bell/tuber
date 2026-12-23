@@ -51,6 +51,8 @@ export interface ChatBriefingDeps {
   ledger: Ledger;
   chat: Pick<Chat, "sendMessage">;
   ownerId: number;
+  // Called when a run is about to start, whichever way it was asked for; the bot records that the update reached an effect.
+  effect?: () => void;
   // Where a run leaves its record for the status reader.
   statusDir: string;
   read: Omit<ReadDeps, "since">;
@@ -269,6 +271,7 @@ export class BriefingChat {
   // minutes, so it goes on beside the command queue and says so; a run that finds a question of the owner's in progress is not made.
   async run(name: string): Promise<string> {
     const def = this.def(name);
+    this.deps.effect?.();
     // A run that waits for the browser is recorded as waiting, not as a failure.
     let waited: Deferred | undefined;
     const job = recordRun(this.deps.statusDir, "briefings", async (tally) => {

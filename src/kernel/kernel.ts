@@ -100,6 +100,7 @@ export class Kernel {
   private summaryState: KernelSummary;
   private closing = false;
   private admitting: Promise<unknown> = Promise.resolve();
+  private readonly flying = new Set<Promise<void>>();
   private onSummary: ((summary: KernelSummary) => void) | undefined;
 
   private constructor(
@@ -224,6 +225,17 @@ export class Kernel {
     return new Promise((resolve, reject) => this.waiting.set(ref.key, { resolve, reject }));
   }
 
+  // A task past its turn is flying until it has ended its record; a stop waits for these before it seals the file, so no finished update is left unended.
+  fly(): () => void {
+    let land!: () => void;
+    const flight = new Promise<void>((resolve) => (land = resolve));
+    this.flying.add(flight);
+    return () => {
+      land();
+      this.flying.delete(flight);
+    };
+  }
+
   dispatched(ref: Ref): void {
     const at = this.order.findIndex((r) => r.key === ref.key);
     if (at >= 0) this.order.splice(at, 1);
@@ -245,6 +257,7 @@ export class Kernel {
     await this.admitting;
     for (const waiter of this.waiting.values()) waiter.reject(new Closed());
     this.waiting.clear();
+    while (this.flying.size > 0) await Promise.allSettled([...this.flying]);
     await this.harness.close(BACKGROUND_CONTEXT).catch(() => {});
     try {
       this.lock.exec("ROLLBACK");
@@ -272,12 +285,14 @@ function makeTask(kernel: () => Kernel, host: KernelHost, retryMs: number) {
         const ref = task.input;
         const k = kernel();
         let ended = false;
+        let land = () => {};
         try {
           if (!host.pending(ref)) {
             k.dispatched(ref);
             return void (await finish(runtime, context));
           }
           await k.turn(ref);
+          land = k.fly();
           let sent: boolean;
           const begun = host.begin(ref);
           if (begun !== "run") {
@@ -299,8 +314,12 @@ function makeTask(kernel: () => Kernel, host: KernelHost, retryMs: number) {
           if (err instanceof Closed) return;
           k.fail(err instanceof Error ? err : new Error(String(err)));
         }
-        if (ended) return void (await finish(runtime, context));
-        await later(runtime, context);
+        try {
+          if (ended) return void (await finish(runtime, context));
+          await later(runtime, context);
+        } finally {
+          land();
+        }
       },
     },
     abort: async (_task, runtime, context) => {

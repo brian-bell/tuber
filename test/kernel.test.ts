@@ -18,6 +18,7 @@ import { parseSpec } from "../src/model/providers.js";
 import { kernelLine, statusReport } from "../src/status.js";
 import { loadConfig } from "../src/config.js";
 import { FakeChat, Library, OWNER } from "./fakes.js";
+import { Trace, withTrace } from "../src/receipt.js";
 import { says } from "./models.js";
 
 // Intent: the captain's ask in TUBE-139's approved plan, part durable-intake: "a message Telegram delivered is answered once even when the
@@ -41,13 +42,28 @@ async function until(check: () => boolean, what: string, ms = 20_000): Promise<v
 
 // A test that fails while a process still runs must not leave it behind.
 const started = new Set<ChildProcess>();
+const readiness = new WeakMap<ChildProcess, Promise<void>>();
+const ready = (child: ChildProcess) => readiness.get(child)!;
+
+// The ledger of a state folder a child is using, read from outside; the rows an update left in it show how far the child got.
+const savedRows = (dir: string): number => {
+  const store = Ledger.open(dir);
+  try {
+    return store.pendingUpdates("7001").length;
+  } finally {
+    store.close();
+  }
+};
 after(() => {
   for (const child of started) child.kill("SIGKILL");
 });
 
 function start(dir: string, mode: "hang" | "answer" | "stuck" | "die-at-intake"): ChildProcess {
-  const child = spawn(process.execPath, [CHILD, dir, mode], { stdio: ["ignore", "ignore", "inherit"] });
+  const child = spawn(process.execPath, [CHILD, dir, mode], { stdio: ["ignore", "pipe", "inherit"] });
   started.add(child);
+  // The child says "ready" once its kernel is open, its saved updates resumed and it has first asked Telegram for more.
+  let said = "";
+  readiness.set(child, new Promise<void>((resolve) => child.stdout!.on("data", (chunk) => { said += String(chunk); if (said.includes("ready")) resolve(); })));
   child.once("error", (err) => assert.fail(String(err)));
   return child;
 }
@@ -63,6 +79,7 @@ async function kill(child: ChildProcess): Promise<void> {
 async function stopCleanly(child: ChildProcess): Promise<void> {
   child.kill("SIGTERM");
   await exited(child);
+  assert.equal(child.exitCode, 0, "the child ended by itself, having finished what it was running");
 }
 
 function deliver(dir: string, texts: string[]): void {
@@ -84,8 +101,7 @@ test("plan check 1: an update whose process was killed before its reply is answe
   await stopCleanly(second);
 
   const third = start(dir, "answer");
-  await until(() => lines(dir, "calls.log").length > 0, "the third start");
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await ready(third);
   await stopCleanly(third);
   assert.equal(lines(dir, "sent.log").length, 1);
 });
@@ -108,7 +124,7 @@ test("plan check 3: a model turn cut off twice sends the owner one line and make
   assert.equal(lines(dir, "calls.log").length, 2);
 
   const fourth = start(dir, "answer");
-  await new Promise((resolve) => setTimeout(resolve, 700));
+  await ready(fourth);
   await stopCleanly(fourth);
   assert.equal(lines(dir, "sent.log").length, 1);
   assert.equal(lines(dir, "calls.log").length, 2);
@@ -131,7 +147,7 @@ for (const [text, what] of [["sweep failed", "the sweep of failed readings"]] as
     assert.equal(lines(dir, "calls.log").length, 1);
 
     const third = start(dir, "answer");
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    await ready(third);
     await stopCleanly(third);
     assert.equal(lines(dir, "sent.log").length, 1);
     assert.equal(lines(dir, "calls.log").length, 1);
@@ -145,8 +161,8 @@ test("/routine run cut off before its acknowledgement is not run again: no brief
   const update = chat.says("/routine run stretch");
   store.admitUpdate("7001", "telegram_offset:7001", update.update_id, JSON.stringify(update));
   // What the killed process left: the routine's run had begun, and nothing says it finished.
-  assert.equal(store.effectMarked("7001", update.update_id), false);
-  store.markEffect("7001", update.update_id);
+  assert.equal(store.effectMarked("7001", update.update_id), undefined);
+  store.markEffect("7001", update.update_id, "a routine run");
   store.close();
   const seed = await Kernel.open(dir, quiet());
   await seed.admit({ key: `telegram:7001:${update.update_id}`, id: update.update_id });
@@ -676,8 +692,7 @@ test("a routine run still waiting in the queue when the process is killed runs n
   const dir = folder();
   deliver(dir, ["msg-1 hello", "/routine run stretch"]);
   const first = start(dir, "hang");
-  await until(() => lines(dir, "calls.log").length === 1, "the first update's model call");
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await until(() => lines(dir, "calls.log").length === 1 && savedRows(dir) === 2, "the first update's model call and the routine saved behind it");
   await kill(first);
   assert.deepEqual(lines(dir, "calls.log"), ["call msg-1"]);
 
@@ -694,8 +709,7 @@ test("a kill after the model answered and before Telegram took the reply is no c
   deliver(dir, ["msg-1 hello"]);
   for (let round = 1; round <= 2; round++) {
     const stuck = start(dir, "stuck");
-    await until(() => lines(dir, "calls.log").length === round, "the model's answer");
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await until(() => lines(dir, "calls.log").length === round && lines(dir, "attempts.log").length === round, "the model's answer and Telegram's first send attempt");
     await kill(stuck);
   }
   const last = start(dir, "answer");
@@ -759,7 +773,7 @@ test("a routine run keeps its update's row, and the mark that it started, until 
     await until(() => chat.sent.some((m) => /Running the Stretch routine/.test(m.text)) && calls() === 1, "the acknowledgement and the model call");
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(store.pendingUpdates("7001").length, 1);
-    assert.equal(store.effectMarked("7001", store.pendingUpdates("7001")[0]!.id), true);
+    assert.equal(store.effectMarked("7001", store.pendingUpdates("7001")[0]!.id), "a routine run");
     release();
     await until(() => store.pendingUpdates("7001").length === 0, "the row to be removed once the briefing ended");
   } finally {
@@ -809,14 +823,91 @@ test("a stop while one update is being answered and another waits behind it fini
   } finally {
     release();
   }
-  await Promise.race([listening, new Promise((_, reject) => setTimeout(() => reject(new Error("the stop did not finish")), 10_000))]);
+  await Promise.race([listening, new Promise((_, reject) => setTimeout(() => reject(new Error("the stop did not finish")), 10_000).unref())]);
   assert.equal(chat.sent.length, 2);
   assert.deepEqual(store.pendingUpdates("7001"), []);
   store.close();
-  // A task the stop left unended has no row, so the next start only ends it: nothing is answered again.
-  const reopened = await Kernel.open(dir, quiet());
-  await reopened.resume();
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  // What the stop left in the kernel's file, read before anything resumes it: no task is waiting to run or to end.
+  const reopened = await Kernel.open(dir, quiet({ pending: () => assert.fail("a task was resumed") }));
   assert.deepEqual(await reopened.live(), []);
   await reopened.close();
+});
+
+const stretch = { name: "stretch", title: "Stretch", days: [1, 2, 3, 4, 5, 6, 7], time: "07:00", enabled: true, prompt: "Remind me to stretch", scope: "Remind me to stretch", created: "2026-12-01", sources: [] };
+
+// Intent: the review's finding confirmed-routine-not-marked: a routine reaches its effect through one boundary, whichever way it was asked for.
+test("a routine run marks the update it runs under, whether a slash command or a typed yes reached it", async () => {
+  const dir = folder();
+  const { bot, store } = inProcess(dir, () => []);
+  store.saveBriefing(stretch);
+  const chat = new FakeChat();
+  const update = chat.says("yes");
+  store.admitUpdate("7001", "telegram_offset:7001", update.update_id, JSON.stringify(update));
+  assert.equal(store.effectMarked("7001", update.update_id), undefined);
+  const briefings = (bot as unknown as { briefings: { run(name: string): Promise<string> } }).briefings;
+  await withTrace(new Trace(update.update_id), () => briefings.run("stretch"));
+  assert.equal(store.effectMarked("7001", update.update_id), "a routine run");
+  store.close();
+});
+
+// Intent: the review's finding uncertain-background-completion: the briefing is the result, and its loss is a loss of the answer.
+test("a routine whose Running line Telegram accepted and whose briefing it refused gets the briefing sent again, without running the routine again", async () => {
+  const dir = folder();
+  const { bot, chat, store, calls } = inProcess(dir, (c) => [[c.says("/routine run stretch")]], "Stand up.", { retryMs: 50 });
+  store.saveBriefing(stretch);
+  // The Running line is accepted; the briefing and the failure line that follows it are refused.
+  let sends = 0;
+  const send = chat.sendMessage.bind(chat);
+  chat.sendMessage = async (chatId, text, options) => {
+    if (++sends === 2 || sends === 3) throw new Error("Telegram is down");
+    return send(chatId, text, options);
+  };
+  await listenUntil(bot, chat, 2);
+  assert.match(chat.sent[0]!.text, /Running the Stretch routine/);
+  assert.match(chat.sent[1]!.text, /Stand up\./);
+  assert.equal(calls(), 1);
+  assert.deepEqual(store.pendingUpdates("7001"), []);
+  store.close();
+});
+
+// Intent: the review's finding resend-without-continuation: an acknowledgement is never sent again alone, as the work it promised may not run.
+test("an acknowledgement and everything after it refused is sent again only as a request to ask again", async () => {
+  const dir = folder();
+  const { bot, chat, store } = inProcess(dir, (c) => [[c.says("/routine run stretch")]], "Stand up.", { retryMs: 50 });
+  store.saveBriefing(stretch);
+  let sends = 0;
+  const send = chat.sendMessage.bind(chat);
+  chat.sendMessage = async (chatId, text, options) => {
+    if (++sends <= 4) throw new Error("Telegram is down");
+    return send(chatId, text, options);
+  };
+  await listenUntil(bot, chat, 1);
+  assert.equal(chat.sent.length, 1);
+  assert.match(chat.sent[0]!.text, /Send your message again/);
+  assert.ok(!/Running the Stretch/.test(chat.sent[0]!.text));
+  store.close();
+});
+
+// Intent: the review's finding effect-write-swallowed.
+test("a ledger that cannot record that a command started is a storage error: the command does not run and the row stays", async () => {
+  const dir = folder();
+  const failures: string[] = [];
+  const { bot, store, calls } = inProcess(dir, (c) => [[c.says("/routine run stretch")]], "Stand up.", {}, (err) => failures.push(err.message));
+  store.saveBriefing(stretch);
+  store.markEffect = () => {
+    throw new Error("disk is full");
+  };
+  const stop = new AbortController();
+  await bot.openKernel();
+  const listening = bot.listen(stop.signal);
+  try {
+    await until(() => failures.length > 0, "the storage error", 5_000);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(calls(), 0);
+    assert.equal(store.pendingUpdates("7001").length, 1);
+  } finally {
+    stop.abort();
+    await listening;
+    store.close();
+  }
 });

@@ -105,7 +105,7 @@ export class Ledger {
       ${CHAT_SCHEMA}
       CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
       CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL, routine INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS pending_updates (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, turn_open INTEGER NOT NULL DEFAULT 0, cuts INTEGER NOT NULL DEFAULT 0, effect_started INTEGER NOT NULL DEFAULT 0, unsent TEXT, PRIMARY KEY (bot, update_id));
+      CREATE TABLE IF NOT EXISTS pending_updates (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, turn_open INTEGER NOT NULL DEFAULT 0, cuts INTEGER NOT NULL DEFAULT 0, effect TEXT, unsent TEXT, PRIMARY KEY (bot, update_id));
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
     // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat
@@ -194,14 +194,14 @@ export class Ledger {
   }
 
   // A command that cannot safely run twice (a briefing sent, a sweep) reaches its effect.
-  markEffect(bot: string, updateId: number): void {
-    this.db.prepare("UPDATE pending_updates SET effect_started = 1 WHERE bot = ? AND update_id = ?").run(bot, updateId);
+  markEffect(bot: string, updateId: number, label: string): void {
+    this.db.prepare("UPDATE pending_updates SET effect = ? WHERE bot = ? AND update_id = ?").run(label, bot, updateId);
   }
 
-  // True when an earlier run of the update reached its effect, so whether it finished is unknown.
-  effectMarked(bot: string, updateId: number): boolean {
-    const row = this.db.prepare("SELECT effect_started AS started FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
-    return row !== undefined && Number(row.started) === 1;
+  // What an earlier run of the update started, when it reached an effect, so whether it finished is unknown.
+  effectMarked(bot: string, updateId: number): string | undefined {
+    const row = this.db.prepare("SELECT effect FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
+    return row && row.effect !== null ? String(row.effect) : undefined;
   }
 
   // The model turn of the run has ended, so a later run of the update is not one a restart cut off.

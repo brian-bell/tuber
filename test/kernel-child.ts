@@ -40,7 +40,10 @@ const stop = new AbortController();
 const send = chat.sendMessage.bind(chat);
 chat.sendMessage = async (chatId, text, options) => {
   // "stuck": the model answers but Telegram never accepts the reply, so a kill lands between the provider's answer and the reply.
-  if (mode === "stuck") return new Promise<never>(() => {});
+  if (mode === "stuck") {
+    appendFileSync(join(dir, "attempts.log"), "attempt\n");
+    return new Promise<never>(() => {});
+  }
   appendFileSync(join(dir, "sent.log"), `${text.replace(/\n/g, " ")}\n`);
   return send(chatId, text, options);
 };
