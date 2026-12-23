@@ -754,7 +754,7 @@ test("a refused delete question is sent again only as a request to ask again, an
   const texts = chat.sent.map((m) => m.text);
   assert.equal(texts.filter((t) => /Delete \[/.test(t)).length, 1);
   assert.match(texts.find((t) => /Delete \[/.test(t))!, /rd_bbb/);
-  assert.ok(texts.some((t) => /Send your message again/.test(t)));
+  assert.ok(texts.some((t) => /Send it again/.test(t)));
   assert.deepEqual(library.deleted, []);
   store.close();
 });
@@ -864,7 +864,7 @@ test("a routine whose Running line Telegram accepted and whose briefing it refus
   };
   await listenUntil(bot, chat, 2);
   assert.match(chat.sent[0]!.text, /Running the Stretch routine/);
-  assert.match(chat.sent[1]!.text, /ran, but I could not send you its result/);
+  assert.match(chat.sent[1]!.text, /could not confirm that the result of this routine request reached you/);
   assert.ok(!chat.sent.some((m) => /Stand up/.test(m.text)));
   assert.equal(calls(), 1);
   assert.deepEqual(store.pendingUpdates("7001"), []);
@@ -884,8 +884,34 @@ test("a routine whose Running line, briefing and failure line are all refused st
   };
   await listenUntil(bot, chat, 1);
   assert.equal(chat.sent.length, 1);
-  assert.match(chat.sent[0]!.text, /ran, but I could not send you its result/);
+  assert.match(chat.sent[0]!.text, /could not confirm that the result of this routine request reached you/);
   assert.ok(!/Running the Stretch/.test(chat.sent[0]!.text));
+  store.close();
+});
+
+// Intent: the review's finding routine-resend-bypasses-finalization: a routine that runs inside its command (saved sources, or no background)
+// has its briefing sent from inside the run, so a refused one is never sent again from the row, where it would skip the routine's own record.
+test("a routine run inside its command whose briefing and acknowledgement Telegram refused is reported as unconfirmed, and the briefing is not sent again", async () => {
+  const dir = folder();
+  let asked = 0;
+  const { bot, chat, store, calls } = inProcess(dir, (c) => {
+    const update = c.says("/routine run stretch");
+    asked = update.update_id;
+    return [[update]];
+  }, "Stand up.", { retryMs: 50 });
+  store.saveBriefing(stretch);
+  (bot as unknown as { briefings: { deps: { background?: unknown } } }).briefings.deps.background = undefined;
+  let sends = 0;
+  const send = chat.sendMessage.bind(chat);
+  chat.sendMessage = async (chatId, text, options) => {
+    if (++sends <= 2) throw new Error("Telegram is down");
+    return send(chatId, text, options);
+  };
+  await listenUntil(bot, chat, 1);
+  assert.match(chat.sent[0]!.text, /could not confirm that the result of this routine request reached you/);
+  assert.ok(!/Stand up/.test(chat.sent[0]!.text));
+  assert.equal(calls(), 1);
+  assert.equal(chat.sent[0]!.replyTo, asked);
   store.close();
 });
 
@@ -925,7 +951,7 @@ test("a 30-day acknowledgement Telegram refused starts no lookup and is sent aga
     return send(chatId, text, options);
   };
   await listenUntil(bot, chat, 1);
-  assert.match(chat.sent[0]!.text, /Send your message again/);
+  assert.match(chat.sent[0]!.text, /Send it again/);
   assert.ok(!/Researching the last 30 days/.test(chat.sent[0]!.text));
   store.close();
 });

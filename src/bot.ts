@@ -220,7 +220,7 @@ export class Bot {
         void held.finally(() => this.running.delete(held));
       },
       effect: () => this.effect("a routine run"),
-      result: (delivered) => currentTrace()?.result(delivered),
+      result: (delivered) => { const trace = currentTrace(); if (trace && (delivered !== undefined || trace.unsent)) trace.result(delivered ?? false); },
       gate: this.changes,
       scope: (chatId) => briefingScope(config, ledger, chatId),
     });
@@ -459,13 +459,16 @@ export class Bot {
     ledger.turnEnded(this.botId, ref.id);
     // Sent again as they were: a result. Never as they were: a question (a yes would answer whichever is open by then) or an acknowledgement of
     // work that went on after it, which a restart may have stopped.
-    const neutral = (reply: Unsent): Unsent => ({ chatId: reply.chatId, text: ASK_AGAIN });
+    // Both lines are sent as a reply to the owner's own message, since they may arrive after newer ones and must say which to ask again.
+    const original = this.savedUpdate(ref)?.message?.message_id;
+    const aside = (chatId: number, text: string): Unsent => ({ chatId, text, options: { plain: true, ...(original !== undefined ? { replyTo: original } : {}) } });
+    const neutral = (reply: Unsent): Unsent => aside(reply.chatId, ASK_AGAIN);
     // A routine's result is told apart from its "Running" line: its briefing is never sent again as it was (it would skip the routine's own record
     // of what it sent), so a lost result is replaced by a line that says so.
     const chatId = this.savedUpdate(ref)?.message?.chat.id;
     const lost =
       trace.resultDelivered !== undefined
-        ? trace.resultDelivered || chatId === undefined ? [] : [{ chatId, text: RESULT_LOST }]
+        ? trace.resultDelivered || chatId === undefined ? [] : [aside(chatId, RESULT_LOST)]
         : trace.unsent ? trace.replies.map((reply) => (trace.questioned || trace.continued ? neutral(reply) : reply)) : [];
     if (lost.length > 0) ledger.keepUnsent(this.botId, ref.id, JSON.stringify(lost));
     return lost.length === 0;
@@ -1400,9 +1403,9 @@ function savedForm(update: TelegramUpdate): TelegramUpdate {
   };
 }
 
-const ASK_AGAIN = "My answer to your last message did not reach you, and it is not one I can send again as it was. Send your message again if you still want it.";
+const ASK_AGAIN = "I could not confirm that my answer to this message reached you, and it is not one I can send again as it was. Send it again if you still want it.";
 
-const RESULT_LOST = "Your routine ran, but I could not send you its result. Check its last run with /brief, and send the command again if you want another run.";
+const RESULT_LOST = "I could not confirm that the result of this routine request reached you. Check the routine's last run with /brief, and send the command again if you want another run.";
 
 const isTyped = (message: TelegramMessage): boolean => message.forward_origin === undefined && message.forward_date === undefined && message.via_bot === undefined;
 
