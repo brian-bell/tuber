@@ -20,7 +20,10 @@ TimeoutStopSec=60
 # The guest's 2 GiB and the emulator's own.
 MemoryMax=3G
 MemorySwapMax=0
-TasksMax=64
+# The check service's node process and qemu's vCPU, I/O and helper threads count together:
+# about 40 on a quiet start, more while the guest boots and runs its tests. A fork the
+# controller refuses ends qemu ("the guest did not stop cleanly").
+TasksMax=160
 LimitCORE=0
 
 # An empty root holding only what node and qemu need, the prepared image, and the
