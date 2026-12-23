@@ -27,7 +27,21 @@ export interface ResearchDeps {
   progress?: (query: string, searchNumber: number) => Promise<void>;
   // Characters the answer may take when it must go out as one message; absent, it is whole.
   room?: number;
+  // What an earlier run of the same lookup, cut off by a restart, left: its limits count across both runs.
+  resume?: Progress;
+  // Called as the run goes (after each search, and as pages and reader calls are used) with what code wrote of it, so a restart can pick it up.
+  checkpoint?: (progress: Progress) => void;
 }
+
+// A lookup's progress as code wrote it: counts, and the query and links of each search. Never a passage, a page's text or a reader's words.
+export interface Progress {
+  searches: number;
+  pages: number;
+  reads: number;
+  found: { query: string; urls: string[] }[];
+}
+
+export const NO_PROGRESS: Progress = { searches: 0, pages: 0, reads: 0, found: [] };
 
 export interface Request {
   text: string;
@@ -201,11 +215,21 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   const requestedNow = asksForNow(request.question ?? request.text);
   const requestedForecast = asksForForecast(request.question ?? request.text);
   const subject = request.subject ?? (follows ? request.topic! : query);
-  let searches = 0;
+  const prior = deps.resume ?? NO_PROGRESS;
+  const progress: Progress = { searches: prior.searches, pages: prior.pages, reads: prior.reads, found: [...prior.found] };
+  const save = () => deps.checkpoint?.(progress);
+  // The searches an earlier run made are counted already and are not made again: their links are used as they were.
+  const replay = new Map(prior.found.map((one) => [one.query, one.urls]));
+  let searches = prior.searches;
   let stopped: Ended["result"] = "search_failed";
   const answerLimit = (freeAt: number | undefined, why?: string) => `${why ? `I did not look that up: ${why}` : `I have used all ${RESEARCH_LIMITS.searchesPerWindow} searches for this month, so I did not look that up`}${freeAt ? `; the next one is free after ${stamp(freeAt)}` : ""}.`;
 
   const run = async (q: string, via: AbortSignal = signal): Promise<SearchResult[] | { stop: string }> => {
+    const kept = replay.get(q);
+    if (kept) {
+      replay.delete(q);
+      return usable(kept.map((url) => ({ url })));
+    }
     if (searches >= RESEARCH_LIMITS.searchesPerTurn || q.length > MAX_QUERY_CHARS || q.trim().split(/\s+/).length > MAX_QUERY_WORDS) return { stop: "" };
     const taken = deps.reserve();
     if (!taken.ok) {
@@ -213,9 +237,14 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
       return { stop: answerLimit(taken.freeAt, taken.why) };
     }
     searches++;
+    progress.searches = searches;
+    save();
     await deps.progress?.(q, searches).catch(() => {});
     try {
-      return usable(await deps.search(q, via));
+      const results = usable(await deps.search(q, via));
+      progress.found.push({ query: q, urls: results.map((result) => result.url) });
+      save();
+      return results;
     } catch (err) {
       if (signal.aborted) throw err;
       if (via !== signal && via.aborted) return { stop: "" };
@@ -246,6 +275,8 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   const tried = new Set<string>();
   const openTogether = async (list: SearchResult[]) => {
     for (const result of list) tried.add(result.url);
+    progress.pages = prior.pages + tried.size;
+    save();
     const settled = await Promise.all(
       list.map(async (result): Promise<Awaited<ReturnType<typeof openPage>>> => {
         // A page opened late in the turn gets only the time left before the optional steps are cut, never more than its own limit.
@@ -277,6 +308,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     let failed = 0;
     for (let at = 0; at < list.length; at += RESEARCH_LIMITS.pagesAtOnce) {
       // The turn's first pages open even after a search used up the time: they get the last of it, and the answer has its sources.
+      if (prior.pages + tried.size >= RESEARCH_LIMITS.fetchesPerTurn) break;
       if (remaining() === 0 && tried.size > 0) {
         note.push("I ran out of time before opening every page I had picked.");
         break;
@@ -286,6 +318,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
     return failed;
   };
   const firstRoundCap = Math.min(3, RESEARCH_LIMITS.fetchesPerTurn);
+  const pagesLeft = () => RESEARCH_LIMITS.fetchesPerTurn - prior.pages - tried.size;
   const failedFirst = await openBatch(ranked.slice(0, Math.min(2, firstRoundCap)));
   if (failedFirst > 0 && query && searches < RESEARCH_LIMITS.searchesPerTurn) {
     const soft = optionalSignal();
@@ -304,12 +337,15 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
 
   let read: Read | undefined;
   if (deps.read && opened.length > 0) {
-    for (let round = 0; round < 3 && remaining() > 0; round++) {
+    for (let round = prior.reads; round < 3 && remaining() > 0; round++) {
       const candidates = availableLinks(opened, tried);
       const list = numberedLinks(candidates);
       const budget = Math.max(0, RESEARCH_LIMITS.evidenceBytes - Buffer.byteLength(list, "utf8") - 20);
       const evidence = buildEvidence(question, opened, done, budget, requestedNow);
       const soft = optionalSignal();
+      // Counted before the call, so a call a restart cut off still uses one of the three.
+      progress.reads = round + 1;
+      save();
       try {
         const raw = parseReaderOutput(await deps.read(`${evidence.text}\nLinks:\n${list}`, soft));
         read = verifyReading(raw, evidence, requestedNow, requestedForecast);
@@ -321,7 +357,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
           if (!("stop" in more)) next = rank(more).map((result) => result.url).filter((url) => !tried.has(url));
           else if (more.stop) note.push(more.stop);
         }
-        next = next.slice(0, Math.min(round === 0 ? 3 : 2, RESEARCH_LIMITS.fetchesPerTurn - tried.size));
+        next = next.slice(0, Math.min(round === 0 ? 3 : 2, pagesLeft()));
         if (!next.length) break;
         await openBatch(next.map((url) => ({ url })));
       } catch (err) {

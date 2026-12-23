@@ -108,6 +108,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
       CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL, routine INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS pending_updates (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, turn_open INTEGER NOT NULL DEFAULT 0, cuts INTEGER NOT NULL DEFAULT 0, effect TEXT, unsent TEXT, PRIMARY KEY (bot, update_id));
+      CREATE TABLE IF NOT EXISTS pending_lookups (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, runs INTEGER NOT NULL DEFAULT 0, checkpoint TEXT, PRIMARY KEY (bot, update_id));
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
     // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat
@@ -240,6 +241,40 @@ export class Ledger {
 
   deleteUpdate(bot: string, updateId: number): void {
     this.db.prepare("DELETE FROM pending_updates WHERE bot = ? AND update_id = ?").run(bot, updateId);
+  }
+
+  // Part durable-lookups of TUBE-139: a web or 30-day lookup in flight. `body` holds what the run needs again (the question, its fixed
+  // choices and the conversation it began in) and `checkpoint` only what code wrote of its progress; both stay here, never in the
+  // kernel's file, and both go when the lookup ends. One row per update, because an update starts at most one lookup.
+  saveLookup(bot: string, updateId: number, body: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO pending_lookups (bot, update_id, body) VALUES (?, ?, ?)").run(bot, updateId, body);
+  }
+
+  lookupRow(bot: string, updateId: number): { body: string; checkpoint: string | undefined } | undefined {
+    const row = this.db.prepare("SELECT body, checkpoint FROM pending_lookups WHERE bot = ? AND update_id = ?").get(bot, updateId);
+    return row ? { body: String(row.body), checkpoint: row.checkpoint === null ? undefined : String(row.checkpoint) } : undefined;
+  }
+
+  // A run of the lookup starts: returns how many runs began before it, none of which ended it. A run that ended it deleted the row.
+  beginLookupRun(bot: string, updateId: number): number {
+    const row = this.db.prepare("UPDATE pending_lookups SET runs = runs + 1 WHERE bot = ? AND update_id = ? RETURNING runs").get(bot, updateId);
+    return row ? Number(row.runs) - 1 : 0;
+  }
+
+  checkpointLookup(bot: string, updateId: number, checkpoint: string): void {
+    this.db.prepare("UPDATE pending_lookups SET checkpoint = ? WHERE bot = ? AND update_id = ?").run(checkpoint, bot, updateId);
+  }
+
+  pendingLookups(bot: string): number[] {
+    return this.db.prepare("SELECT update_id FROM pending_lookups WHERE bot = ? ORDER BY update_id").all(bot).map((row) => Number(row.update_id));
+  }
+
+  deleteLookup(bot: string, updateId: number): void {
+    this.db.prepare("DELETE FROM pending_lookups WHERE bot = ? AND update_id = ?").run(bot, updateId);
+  }
+
+  deleteLookups(bot: string): void {
+    this.db.prepare("DELETE FROM pending_lookups WHERE bot = ?").run(bot);
   }
 
   // One statement, so the bot and a command beside it cannot both take the last
