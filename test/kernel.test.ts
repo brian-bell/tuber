@@ -791,3 +791,32 @@ test("an error writing the saved update is a storage error: the process is told 
     store.close();
   }
 });
+
+// Intent: the review's finding required-scenario-boundaries: bot-level shutdown with work in flight and another update behind it.
+test("a stop while one update is being answered and another waits behind it finishes both, and the kernel then holds nothing", async () => {
+  const dir = folder();
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  const { bot, chat, store, calls } = inProcess(dir, (c) => [[c.says("msg-1 first"), c.says("msg-2 second")]], "pong", {}, undefined, hold);
+  const stop = new AbortController();
+  await bot.openKernel();
+  const listening = bot.listen(stop.signal);
+  try {
+    await until(() => calls() === 1, "the first update's model call");
+    stop.abort();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(chat.sent.length, 0);
+  } finally {
+    release();
+  }
+  await Promise.race([listening, new Promise((_, reject) => setTimeout(() => reject(new Error("the stop did not finish")), 10_000))]);
+  assert.equal(chat.sent.length, 2);
+  assert.deepEqual(store.pendingUpdates("7001"), []);
+  store.close();
+  // A task the stop left unended has no row, so the next start only ends it: nothing is answered again.
+  const reopened = await Kernel.open(dir, quiet());
+  await reopened.resume();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(await reopened.live(), []);
+  await reopened.close();
+});
