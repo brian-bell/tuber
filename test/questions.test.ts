@@ -296,6 +296,46 @@ test("a deletion question belongs to the library it was shown for", async () => 
   store.close();
 });
 
+test("a yes marks its update as having reached an effect before it deletes or changes anything", async () => {
+  const dir = folder();
+  const l = library();
+  (await life(dir, l, { updates: typed("/delete rd_essay") })).store.close();
+  const marks: unknown[] = [];
+  const mark = (store: Ledger) => marks.push(...store.database.prepare("SELECT effect FROM pending_updates").all().map((row) => row.effect));
+  (await life(dir, l, { at: T0 + MIN, firstMessage: 200, updates: typed("yes"), breakStore: (store) => { const del = l.deleteReading.bind(l); l.deleteReading = async (id) => { mark(store); return del(id); }; } })).store.close();
+  assert.deepEqual(marks, ["a deletion"]);
+
+  const second = folder();
+  (await life(second, l, { updates: typed("move Rust to 8am"), call: ["propose_routine_change", { action: "set_time", name: "rust", time: "8am" }] })).store.close();
+  marks.length = 0;
+  (await life(second, l, { at: T0 + MIN, firstMessage: 200, updates: typed("yes"), breakStore: (store) => { const save = store.saveBriefing.bind(store); store.saveBriefing = (def) => { mark(store); save(def); }; } })).store.close();
+  assert.deepEqual(marks, ["a routine change"]);
+});
+
+test("a question whose ten minutes passed while the bot was down, with no task left for it, loses its words when the bot starts", async () => {
+  const dir = folder();
+  const store = Ledger.open(dir);
+  store.askQuestion({ kind: "change", scope: botScope(), ref: "change:lost", details: JSON.stringify({ action: { kind: "run", name: "rust" } }), expires: T0 - MIN, askedBy: undefined });
+  store.close();
+  const reopened = await life(dir, library(), { at: T0 });
+  assert.deepEqual(reopened.store.questions().map((row) => row.details), ["{}"]);
+  reopened.store.close();
+});
+
+test("the ledger keeps a question its asking update asks again, and gives its claim only to the scope it was asked in", () => {
+  const store = Ledger.open(folder());
+  const ask = (ref: string, expires: number, scope = "7001:42:a") => store.askQuestion({ kind: "delete", scope, ref, details: '{"id":"rd_essay"}', expires, askedBy: 11 });
+  assert.equal(ask("delete:first", T0 + 10 * MIN).kept, false);
+  store.setQuestionMessage("delete", "7001:42:a", 5);
+  const again = ask("delete:second", T0 + 15 * MIN);
+  assert.deepEqual(again, { ref: "delete:first", expires: T0 + 10 * MIN, kept: true });
+
+  assert.equal(store.claimQuestion("delete", "7001:42:b", 13), undefined, "another scope cannot take it");
+  assert.equal(store.claimQuestion("delete", "7001:42:a", 11), undefined, "its asker cannot take it");
+  assert.equal(store.claimQuestion("delete", "7001:42:a", 12)?.ref, "delete:first", "the scope it was asked in still can");
+  store.close();
+});
+
 const rust = (store: Ledger) => store.briefings().find((def) => def.name === "rust")!;
 const revisionOf = (store: Ledger) => (JSON.parse(String(store.database.prepare("SELECT definition FROM briefings WHERE name = 'rust'").get()!.definition)) as { rev: string }).rev;
 
@@ -424,7 +464,9 @@ test("a replay of the update that asked a question Telegram accepted keeps that 
   const before = first.store.question("delete", deleteScope(dir))!;
   assert.notEqual(before.message, undefined);
   // The question was sent and noted; the last process died before the asking update was removed.
-  first.store.admitUpdate("7001", "telegram_offset:7001", ask!.update_id, JSON.stringify(ask));
+  // The cursor is already past it, so the saved copy is written as the intake wrote it, not through the cursor's check.
+  first.store.database.prepare("INSERT INTO pending_updates (bot, update_id, body) VALUES (?, ?, ?)").run("7001", ask!.update_id, JSON.stringify(ask));
+  assert.notEqual(first.store.database.prepare("SELECT asked_by FROM questions").get()!.asked_by, null, "the question knows which update asked it");
   first.store.close();
 
   const replayed = await life(dir, l, { at: T0 + MIN, firstMessage: 300 });
@@ -433,7 +475,14 @@ test("a replay of the update that asked a question Telegram accepted keeps that 
   assert.equal(after.expires, before.expires);
   assert.equal(after.message, before.message);
   assert.equal(after.details === "{}", false, "the asking update did not take its own question");
+  assert.equal(after.claimedBy, undefined);
+  assert.equal(replayed.chat.texts.filter((text) => /^Delete /.test(text)).length, 1, "the question is asked again as a reply, and it is the same question");
   replayed.store.close();
+
+  // And the yes typed to the first question still deletes.
+  const yes = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 400, updates: typed("yes") });
+  assert.deepEqual(l.deleted, ["rd_essay"]);
+  yes.store.close();
 });
 
 test("a failing question write is a storage error: the process is told to end and the update stays saved, not answered", async () => {
