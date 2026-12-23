@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MockLanguageModelV4 } from "ai/test";
+import { said, StandInModel } from "./models.js";
 import { Bot } from "../src/bot.js";
 import { asksForCurrent, asksToAct, asksForLookup } from "../src/chat/route.js";
 import { chatScope, reconcileChat } from "../src/chat/scope.js";
@@ -52,7 +52,7 @@ interface World {
   chat: FakeChat;
   store: Ledger;
   settings: ReturnType<typeof config>;
-  model: MockLanguageModelV4;
+  model: StandInModel;
   clock: { at: number };
   // What each stand-in was asked.
   searched: string[];
@@ -91,13 +91,13 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
   const reader: World["reader"] = { answer: () => JSON.stringify({ claims: [], conflicts: [] }) };
   const chooser: World["chooser"] = { seen: [] };
   const talk: World["talk"] = { answer: () => "Chat reply." };
-  const model = new MockLanguageModelV4({
-    doGenerate: async ({ prompt, abortSignal }) => {
+  const model = new StandInModel({
+    reply: async ({ prompt, signal }) => {
       const system = JSON.stringify(prompt[0]);
-      const sent = (prompt.at(-1)!.content as { text: string }[]).map((part) => part.text).join("");
+      const sent = said(prompt.at(-1)!);
       if (system.includes("numbered passages")) {
         readers.push(sent);
-        if (reader.hold) await ends(abortSignal!);
+        if (reader.hold) await ends(signal!);
         return says(reader.answer(sent));
       }
       if (system.includes("Decide whether a public web page")) {
@@ -106,7 +106,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
       }
       if (system.includes("chatting with one person")) return says(talk.answer(system));
       if (attempt.tool && prompt.at(-1)!.role !== "tool") return calls(attempt.tool, attempt.input ?? {});
-      return prompt.at(-1)!.role === "tool" ? says("Done.") : says("Tool route reply");
+      return prompt.at(-1)!.role === "toolResult" ? says("Done.") : says("Tool route reply");
     },
   });
   const ends = (signal: AbortSignal) =>
@@ -175,9 +175,9 @@ async function say(w: World, text: string, replyTo?: number): Promise<number> {
   return update.message!.message_id;
 }
 
-const toolFree = (w: World) => w.model.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("chatting with one person"));
+const toolFree = (w: World) => w.model.asked.filter((call) => JSON.stringify(call.prompt[0]).includes("chatting with one person"));
 const READING_ONLY = ["get_reading", "list_inbox", "get_inbox_item", "get_diagnostics", "status", "latest_version", "release_notes", "advisories"];
-const toolCalls = (w: World) => w.model.doGenerateCalls.filter((call) => call.tools?.length);
+const toolCalls = (w: World) => w.model.asked.filter((call) => call.tools?.length);
 
 // Intent: TUBE-90 routes a web-better typed question through an isolated chooser, preserves privacy and leaves chat responsive.
 test("a chooser-selected question gets a cited answer without carrying earlier chat", async () => {
@@ -1094,7 +1094,7 @@ test("metadata mode reads no page with a model: the links are code's, checked an
   await w.bot.idle();
 
   assert.equal(w.readers.length, 0);
-  for (const call of w.model.doGenerateCalls) assert.doesNotMatch(JSON.stringify(call.prompt), /National Weather Service|44°F/);
+  for (const call of w.model.asked) assert.doesNotMatch(JSON.stringify(call.prompt), /National Weather Service|44°F/);
   const text = w.chat.texts.at(-1)!;
   assert.match(text, /^These pages opened and are public\. No model read them and I am not stating an answer from them:/);
   assert.match(text, /\[1\] National Weather Service \(forecast\.weather\.gov; no publication date found; retrieved Dec 18, 3:00 PM ET\)/);
@@ -1644,7 +1644,7 @@ test("a stable explanation stays with the chat while a question about a place's 
     assert.equal(w.searched.length > 0, searched, text);
     // Never the model that has tools, and the chat model answers exactly when nothing was searched.
     assert.equal(toolCalls(w).length, 0, text);
-    const chatted = w.model.doGenerateCalls.filter((call) => JSON.stringify(call.prompt[0]).includes("chatting with one person")).length;
+    const chatted = w.model.asked.filter((call) => JSON.stringify(call.prompt[0]).includes("chatting with one person")).length;
     assert.equal(chatted, searched ? 0 : 1, text);
   }
 });
@@ -1846,7 +1846,7 @@ test("an explanation of a briefing is a conversation with no acting tool, and a 
     await say(w, text);
     await w.bot.idle();
     assert.equal(toolCalls(w).length, 0, text);
-    assert.ok(w.model.doGenerateCalls.length > 0, text);
+    assert.ok(w.model.asked.length > 0, text);
   }
   assert.equal(asksToAct("Start by explaining the Rust briefing now", ["rust"]), false);
   assert.equal(asksToAct("Start to summarize rust every day", ["rust"]), false);

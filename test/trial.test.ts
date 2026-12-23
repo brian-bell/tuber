@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { generateText } from "ai";
+import { ask as askModel } from "../src/model/call.js";
 import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
@@ -13,6 +13,7 @@ import { Ledger } from "../src/ledger.js";
 import { checkKey } from "../src/model/checks.js";
 import { createModel, parseSpec } from "../src/model/providers.js";
 import { TRIAL_LIMIT, trialFetch } from "../src/trial.js";
+import { refusal } from "./gateway.js";
 import { config, FakeChat, ledger, Library, OWNER } from "./fakes.js";
 
 // Intent: the owner's ruling of 2026-12 on the live check: it is prepared with an
@@ -62,8 +63,7 @@ for (const [name, count] of Object.entries(TRIAL_COUNT)) {
     };
     const keyed = config();
     const ask = (store: Ledger) => {
-      const { model } = createModel(keyed, other, trialFetch(store, true, other.id, send));
-      return generateText({ model, prompt: "is my library connected?", maxOutputTokens: 1_000, maxRetries: 0 });
+      return askModel(createModel(keyed, other, trialFetch(store, true, other.id, send)), { content: "is my library connected?", maxTokens: 1_000 });
     };
     const open = spent(0);
 
@@ -80,9 +80,9 @@ for (const [name, count] of Object.entries(TRIAL_COUNT)) {
 test("a model the trial has no price for is not sent to", async () => {
   const other = parseSpec("anthropic/claude-fable-5.2")!;
   let sent = 0;
-  const { model } = createModel(config(), other, trialFetch(spent(0), true, other.id, async () => ((sent += 1), refused())));
+  const model = createModel(config(), other, trialFetch(spent(0), true, other.id, async () => ((sent += 1), refused())));
 
-  await assert.rejects(generateText({ model, prompt: "hello", maxOutputTokens: 1_000, maxRetries: 0 }), /no price/);
+  await assert.rejects(askModel(model, { content: "hello", maxTokens: 1_000 }), /no price/);
   assert.equal(sent, 0);
 });
 

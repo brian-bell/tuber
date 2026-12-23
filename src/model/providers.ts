@@ -1,5 +1,5 @@
-import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import type { LanguageModel } from "ai";
+import { createModels, createProvider, type Api, type AssistantMessageEventStream, type Model as PiModel, type Models, type SimpleStreamOptions, type StreamOptions } from "@earendil-works/pi-ai";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import type { Config } from "../config.js";
 
 // A provider is the company that makes the model: the part of a Cloudflare catalog id before
@@ -77,8 +77,23 @@ export function hasKey(config: Config): boolean {
   return Boolean(accountId && token);
 }
 
+// What a caller holds: pi's registry with Tuber's one provider in it, and the definition of the model
+// it asks. A caller that needs a different output limit asks for a copy of the client with that limit.
+export interface ModelClient {
+  models: Models;
+  definition: PiModel<Api>;
+  capped(maxTokens: number): ModelClient;
+  // The same client, telling `watch` when each request starts and when its reply has ended or failed.
+  watched(watch: Watch): ModelClient;
+}
+
+export interface Watch {
+  start(): void;
+  end(): void;
+}
+
 export interface Model {
-  model: Exclude<LanguageModel, string>;
+  model: ModelClient;
   reasoning: "low";
 }
 
@@ -116,7 +131,8 @@ export function autoHeaders(checked: ModelSpec[], session: string): Record<strin
 }
 
 // Cloudflare may serve a request with a model that did not pass Tuber's check: a fallback, or a
-// retired model's successor. Its reply is not used, and the error says which model answered.
+// retired model's successor. The model is read from the response headers before any word of the reply
+// is read, and a refused reply is cancelled unread, so none of it reaches a caller or a file.
 function guardedFetch(hooks: AutoHooks, send: typeof fetch): typeof fetch {
   return async (input, init) => {
     const checked = hooks.checked();
@@ -135,17 +151,92 @@ function guardedFetch(hooks: AutoHooks, send: typeof fetch): typeof fetch {
   };
 }
 
+// What carries a request, as the check set sees it: a pass recorded through another client proves nothing
+// about a streamed reply through this one, so a change to any of these is a change to the check set.
+export const CLIENT = {
+  library: "@earendil-works/pi-ai 1.11.0",
+  api: "openai-completions",
+  streamed: true,
+  compat: { maxTokensField: "max_tokens", supportsReasoningEffort: true, supportsStore: false, supportsDeveloperRole: false },
+  thinking: "low",
+  attempts: 1,
+  removedHeaders: "x-stainless-",
+  userAgent: "tuber",
+} as const;
+
+// pi's client sends x-stainless headers and its own user agent; Tuber sends neither. Applied closest to
+// the network, so what a stand-in or the gateway sees is what leaves.
+function clientless(send: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const headers = new Headers(init?.headers);
+    for (const name of [...headers.keys()]) if (name.startsWith(CLIENT.removedHeaders)) headers.delete(name);
+    headers.set("user-agent", CLIENT.userAgent);
+    return send(input, { ...init, headers });
+  };
+}
+
+// The body fields pi's client sends for this provider are fixed by the model definition's compat: the
+// chat-completions client sends max_tokens and reasoning_effort, never store or the developer role.
+function definitionOf(id: string, baseUrl: string, maxTokens: number): PiModel<Api> {
+  return {
+    id,
+    name: id,
+    api: CLIENT.api,
+    provider: PROVIDER_ID,
+    baseUrl,
+    reasoning: true,
+    input: ["text", "image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 200_000,
+    maxTokens,
+    compat: { ...CLIENT.compat },
+  } as PiModel<Api>;
+}
+
+const PROVIDER_ID = "tuber";
+
+function clientFor(config: Config, spec: ModelSpec, send: typeof fetch, maxTokens: number, watch?: Watch): ModelClient {
+  const baseUrl = gatewayBaseUrl(config.cloudflare.accountId!);
+  const definition = definitionOf(spec.auto ? AUTO_MODEL : spec.id, baseUrl, maxTokens);
+  const headers = gatewayHeaders(config, spec);
+  const base = openAICompletionsApi();
+  // Every request is made once, through Tuber's fetch, with Tuber's headers over the caller's.
+  const rules = (options: StreamOptions | undefined) => ({
+    ...options,
+    maxRetries: CLIENT.attempts - 1,
+    fetch: send,
+    headers: { ...options?.headers, ...headers },
+  });
+  const models = createModels({ identity: { attribution: null, userAgent: { custom: CLIENT.userAgent } } });
+  models.setProvider(
+    createProvider({
+      id: PROVIDER_ID,
+      auth: { apiKey: { name: "gateway token", resolve: async () => ({ auth: { apiKey: config.cloudflare.token! } }) } },
+      models: [definition],
+      api: {
+        stream: (model, context, options) => watching(watch, base.stream(model, context, rules(options) as StreamOptions)),
+        streamSimple: (model, context, options) => watching(watch, base.streamSimple(model, context, rules(options) as SimpleStreamOptions)),
+      },
+    }),
+  );
+  return { models, definition, capped: (limit) => clientFor(config, spec, send, limit, watch), watched: (next) => clientFor(config, spec, send, maxTokens, next) };
+}
+
+function watching(watch: Watch | undefined, stream: AssistantMessageEventStream): AssistantMessageEventStream {
+  if (!watch) return stream;
+  watch.start();
+  void stream.result().then(watch.end, watch.end);
+  return stream;
+}
+
+// The output limit of a model definition when the caller sets none: the largest any call site uses.
+const DEFAULT_OUTPUT_TOKENS = 4_096;
+
 export function createModel(config: Config, spec: ModelSpec, fetchImpl?: typeof fetch, auto?: AutoHooks): Model {
   if (!hasKey(config)) throw new Error("no Cloudflare AI Gateway token is set");
   if (spec.auto && config.trial) throw new Error("Auto Router is not used in a paid trial");
   if (spec.auto && !auto) throw new Error("Auto Router needs its pool and session");
-  const send = spec.auto && auto ? guardedFetch(auto, fetchImpl ?? fetch) : fetchImpl;
-  const provider = createOpenAICompatible({
-    name: "cloudflare",
-    baseURL: gatewayBaseUrl(config.cloudflare.accountId!),
-    apiKey: config.cloudflare.token!,
-    headers: gatewayHeaders(config, spec),
-    ...(send ? { fetch: send } : {}),
-  });
-  return { model: provider(spec.auto ? AUTO_MODEL : spec.id), reasoning: "low" };
+  const network = clientless(fetchImpl ?? fetch);
+  const send = spec.auto && auto ? guardedFetch(auto, network) : network;
+  return { model: clientFor(config, spec, send, DEFAULT_OUTPUT_TOKENS), reasoning: "low" };
 }

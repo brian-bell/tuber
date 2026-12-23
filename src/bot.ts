@@ -278,10 +278,7 @@ export class Bot {
         this.kernel?.fail(err instanceof Error ? err : new Error(String(err)));
       }
     };
-    const marked = Object.create(base, {
-      doGenerate: { value: (options: never) => (mark(), Promise.resolve(base.doGenerate(options))).finally(end) },
-      doStream: { value: (options: never) => (mark(), Promise.resolve(base.doStream(options))).finally(end) },
-    }) as typeof base;
+    const marked = base.watched({ start: mark, end });
     return { ...made, model: marked };
   }
 

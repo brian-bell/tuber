@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { MockLanguageModelV4 } from "ai/test";
+import type { ToolCall } from "@earendil-works/pi-ai";
+import { streamedReply } from "./gateway.js";
+import { StandInModel } from "./models.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,7 +33,7 @@ before(async () => {
 });
 after(() => service.close());
 
-function setup(options: { chat?: FakeChat; store?: Ledger; production?: boolean; env?: NodeJS.ProcessEnv; model?: MockLanguageModelV4; checked?: boolean; now?: number; ready?: () => void; mailbox?: Gmail; skills?: Skills; library?: Library } = {}) {
+function setup(options: { chat?: FakeChat; store?: Ledger; production?: boolean; env?: NodeJS.ProcessEnv; model?: StandInModel; checked?: boolean; now?: number; ready?: () => void; mailbox?: Gmail; skills?: Skills; library?: Library } = {}) {
   const opened: string[] = [];
   const library = options.library ?? new Library();
   const chat = options.chat ?? new FakeChat();
@@ -39,7 +41,7 @@ function setup(options: { chat?: FakeChat; store?: Ledger; production?: boolean;
   if (options.checked !== false) store.recordCheck("anthropic/claude-opus-5.5", checkKey(config(), parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
   const settings = config(options.env);
   const skills = options.skills ?? loadSkills(service.transform, SKILLS_DIR);
-  const model = options.model ?? new MockLanguageModelV4();
+  const model = options.model ?? new StandInModel();
   const gate = new DeleteGate(library, store, settings.readingLiteUrl);
   const asked: string[] = [];
   const bot = new Bot({
@@ -78,7 +80,7 @@ test("a stranger, or a group the owner is in, gets no answer and causes no impor
 
   assert.deepEqual(chat.texts, []);
   assert.deepEqual(library.submitted, []);
-  assert.equal(model.doGenerateCalls.length, 0);
+  assert.equal(model.asked.length, 0);
 });
 
 test("a bare link, with or without Import or its typo, imports without a model", async () => {
@@ -89,7 +91,7 @@ test("a bare link, with or without Import or its typo, imports without a model",
   assert.deepEqual(chat.texts, [
     "[How to do great work](https://readinglite.ai/readings/rd_new1)\nPick work you are curious about.",
   ]);
-  assert.equal(model.doGenerateCalls.length, 0);
+  assert.equal(model.asked.length, 0);
 });
 
 // Intent: the approved plan for tuber's status panel: a sweep run from the chat
@@ -138,7 +140,7 @@ test("sweep, skip and keep are commands that use no model", async () => {
     "Always imported: Garden Notes.",
     "[On keeping a notebook](https://readinglite.ai/inbox/in_new1)",
   ]);
-  assert.equal(model.doGenerateCalls.length, 0);
+  assert.equal(model.asked.length, 0);
 });
 
 test("delete asks first and the owner's yes deletes", async () => {
@@ -248,13 +250,13 @@ test("a model that has not passed its check is not used", async () => {
 
   await bot.handle(chat.says("what is in my inbox?"));
 
-  assert.equal(model.doGenerateCalls.length, 0);
+  assert.equal(model.asked.length, 0);
   assert.match(chat.texts[0]!, /^Model unavailable: anthropic\/claude-opus-5.5 \(not checked\)/);
 });
 
 test("a model error says so and tries no other provider", async () => {
-  const model = new MockLanguageModelV4({
-    doGenerate: async () => {
+  const model = new StandInModel({
+    reply: async () => {
       throw new Error("overloaded");
     },
   });
@@ -363,7 +365,7 @@ async function listen(bot: Bot, chat: FakeChat, updates: ReturnType<FakeChat["sa
 }
 
 test("links and status are answered while the model's check hangs at start", async () => {
-  const model = new MockLanguageModelV4({ doGenerate: () => new Promise<never>(() => {}) });
+  const model = new StandInModel({ reply: () => new Promise<never>(() => {}) });
   const { bot, chat, asked } = setup({ model, checked: false });
 
   await listen(bot, chat, [chat.says("https://paulgraham.com/greatwork.html"), chat.says("status"), chat.says("hello there")], 3);
@@ -393,10 +395,10 @@ test("a new bot token does not inherit the old bot's place in the updates", asyn
 });
 
 // What the last question sent to a model carried with it.
-const sent = (model: MockLanguageModelV4) => JSON.stringify(model.doGenerateCalls.at(-1)!.prompt);
+const sent = (model: StandInModel) => JSON.stringify(model.asked.at(-1)!.prompt);
 
 function answering() {
-  const model = new MockLanguageModelV4({ doGenerate: async () => says("Noted.") });
+  const model = new StandInModel({ reply: async () => says("Noted.") });
   const made = setup({ model });
   for (const spec of ["anthropic/claude-sonnet-5.5", "openai/gpt-5.6-terra"]) {
     made.store.recordCheck(spec, checkKey(config(), parseSpec(spec)!), true, "2026-12-15T00:00:00Z");
@@ -432,10 +434,7 @@ test("under auto each routed company is sent the conversation, which survives le
       const body = JSON.parse(String(init?.body));
       requests.push({ headers: new Headers(init?.headers), body });
       const routed = body.model === "cloudflare/auto" ? pick[auto++ % 2]! : body.model;
-      return Response.json(
-        { id: "c", object: "chat.completion", created: 1, model: routed, choices: [{ index: 0, message: { role: "assistant", content: "Noted." }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
-        { headers: { "cf-aig-routed-model": routed } },
-      );
+      return streamedReply("Noted.", { routed });
     };
     const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
     const gateway = chatIdentity(config());
@@ -530,7 +529,7 @@ test("in a paid trial startup and choosing Auto Router build no model for any me
 
 // Intent: a pool member two settings share is qualified, and paid for, once.
 test("startup checking an Auto Router setting and a chosen member together check that member once", async () => {
-  const unhelpful = new MockLanguageModelV4({ doGenerate: async () => (await new Promise((resolve) => setTimeout(resolve, 5)), says("I cannot help.")) });
+  const unhelpful = new StandInModel({ reply: async () => (await new Promise((resolve) => setTimeout(resolve, 5)), says("I cannot help.")) });
   const { bot, chat, asked, store } = setup({ model: unhelpful, checked: false });
 
   store.setSetting("model", "anthropic/auto");
@@ -638,9 +637,9 @@ test("a plain request in the owner's own words arms the question", async () => {
 
 test("two calls in one step put the delete question once", async () => {
   const one = calls("ask_to_delete_reading", { reading_id: "rd_essay" });
-  const twice = { ...one, content: [0, 1].map((i) => ({ ...(one.content[0] as object), toolCallId: `call-${i}` }) as (typeof one.content)[number]) };
-  const model = new MockLanguageModelV4({
-    doGenerate: async ({ prompt }) => (prompt.at(-1)!.role === "tool" ? says("Asked.") : twice),
+  const twice = { ...one, content: [0, 1].map((i) => ({ ...(one.content[0] as ToolCall), id: `call-${i}` }) as (typeof one.content)[number]) };
+  const model = new StandInModel({
+    reply: async ({ prompt }) => (prompt.at(-1)!.role === "toolResult" ? says("Asked.") : twice),
   });
   const { bot, chat, library } = setup({ model });
   library.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
@@ -652,17 +651,15 @@ test("two calls in one step put the delete question once", async () => {
 
 // Intent: the live check's promise of under a dollar a run.
 test("a turn is not retried, and its answers are bounded", async () => {
-  const model = new MockLanguageModelV4({
-    doGenerate: async () => {
-      throw overloaded();
-    },
+  const model = new StandInModel({
+    reply: async () => overloaded(),
   });
   const { bot, chat } = setup({ model });
 
   await bot.handle(chat.says("what is in my inbox?"));
 
-  assert.equal(model.doGenerateCalls.length, 1);
-  assert.equal(model.doGenerateCalls[0]!.maxOutputTokens, 1_000);
+  assert.equal(model.asked.length, 1);
+  assert.equal(model.asked[0]!.maxTokens, 1_000);
 });
 
 // Intent: the repair spec, "One reply when done or failed" and "the model loop
@@ -675,11 +672,11 @@ test("repair: with a link stages the text and answers once, without a model", as
 
   assert.equal(chat.texts.length, 1);
   assert.match(chat.texts[0]!, /^Repaired .*\(https:\/\/readinglite\.ai\/inbox\/in_new1\)/);
-  assert.equal(model.doGenerateCalls.length, 0);
+  assert.equal(model.asked.length, 0);
 });
 
 test("for a reason with no rule the model is shown the failure and picks the fix", async () => {
-  const model = new MockLanguageModelV4({ doGenerate: async () => calls("choose_fix", { fix: "browser" }) });
+  const model = new StandInModel({ reply: async () => calls("choose_fix", { fix: "browser" }) });
   const { bot, chat, library, opened } = setup({ model });
   const url = addFailed(library, DISCOURSE);
 
@@ -687,7 +684,7 @@ test("for a reason with no rule the model is shown the failure and picks the fix
 
   assert.deepEqual(opened, [url]);
   assert.equal(library.inbox.length, 1);
-  const sent = JSON.stringify(model.doGenerateCalls[0]!.prompt);
+  const sent = JSON.stringify(model.asked[0]!.prompt);
   assert.match(sent, /OpenAIError/);
   assert.doesNotMatch(sent, /diacritic/);
 });
@@ -699,7 +696,7 @@ test("without a checked model a reason with no rule says so", async () => {
   await bot.handle(chat.says(`repair ${DISCOURSE}`));
 
   assert.match(chat.texts[0]!, /the model is unavailable/);
-  assert.equal(model.doGenerateCalls.length, 0);
+  assert.equal(model.asked.length, 0);
   assert.deepEqual(library.inbox, []);
 });
 
@@ -714,7 +711,7 @@ test("repair with an inbox link answers once about that item, without a model", 
   assert.deepEqual(chat.texts, [
     "Could not restage [The Sunday letter](https://readinglite.ai/inbox/in_letter): the address is not an X post or a YouTube video",
   ]);
-  assert.equal(model.doGenerateCalls.length, 0);
+  assert.equal(model.asked.length, 0);
 });
 
 test("a repair closes an open delete question like any other message", async () => {
@@ -766,7 +763,7 @@ test("/skill run answers with a plain-text preview, through no model and no libr
   ]);
   assert.deepEqual(chat.sent.map((message) => message.plain), [true, true, true, true]);
   assert.deepEqual(touched, []);
-  assert.equal(model.doGenerateCalls.length, 0);
+  assert.equal(model.asked.length, 0);
 });
 
 test("a transform that throws nothing readable or returns what cannot be sent is refused through the bot", async () => {
@@ -795,7 +792,7 @@ test("a skill whose transform gives output that is not plain lines is refused th
 
   assert.deepEqual(chat.texts, ["demo did not run: step 2 (transform) did not give a list of text, so nothing is shown."]);
   assert.deepEqual(library.deleted, []);
-  assert.equal(model.doGenerateCalls.length, 0);
+  assert.equal(model.asked.length, 0);
 });
 
 test("/skill list shows each installed skill and why an unavailable one is not, in plain text", async () => {
@@ -872,14 +869,14 @@ test("sweep failed repairs the failed readings from the chat, records the run, a
 
   for (const mark of MARKS) await bot.handle(notTyped(chat, "sweep failed", mark));
   assert.deepEqual([opened, library.inbox, library.submitted], [[], [], []]);
-  const asked = model.doGenerateCalls.length;
+  const asked = model.asked.length;
 
   await bot.handle(chat.says("sweep failed"));
   await bot.handle(chat.says("sweep failed"));
 
   assert.equal(chat.texts.at(-2), `Repaired [Tittle](https://readinglite.ai/readings/${MEDIUM}): promote [the staged text](https://readinglite.ai/inbox/in_new1) and the reading keeps its link.`);
   assert.equal(chat.texts.at(-1), "Nothing changed.");
-  assert.equal(model.doGenerateCalls.length, asked);
+  assert.equal(model.asked.length, asked);
   const read = readJob(settings.statusDir, "repairs");
   assert.equal(read.state === "ok" ? read.file.last.outcome : read.state, "quiet");
   assert.equal(read.state === "ok" ? read.file.outcomes.length : 0, 2);

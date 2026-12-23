@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { generateText } from "ai";
+import { ask } from "../model/call.js";
 import type { Model } from "../model/providers.js";
 import type { Run } from "./run.js";
 import { USER_AGENT } from "./web.js";
@@ -41,17 +41,17 @@ Answer with the transcript as plain paragraphs and nothing else, or NONE if the 
 // The model is shown pictures and given no tools: whatever the frames say, the
 // only thing it can do with them is answer with text.
 async function look(model: Model, instructions: string, images: Buffer[], maxOutputTokens: number): Promise<string> {
-  const result = await generateText({
-    model: model.model,
-    instructions,
-    messages: [{ role: "user", content: images.map((data) => ({ type: "file" as const, mediaType: "image/jpeg", data })) }],
-    maxOutputTokens,
-    maxRetries: 1,
-    abortSignal: AbortSignal.timeout(3 * 60_000),
-    ...(model.reasoning ? { reasoning: model.reasoning } : {}),
-  });
-  if (result.finishReason === "length") throw new Error("the model's answer was cut off");
-  if (result.finishReason !== "stop") throw new Error(`the model did not answer (${result.finishReason})`);
+  const request = {
+    system: instructions,
+    content: images.map((data) => ({ type: "image" as const, mimeType: "image/jpeg", data: data.toString("base64") })),
+    maxTokens: maxOutputTokens,
+  };
+  // The frames are the one request that is tried a second time: a failure of the model's own is retried once,
+  // and a limit that ran out is not, because the same frames would run out again.
+  const send = () => ask(model, { ...request, signal: AbortSignal.timeout(3 * 60_000) });
+  const result = await send().catch(send);
+  if (result.cutOff) throw new Error("the model's answer was cut off");
+  if (result.stopReason !== "stop") throw new Error(`the model did not answer (${result.stopReason})`);
   return result.text.trim();
 }
 

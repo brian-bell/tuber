@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
-import { MockLanguageModelV4 } from "ai/test";
+import { StandInModel } from "./models.js";
 import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
@@ -89,7 +89,7 @@ function world(shadow: JevShadow) {
   store.recordCheck(spec.id, checkKey(settings, spec), true, new Date().toISOString());
   const chat = new FakeChat();
   const client = new Library();
-  const model = new MockLanguageModelV4({ doGenerate: async () => says("Normal reply.") });
+  const model = new StandInModel({ reply: async () => says("Normal reply.") });
   const bot = new Bot({ config: settings, chat, client, ledger: store, ownerId: OWNER, shadow,
     gate: new DeleteGate(client, store, settings.readingLiteUrl),
     importer: new Importer(client, store, { baseUrl: settings.readingLiteUrl }),

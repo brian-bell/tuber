@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MockLanguageModelV4 } from "ai/test";
+import { streamedReply } from "./gateway.js";
+import { overloaded, StandInModel } from "./models.js";
 import { loadConfig } from "../src/config.js";
 import { parseLink } from "../src/links.js";
 import { Fetchers } from "../src/sources/index.js";
@@ -27,14 +28,14 @@ const ffmpeg: Run = async (_command, args, { cwd }) => {
   return "";
 };
 
-function read(model: MockLanguageModelV4 | string, run: Run = ffmpeg) {
+function read(model: StandInModel | string, run: Run = ffmpeg) {
   const { fetch } = web({ "api.fxtwitter.com": fixture("x-video.json"), "video.twimg.com": "mp4" });
   const captionModel = () => (typeof model === "string" ? model : { model, reasoning: "low" as const });
   return new Fetchers({ toolsDir: "/nonexistent", invidiousUrls: [], captionModel, fetch, run }).document(parseLink(VIDEO_POST)!);
 }
 
 function answers(...texts: string[]) {
-  return new MockLanguageModelV4({ doGenerate: texts.map(says) });
+  return new StandInModel({ reply: texts.map(says) });
 }
 
 test("a captioned video's words come from its frames, read by a model with no tools", async () => {
@@ -44,8 +45,20 @@ test("a captioned video's words come from its frames, read by a model with no to
   assert.match(markdown, /### Video 1 \(1:01\): burned-in captions\n\n> Read from the video's frames by a model/);
   assert.ok(markdown.includes(CAPTIONS));
   assert.deepEqual(notices, []);
-  assert.equal(model.doGenerateCalls.length, 2);
-  for (const call of model.doGenerateCalls) assert.equal(call.tools, undefined);
+  assert.equal(model.asked.length, 2);
+  for (const call of model.asked) assert.equal(call.tools, undefined);
+});
+
+// Intent: the ask that "captions keep their image input and one retry": the one request that is tried again.
+test("a model request for the frames that fails is tried once more, and a second failure fails the import", async () => {
+  const mended = new StandInModel({ reply: [overloaded(), says('{"captions":true,"top":0.78,"bottom":0.95}'), says(CAPTIONS)] });
+  const { markdown } = await read(mended);
+  assert.ok(markdown.includes(CAPTIONS));
+  assert.equal(mended.asked.length, 3);
+
+  const down = new StandInModel({ reply: [overloaded(), overloaded(), overloaded()] });
+  await assert.rejects(read(down), /nothing was staged; send the link again later/);
+  assert.equal(down.asked.length, 2);
 });
 
 // Two answers as the model gave them for this video, cut to where they meet.
@@ -68,7 +81,7 @@ test("a video with no burned-in captions gets no transcript of any kind", async 
   const { markdown } = await read(model);
 
   assert.match(markdown, /Video 1 \(1:01\) has no burned-in captions, so there is no transcript of it\./);
-  assert.equal(model.doGenerateCalls.length, 1);
+  assert.equal(model.asked.length, 1);
 });
 
 test("with no model to read frames, the post is kept and both it and the reply say what is missing", async () => {
@@ -80,10 +93,10 @@ test("with no model to read frames, the post is kept and both it and the reply s
 });
 
 test("captions that could not be read for now fail the import, so a resend reads them", async () => {
-  const cut = new MockLanguageModelV4({
-    doGenerate: [
+  const cut = new StandInModel({
+    reply: [
       says('{"captions":true,"top":0.78,"bottom":0.95}'),
-      { ...says("the first three years of the busi"), finishReason: { unified: "length", raw: "max_tokens" } },
+      { ...says("the first three years of the busi"), stopReason: "length" as const },
     ],
   });
 
@@ -127,10 +140,7 @@ test("an Auto Router setting reads a video's frames as an image request with no 
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (_input, init) => {
     requests.push({ headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
-    return Response.json(
-      { id: "c", object: "chat.completion", created: 1, model: routed, choices: [{ index: 0, message: { role: "assistant", content: reading[requests.length - 1] ?? CAPTIONS }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
-      { headers: { "cf-aig-routed-model": routed } },
-    );
+    return streamedReply(reading[requests.length - 1] ?? CAPTIONS, { routed });
   };
   try {
     const { fetch } = web({ "api.fxtwitter.com": fixture("x-video.json"), "video.twimg.com": "mp4" });

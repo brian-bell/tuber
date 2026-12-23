@@ -1,4 +1,4 @@
-import { generateText } from "ai";
+import { ask, type Tally } from "../model/call.js";
 import { z } from "zod";
 import type { Model } from "../model/providers.js";
 
@@ -27,20 +27,17 @@ export function parseChoice(text: string): Choice {
   return choice.parse(JSON.parse(text.slice(first, last + 1)));
 }
 
-export async function choose(model: Model, message: string, now: number, subject?: string, previous?: string, signal?: AbortSignal, tally?: { input: number; output: number }): Promise<Choice> {
-  const result = await generateText({
-    model: model.model,
-    instructions: CHOOSER_INSTRUCTIONS,
-    prompt: JSON.stringify({ message, time: new Date(now).toISOString(), ...(subject ? { subject } : {}), ...(previous ? { previous } : {}) }),
-    maxOutputTokens: CHOOSER_OUTPUT_TOKENS,
-    maxRetries: 0,
-    ...(signal ? { abortSignal: signal } : {}),
-    ...(model.reasoning ? { reasoning: model.reasoning } : {}),
+export async function choose(model: Model, message: string, now: number, subject?: string, previous?: string, signal?: AbortSignal, tally?: Tally): Promise<Choice> {
+  const result = await ask(model, {
+    system: CHOOSER_INSTRUCTIONS,
+    content: JSON.stringify({ message, time: new Date(now).toISOString(), ...(subject ? { subject } : {}), ...(previous ? { previous } : {}) }),
+    maxTokens: CHOOSER_OUTPUT_TOKENS,
+    ...(signal ? { signal } : {}),
   });
   if (tally) {
-    tally.input += result.totalUsage.inputTokens ?? 0;
-    tally.output += result.totalUsage.outputTokens ?? 0;
+    tally.input += result.usage.input;
+    tally.output += result.usage.output;
   }
-  if (result.finishReason === "length") throw new Error("the chooser stopped at its output limit");
+  if (result.cutOff) throw new Error("the chooser stopped at its output limit");
   return parseChoice(result.text);
 }

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { generateText } from "ai";
+import { ask } from "../src/model/call.js";
 import { DEFAULT_MODEL } from "../src/config.js";
+import { runLoop } from "../src/model/loop.js";
 import { createModel, parseSpec } from "../src/model/providers.js";
+import { INSTRUCTIONS, loopTools, toolDescriptions, type ToolHandlers } from "../src/model/tools.js";
 import { config } from "./fakes.js";
+import { streamedReply } from "./gateway.js";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
 
@@ -12,17 +15,9 @@ async function record(settings = config(), id = settings.defaultModel) {
   const requests: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
   const capture: typeof fetch = async (input, init) => {
     requests.push({ url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
-    return Response.json({
-      id: "chatcmpl-1",
-      object: "chat.completion",
-      created: 1,
-      model: id,
-      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-    });
+    return streamedReply("ok", { model: id });
   };
-  const { model, reasoning } = createModel(settings, parseSpec(id)!, capture);
-  await generateText({ model, prompt: "hello", maxOutputTokens: 16_000, reasoning, maxRetries: 0 });
+  await ask(createModel(settings, parseSpec(id)!, capture), { content: "hello", maxTokens: 16_000 });
   return requests[0]!;
 }
 
@@ -75,4 +70,50 @@ test("a gateway needs both the account ID and its token", () => {
   assert.throws(() => createModel(config({ TUBER_CLOUDFLARE_AI_TOKEN: "" }), spec), /no Cloudflare AI Gateway token/);
   assert.throws(() => config({ CLOUDFLARE_ACCOUNT_ID: "../x" }), /CLOUDFLARE_ACCOUNT_ID/);
   assert.throws(() => config({ TUBER_CLOUDFLARE_GATEWAY: "a/b" }), /TUBER_CLOUDFLARE_GATEWAY/);
+});
+
+// Intent: the ask to send every model request through pi's client "with today's body fields and headers apart
+// from stream, stream_options, tool_choice and $schema". Today's, read from the client this replaces: a body of
+// model, messages, max_tokens, reasoning_effort and, with tools, tools and tool_choice; headers of the token,
+// the content type, the four gateway headers and a user agent; no store, no developer role, no client headers.
+const GATEWAY = ["cf-aig-allowed-providers", "cf-aig-collect-log-payload", "cf-aig-gateway-id", "cf-aig-max-attempts"];
+
+function names(headers: Headers): string[] {
+  return [...headers.keys()].filter((name) => !["accept", "accept-encoding", "content-length", "connection", "host"].includes(name)).sort();
+}
+
+test("a one-shot request keeps today's body fields and headers, and only adds streaming", async () => {
+  const sent = await record();
+
+  assert.deepEqual(Object.keys(sent.body).sort(), ["max_tokens", "messages", "model", "reasoning_effort", "stream", "stream_options"]);
+  assert.equal(sent.body.max_tokens, 16_000);
+  assert.equal(sent.body.reasoning_effort, "low");
+  assert.deepEqual(sent.body.messages, [{ role: "user", content: "hello" }]);
+  assert.deepEqual(names(sent.headers), ["authorization", ...GATEWAY, "content-type", "user-agent"].sort());
+  assert.equal(sent.headers.get("user-agent"), "tuber");
+  assert.deepEqual([...sent.headers.keys()].filter((name) => name.startsWith("x-stainless-")), []);
+});
+
+test("a tool loop request carries the instructions and today's twelve tools and their schemas, without tool_choice", async () => {
+  const requests: { headers: Headers; body: Record<string, unknown> }[] = [];
+  const capture: typeof fetch = async (_input, init) => {
+    requests.push({ headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+    return streamedReply("Fine.", { model: DEFAULT_MODEL });
+  };
+  const model = createModel(config(), parseSpec(DEFAULT_MODEL)!, capture);
+  const never = new Proxy({}, { get: () => async () => ({}) }) as ToolHandlers;
+
+  await runLoop(model, { instructions: INSTRUCTIONS, message: "how are you?", tools: loopTools(never), maxTurns: 4, maxTokens: 1_000, signal: AbortSignal.timeout(10_000) });
+
+  const sent = requests[0]!;
+  assert.deepEqual(Object.keys(sent.body).sort(), ["max_tokens", "messages", "model", "reasoning_effort", "stream", "stream_options", "tools"]);
+  assert.equal(sent.body.max_tokens, 1_000);
+  assert.deepEqual(sent.body.messages, [
+    { role: "system", content: INSTRUCTIONS },
+    { role: "user", content: "how are you?" },
+  ]);
+  const tools = sent.body.tools as { type: string; function: { name: string; description: string; parameters: Record<string, unknown> } }[];
+  assert.deepEqual(tools.map((tool) => [tool.type, tool.function.name, tool.function.description]), toolDescriptions().map((tool) => ["function", tool.name, tool.description]));
+  assert.deepEqual(tools.map((tool) => tool.function.parameters), toolDescriptions().map((tool) => tool.schema));
+  assert.deepEqual(names(sent.headers), ["authorization", ...GATEWAY, "content-type", "user-agent"].sort());
 });

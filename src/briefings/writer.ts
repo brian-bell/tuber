@@ -1,7 +1,7 @@
 // The writer: one model call with no tools, from the items code read. It returns
 // JSON that cites item numbers; it never writes an address, and what it writes is
 // checked against the items before anything is sent (see verify.ts).
-import { generateText } from "ai";
+import { ask } from "../model/call.js";
 import { z } from "zod";
 import type { Model } from "../model/providers.js";
 import { etLong, etParts, etShort } from "./time.js";
@@ -114,14 +114,11 @@ export type Write = (prompt: string, mode?: "sourced" | "plain") => Promise<stri
 
 export function modelWriter(model: Model): Write {
   return async (prompt, mode = "sourced") => {
-    const result = await generateText({
-      model: model.model,
-      instructions: mode === "plain" ? PLAIN_INSTRUCTIONS : WRITER_INSTRUCTIONS,
-      prompt,
-      maxOutputTokens: mode === "plain" ? PLAIN_OUTPUT_TOKENS : WRITER_OUTPUT_TOKENS,
-      maxRetries: 0,
-      abortSignal: AbortSignal.timeout(5 * 60_000),
-      ...(model.reasoning ? { reasoning: model.reasoning } : {}),
+    const result = await ask(model, {
+      system: mode === "plain" ? PLAIN_INSTRUCTIONS : WRITER_INSTRUCTIONS,
+      content: prompt,
+      maxTokens: mode === "plain" ? PLAIN_OUTPUT_TOKENS : WRITER_OUTPUT_TOKENS,
+      signal: AbortSignal.timeout(5 * 60_000),
     });
     return result.text;
   };

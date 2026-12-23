@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MockLanguageModelV4 } from "ai/test";
+import { StandInModel } from "./models.js";
 import { Bot } from "../src/bot.js";
 import { parseCommand } from "../src/command.js";
 import { writeOldRows } from "./routine-rows.js";
@@ -59,7 +59,7 @@ const ROUTES: [string, (init?: RequestInit) => Response][] = [
 ];
 const addresses: Record<string, string[]> = { "feeds.example.org": ["93.184.216.34"], "intranet.example.org": ["10.0.0.5"] };
 
-function setup(model: MockLanguageModelV4 = new MockLanguageModelV4(), extra: { env?: NodeJS.ProcessEnv; search?: Search; researchPage?: (url: string) => Promise<Page> } = {}) {
+function setup(model: StandInModel = new StandInModel(), extra: { env?: NodeJS.ProcessEnv; search?: Search; researchPage?: (url: string) => Promise<Page> } = {}) {
   const requested: string[] = [];
   const web: typeof fetch = async (input, init) => {
     const url = String(input);
@@ -102,13 +102,13 @@ function setup(model: MockLanguageModelV4 = new MockLanguageModelV4(), extra: { 
 
 // A model that makes one tool call for the chat and writes briefings as told.
 function modelThat(call: [string, object] | null, writer: (prompt: string) => string = () => JSON.stringify({ sections: [], quiet: true }), plain: (prompt: string) => string = () => "Stretch your legs.") {
-  return new MockLanguageModelV4({
-    doGenerate: async ({ prompt }) => {
+  return new StandInModel({
+    reply: async ({ prompt }) => {
       const system = JSON.stringify(prompt[0]);
       const user = JSON.stringify(prompt.at(-1));
       if (system.includes("You write one short scheduled message")) return says(plain(user.replace(/\\n/g, "\n")));
       if (system.includes("You write one scheduled briefing")) return says(writer(user.replace(/\\n/g, "\n").replace(/\\"/g, '"')));
-      if (prompt.at(-1)!.role === "tool" || !call) return says("Done.");
+      if (prompt.at(-1)!.role === "toolResult" || !call) return says("Done.");
       return calls(call[0], call[1]);
     },
   });
@@ -208,7 +208,7 @@ test("the fixed /brief commands change and show the briefings without asking the
 
   store.addBriefingLog({ name: "rust", day: "2026-12-16", sentAt: "2026-12-16T12:05:00.000Z", kind: "briefing", entry: { lead: "rustup 1.29.4 is out.", versions: ["Rust stable 1.100.1"], links: [], ids: [] } });
   assert.match(await say("/brief log rust"), /• Dec 16: rustup 1\.29\.4 is out\. \[Rust stable 1\.100\.1\]/);
-  assert.equal(model.doGenerateCalls.length, 0);
+  assert.equal(model.asked.length, 0);
 });
 
 test("/brief remove asks, and only a typed yes removes the briefing and its log", async () => {
@@ -264,18 +264,18 @@ test("a source added in words is probed and shown before the owner's yes saves i
 });
 
 test("a request to explain a configured briefing gets no acting tools, and a scheduled change still reaches its gate", async () => {
-  const explained = new MockLanguageModelV4();
+  const explained = new StandInModel();
   await setup(explained).say("Start by explaining the Rust briefing now");
-  assert.ok(explained.doGenerateCalls.length > 0);
-  assert.equal(explained.doGenerateCalls.filter((call) => call.tools?.length).length, 0);
-  const named = new MockLanguageModelV4();
+  assert.ok(explained.asked.length > 0);
+  assert.equal(explained.asked.filter((call) => call.tools?.length).length, 0);
+  const named = new StandInModel();
   await setup(named).say("Start Rust programming by explaining ownership now");
-  assert.ok(named.doGenerateCalls.length > 0);
-  assert.equal(named.doGenerateCalls.filter((call) => call.tools?.length).length, 0);
+  assert.ok(named.asked.length > 0);
+  assert.equal(named.asked.filter((call) => call.tools?.length).length, 0);
 
   const model = modelThat(["propose_routine_change", { action: "set_time", name: "rust", time: "8am" }]);
   const question = await setup(model).say("move Rust to 8am");
-  assert.ok(model.doGenerateCalls.some((call) => call.tools?.length));
+  assert.ok(model.asked.some((call) => call.tools?.length));
   assert.match(question, /8/);
 
   for (const [said, name, scope] of [["Change Rust scope to include async programming", "rust", "async programming"], ["Change Rust scope to testing and benchmarking", "rust", "testing and benchmarking"], ["Change claude-code scope to include async programming", "claude-code", "async programming"]] as const) {
@@ -283,7 +283,7 @@ test("a request to explain a configured briefing gets no acting tools, and a sch
     const w = setup(scoped);
     const before = w.store.briefings().find((def) => def.name === name)!.prompt;
     const asked = await w.say(said);
-    assert.ok(scoped.doGenerateCalls.some((call) => call.tools?.length), said);
+    assert.ok(scoped.asked.some((call) => call.tools?.length), said);
     assert.match(asked, /Reply yes/, said);
     assert.equal(w.store.briefings().find((def) => def.name === name)!.prompt, before, said);
     await w.say("yes");
@@ -355,7 +355,7 @@ test("/routine run runs a routine without asking the model to choose it", async 
 
   assert.equal(chat.sent.filter((message) => message.html).length, 1);
   // Only the writer was asked; no chat turn.
-  assert.ok(model.doGenerateCalls.every((call) => JSON.stringify(call.prompt[0]).includes("You write one scheduled briefing")));
+  assert.ok(model.asked.every((call) => JSON.stringify(call.prompt[0]).includes("You write one scheduled briefing")));
 });
 
 test("a routine with no sources runs one tool-free call that sees its prompt and its last five first lines, strips addresses and says it was not checked", async () => {
@@ -399,7 +399,7 @@ test("'latest Spring Boot?' answers with the version and its release link, and t
   const reply = await say("latest Spring Boot?");
 
   assert.equal(reply, "Spring Boot 4.2.0 (Nov 19): [release page](https://github.com/spring-projects/spring-boot/releases/tag/v4.2.0)");
-  const seen = JSON.stringify(model.doGenerateCalls.at(-1)!.prompt);
+  const seen = JSON.stringify(model.asked.at(-1)!.prompt);
   assert.match(seen, /4\.2\.0/);
   const body = (JSON.parse(F("spring-boot-releases.json")) as { body: string }[])[0]!.body;
   assert.doesNotMatch(seen, new RegExp(body.slice(0, 60).replace(/[.*+?^${}()|[\]\\\n\r]/g, ".").replace(/"/g, ".")));
@@ -437,7 +437,7 @@ test("release notes are summarized by the tool-less writer, with only claims the
   const reply = await say("what is in spring boot 4.1.3?");
 
   assert.match(reply, /^Spring Boot 4\.1\.3 \(Nov 19\): \[.*\]\(https:\/\/github\.com\/spring-projects\/spring-boot\/releases\/tag\/v4\.1\.3\)\n• Spring Boot 4\.1\.3 is a maintenance release\.$/);
-  const writerCall = model.doGenerateCalls.find((call) => JSON.stringify(call.prompt[0]).includes("You write one scheduled briefing"))!;
+  const writerCall = model.asked.find((call) => JSON.stringify(call.prompt[0]).includes("You write one scheduled briefing"))!;
   assert.deepEqual(writerCall.tools ?? [], []);
 });
 
@@ -460,7 +460,7 @@ test("advisories are listed as code wrote them from GitHub, OSV and RustSec, mer
   assert.equal(lines.length, 1);
   assert.match(lines[0]!, /\[CVE-2021-38191 \/ RUSTSEC-2021-0072 \/ GHSA-2grh-hm3w-w7hv\]\(https:\/\/osv\.dev\/vulnerability\/GHSA-2grh-hm3w-w7hv\)/);
   assert.match(reply, /RUSTSEC-2021-0072/);
-  const seen = JSON.stringify(model.doGenerateCalls.at(-1)!.prompt);
+  const seen = JSON.stringify(model.asked.at(-1)!.prompt);
   assert.match(seen, /RUSTSEC-2021-0072/);
   assert.doesNotMatch(seen, /Summary\\n\\nOn the multi-threaded runtime/);
 });
@@ -545,8 +545,8 @@ test("the same /routine run typed by the owner is the owner's word: it reaches t
 test("with search on, the owner's typed /routine run makes the routine's lookup and spends from the routines' share, and the same command forwarded makes none", async () => {
   const NWS = "https://forecast.weather.gov/MapClick.php?lat=42.36&lon=-71.06";
   const model = () =>
-    new MockLanguageModelV4({
-      doGenerate: async ({ prompt }) => (JSON.stringify(prompt[0]).includes("Decide whether a public web page") ? says(JSON.stringify({ look: true, words: "Boston weather" })) : says("Stretch.")),
+    new StandInModel({
+      reply: async ({ prompt }) => (JSON.stringify(prompt[0]).includes("Decide whether a public web page") ? says(JSON.stringify({ look: true, words: "Boston weather" })) : says("Stretch.")),
     });
   const setupWith = () => {
     const searched: string[] = [];

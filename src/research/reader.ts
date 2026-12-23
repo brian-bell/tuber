@@ -3,7 +3,7 @@
 // numbers. Code then keeps a claim only when it cites real passages and every figure in it is in
 // them, and writes the links itself. What the reader says is never kept in the conversation and
 // never reaches the model that has tools.
-import { generateText } from "ai";
+import { ask } from "../model/call.js";
 import { z } from "zod";
 import { terms } from "../chat/context.js";
 import { stamp } from "../chat/context.js";
@@ -194,20 +194,17 @@ export type Read1 = (prompt: string, signal?: AbortSignal) => Promise<string>;
 
 export function modelReader(model: Model, tally?: { input: number; output: number }, maxOutputTokens = READER_OUTPUT_TOKENS): Read1 {
   return async (prompt, signal) => {
-    const result = await generateText({
-      model: model.model,
-      instructions: READER_INSTRUCTIONS,
-      prompt,
-      maxOutputTokens,
-      maxRetries: 0,
-      abortSignal: signal ? AbortSignal.any([signal, AbortSignal.timeout(2 * 60_000)]) : AbortSignal.timeout(2 * 60_000),
-      ...(model.reasoning ? { reasoning: model.reasoning } : {}),
+    const result = await ask(model, {
+      system: READER_INSTRUCTIONS,
+      content: prompt,
+      maxTokens: maxOutputTokens,
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(2 * 60_000)]) : AbortSignal.timeout(2 * 60_000),
     });
     if (tally) {
-      tally.input += result.totalUsage.inputTokens ?? 0;
-      tally.output += result.totalUsage.outputTokens ?? 0;
+      tally.input += result.usage.input;
+      tally.output += result.usage.output;
     }
-    if (result.finishReason === "length") throw new Error("the reader stopped at its output limit");
+    if (result.cutOff) throw new Error("the reader stopped at its output limit");
     return result.text;
   };
 }

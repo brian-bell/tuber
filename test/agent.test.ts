@@ -6,7 +6,7 @@ import { runTurn, type AgentDeps } from "../src/model/agent.js";
 import { BriefingChat } from "../src/briefings/chat.js";
 import { ChangeGate } from "../src/briefings/gate.js";
 import { ledger, Library } from "./fakes.js";
-import { MockLanguageModelV4 } from "ai/test";
+import { StandInModel } from "./models.js";
 import { advisoryFacts, diagnosisFacts, inboxFacts, notesFacts, savedFacts, versionFacts } from "../src/chat/facts.js";
 import { callsThenSays, says } from "./models.js";
 
@@ -43,10 +43,10 @@ test("the model is offered these tools and no others", async () => {
   await runTurn({ model, reasoning: "low" }, deps(new Library()), "how are you?");
 
   assert.deepEqual(
-    model.doGenerateCalls[0]!.tools!.map((tool) => tool.name),
+    model.asked[0]!.tools!.map((tool) => tool.name),
     ["import_url", "get_reading", "list_inbox", "get_inbox_item", "get_diagnostics", "ask_to_delete_reading", "status", "propose_routine_change", "run_routine", "latest_version", "release_notes", "advisories"],
   );
-  assert.equal(model.doGenerateCalls[0]!.reasoning, "low");
+  assert.equal(model.asked[0]!.reasoning, "low");
 });
 
 test("an inbox item reaches the model without its text", async () => {
@@ -54,7 +54,7 @@ test("an inbox item reaches the model without its text", async () => {
 
   await runTurn({ model, reasoning: "low" }, deps(new Library()), "what is in_letter?");
 
-  const sent = JSON.stringify(model.doGenerateCalls[1]!.prompt);
+  const sent = JSON.stringify(model.asked[1]!.prompt);
   assert.match(sent, /The Sunday letter/);
   assert.doesNotMatch(sent, /Dear reader/);
 });
@@ -70,7 +70,7 @@ test("an import the model asked for is answered with the link the code built", a
 
 // Intent: the captain's answer "Pass it to the chat; let more messages try tools first": a turn in which the model calls no tool has no answer of its own.
 test("a turn with no tool call has no answer, so the caller can hand the message to the chat", async () => {
-  const model = new MockLanguageModelV4({ doGenerate: async () => says("I have no tool for that.") });
+  const model = new StandInModel({ reply: async () => says("I have no tool for that.") });
 
   assert.equal(await runTurn({ model, reasoning: "low" }, deps(new Library()), "latest cobol?"), undefined);
 });

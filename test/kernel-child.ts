@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { MockLanguageModelV4 } from "ai/test";
+import { StandInModel } from "./models.js";
 import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
 import { Kernel } from "../src/kernel/kernel.js";
@@ -56,8 +56,8 @@ chat.getUpdates = async (_offset, signal) => {
   await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
   return [];
 };
-const model = new MockLanguageModelV4({
-  doGenerate: async ({ prompt }) => {
+const model = new StandInModel({
+  reply: async ({ prompt }) => {
     const marker = JSON.stringify(prompt).match(/msg-\d+/g)?.at(-1) ?? "none";
     appendFileSync(join(dir, "calls.log"), `call ${marker}\n`);
     if (mode === "hang") return new Promise<never>(() => {});
