@@ -424,3 +424,30 @@ test("tuber sends the calendar only GET requests, and the status line says read-
   assert.match(await calendarLine(async () => [CALENDAR_EVENTS_SCOPE]), /^sign in to Google again with setup/);
   assert.equal(await calendarLine(undefined), "not set up");
 });
+
+test("with the digest at 10 a morning, a Monday 8:00 routine of two searches a run is served on days 0 to 56, refused on day 63, and the digest loses searches 29 and 59 days after the routine took some", () => {
+  // Intent: the owner's choice "Search, 10 a morning" against the routines' 300-in-30-days share (RESEARCH_LIMITS), and a weekly routine
+  // that makes two searches a run on Mondays at 8:00, after the digest's 6:30.
+  const store = freshLedger();
+  const DAY = 86_400_000;
+  // 2026-12-14 is a Monday.
+  const first = etInstant("2026-12-14", "06:30").getTime();
+  const take = (at: number) => store.reserveRoutineSearch(at, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.routineSearchesPerWindow, RESEARCH_LIMITS.windowMs);
+  const digestShort: Record<number, number> = {};
+  const weeklyGot: Record<number, number> = {};
+  for (let day = 0; day < 64; day++) {
+    const at = first + day * DAY;
+    let got = 0;
+    for (let n = 0; n < 10; n++) if (take(at + n * 1000)) got++;
+    if (got < 10) digestShort[day] = got;
+    if (day % 7 === 0) {
+      const asked = [take(at + 90 * 60_000), take(at + 90 * 60_000 + 1000)].filter(Boolean).length;
+      weeklyGot[day] = asked;
+    }
+  }
+  store.close();
+  // Worked out by running the ledger, not by hand: the routine's early Mondays take 10 of the share, so the digest finds none on day 29
+  // and two fewer on day 59; from day 63 the share is full at 8:00 and the routine's searches are refused.
+  assert.deepEqual(digestShort, { 29: 0, 59: 2 });
+  assert.deepEqual(weeklyGot, { 0: 2, 7: 2, 14: 2, 21: 2, 28: 2, 35: 2, 42: 2, 49: 2, 56: 2, 63: 0 });
+});
