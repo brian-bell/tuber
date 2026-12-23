@@ -159,7 +159,15 @@ const MEMO_MS = 6 * 3_600_000;
 // recall keeps only the weather and sports lines code wrote.
 async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
   const lookup = deps.web?.lookup;
-  const sports = deps.web?.searchBlocked || !lookup?.read ? { unavailable: deps.web?.searchBlocked ?? (lookup ? "pages are not read on this install" : "search is not set up here") } : { web: { ...lookup, reserve: routineReserve(deps.ledger, () => deps.now().getTime()), now: () => deps.now().getTime() } };
+  const reserveOne = routineReserve(deps.ledger, () => deps.now().getTime());
+  // The day's spend is recorded when its first search is reserved, under no save's guard: an edit or a stop partway through cannot give the
+  // morning ten more.
+  const spend: typeof reserveOne = () => {
+    const taken = reserveOne();
+    if (taken.ok) deps.ledger.setSetting(digestSpentKey(def.name), JSON.stringify({ day: etParts(deps.now()).date }));
+    return taken;
+  };
+  const sports = deps.web?.searchBlocked || !lookup?.read ? { unavailable: deps.web?.searchBlocked ?? (lookup ? "pages are not read on this install" : "search is not set up here") } : { web: { ...lookup, reserve: spend, now: () => deps.now().getTime() } };
   const hold = "web" in sports && def.sources.some((source) => source.kind === "team") ? <T,>(run: () => Promise<T>) => holdingService(deps.ledger, "browser", () => deps.now().getTime(), run) : undefined;
   // Only the Sports lookup holds the public browser; a question or another routine using it leaves this run for the next poll.
   const day = etParts(deps.now()).date;
@@ -188,10 +196,7 @@ async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Comp
       return mine(deps.ledger.setting(spentKey), false) ? { lines: [spentLine], citations: [] } : undefined;
     },
     set: (part: SportsPart) => {
-      deps.ledger.whileUnchanged(def, () => {
-        deps.ledger.setSetting(memoKey, JSON.stringify({ day, rev: def.rev, at: deps.now().getTime(), part }));
-        deps.ledger.setSetting(spentKey, JSON.stringify({ day }));
-      });
+      deps.ledger.whileUnchanged(def, () => deps.ledger.setSetting(memoKey, JSON.stringify({ day, rev: def.rev, at: deps.now().getTime(), part })));
     },
   };
   const digest = await composeDigest(def, { fetch: deps.read.fetch, google: deps.google, writer: deps.writer, sports, ...(hold ? { hold } : {}), memo, now: deps.now });

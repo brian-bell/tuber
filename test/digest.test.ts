@@ -786,6 +786,27 @@ test("the digest's Sports and a routine's three saved searches spend from one ne
   assert.deepEqual([saved(), saved(), saved(), saved()].map((answer) => answer.ok), [true, true, true, false]);
 });
 
+// Intent: the approved ten searches a morning also hold when the owner renames the routine while its Sports lookup is still searching.
+test("renaming the routine during its Sports lookup does not give the morning ten more searches", async (t) => {
+  const world = sportsWeb();
+  const { ledger, deps, def } = setup(t);
+  const { page, resolve } = world.web;
+  let renamed = false;
+  const search: SportsWeb["search"] = async (query, signal) => {
+    if (!renamed) {
+      renamed = true;
+      ledger.saveBriefing({ ...ledger.briefings().find((entry) => entry.name === "morning")!, title: "Morning digest renamed" });
+    }
+    return world.web.search(query, signal);
+  };
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
+  await runNow(deps, def, new Tally());
+  const spent = world.searched.length;
+  assert.equal(spent, 4);
+  await runNow(deps, ledger.briefings().find((entry) => entry.name === "morning")!, new Tally());
+  assert.equal(world.searched.length, spent);
+});
+
 // Intent: closing yesterday's slot as missed cannot delete today's early manual result, which belongs to today's slot.
 test("marking yesterday's slot missed leaves a valid Sports result of today", async (t) => {
   const world = sportsWeb();
