@@ -11,7 +11,9 @@ export type SourceKind =
   | "go-dl"
   | "rust-manifest"
   | "ghsa"
-  | "html";
+  | "html"
+  // A search the owner saved, its words in params.q: each run makes that one search and keeps the result pages that give their own date.
+  | "search";
 
 export interface SourceDef {
   // Short and unique within a briefing; what the log and the not-reached line call it.
@@ -39,7 +41,7 @@ export interface BriefingDef {
   // HH:MM, America/New_York.
   time: string;
   enabled: boolean;
-  // What the routine does each time: at most 1,500 characters. Replaces the scope of a briefing.
+  // What the routine does each time: at most 4,000 characters, line breaks kept. Replaces the scope of a briefing.
   prompt: string;
   // The same words as prompt, written with every save because the previous release reads this field.
   scope: string;

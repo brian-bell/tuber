@@ -53,11 +53,12 @@ export interface Rendered {
   claims: { text: string; from: string[]; cited?: { title: string; date?: string }[] }[];
 }
 
-const entryOf = (lead: string, urls: string[], text: string, footer: Footer): BriefingLogEntry => ({
+const entryOf = (lead: string, urls: string[], text: string, footer: Footer, titles: string[] = []): BriefingLogEntry => ({
   lead,
   versions: footer.versions.map((v) => versionKey(v.label, v.value)),
   links: [...new Set(urls)],
   ids: advisoryIds(text),
+  ...(titles.length ? { titles: [...new Set(titles)] } : {}),
 });
 
 // The footer's facts as sent, for what is remembered of the message.
@@ -89,8 +90,13 @@ export function renderBriefing(def: BriefingDef, verified: Verified, since: Date
   if (verified.lead) head.push("", withLinks(verified.lead));
   else if (leadText) head.push("", escapeHtml(leadText));
   for (const section of verified.sections) {
-    body.push("", `<b>${escapeHtml(section.heading)}</b>`);
-    rowClaims.push(undefined, undefined);
+    if (section.heading) {
+      body.push("", `<b>${escapeHtml(section.heading)}</b>`);
+      rowClaims.push(undefined, undefined);
+    } else {
+      body.push("");
+      rowClaims.push(undefined);
+    }
     for (const item of section.items) {
       body.push(`• ${withLinks(item)}`);
       rowClaims.push(item);
@@ -106,7 +112,7 @@ export function renderBriefing(def: BriefingDef, verified: Verified, since: Date
   const said = leadText && !verified.lead ? [{ text: leadText, from: [] as string[] }] : [];
   return {
     html: fitted.html,
-    entry: entryOf(leadText, urls, text, footer),
+    entry: entryOf(leadText, urls, text, footer, every.flatMap((claim) => citing(claim).map((cited) => cited.title))),
     claims: [...said, ...claims.map((claim) => claimOf(claim, citing)), ...footerClaims(footer)],
   };
 }
@@ -125,7 +131,7 @@ export function renderList(def: BriefingDef, items: Item[], reason: string, foot
   const lead = dated.length ? "The newest items from the sources." : "Nothing new.";
   return {
     html: fitted.html,
-    entry: entryOf(lead, dated.map((i) => i.url), dated.map((i) => i.title).join("\n"), footer),
+    entry: entryOf(lead, dated.map((i) => i.url), dated.map((i) => i.title).join("\n"), footer, dated.map((i) => i.title)),
     claims: [
       ...sent.map((item) => ({ text: `${etShort(item.date!)}: ${item.title}`, from: [item.source], cited: [{ title: item.title, date: item.date! }] })),
       ...footerClaims(footer),

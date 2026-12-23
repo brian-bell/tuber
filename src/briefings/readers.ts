@@ -5,6 +5,9 @@
 // is left out of the item.
 import type { Page } from "../repair/browser.js";
 import { extractArticle, htmlToMarkdown } from "../repair/extract.js";
+import type { Search } from "../research/brave.js";
+import type { Opened } from "../research/pages.js";
+import { chosenQuery } from "../research/query.js";
 import { USER_AGENT } from "../sources/web.js";
 import type { SourceDef } from "./types.js";
 
@@ -39,7 +42,26 @@ export interface ReadDeps {
   since: Date;
   // The clock the observation time of each source is taken from.
   now?: () => Date;
+  // What a saved search needs, or why none may run (a preview, search off, a paid trial). Absent, a saved search is not reached.
+  search?: SearchDeps | { blocked: string };
+  // Links an earlier briefing of this routine gave, which a saved search does not open again.
+  given?: ReadonlySet<string>;
 }
+
+export interface SearchDeps {
+  // Brave, the one search provider.
+  search: Search;
+  // Opens one result through the browser service's public-only unit, judging the address and the one it ends on (research/pages.ts).
+  open: (url: string, signal: AbortSignal) => Promise<Opened>;
+  // Takes one search from the routines' share of the month's searches; false when that share or the month is spent.
+  reserve: () => boolean;
+  now: () => number;
+}
+
+// A saved search opens this many of its results, two at a time because the public browser takes no more at once.
+export const SEARCH_PAGES = 4;
+const SEARCH_PAGES_AT_ONCE = 2;
+const SEARCH_PAGE_MS = 8_000;
 
 const REFUSED = [401, 403, 429, 451];
 
@@ -367,6 +389,51 @@ async function webPage(source: SourceDef, deps: ReadDeps): Promise<RawItem[]> {
   }
 }
 
+const utcDay = (at: number) => new Date(at).toISOString().slice(0, 10);
+
+// One search of the owner's saved words, for results Brave first saw in the window, and its first results opened. A page is kept only
+// when it gives its own publication date and that date is in the window: Brave's filter is by when it saw a page, which is not the same.
+async function savedSearch(source: SourceDef, deps: ReadDeps): Promise<RawItem[]> {
+  const web = deps.search;
+  if (!web || "blocked" in web) throw new SourceError(web?.blocked ?? "no search may run here");
+  // The words were checked when they were saved; checked again, since a row may have been written by another release.
+  const asked = chosenQuery(source.params?.q ?? "");
+  if ("refused" in asked) throw new SourceError("its words are not a short public search");
+  if (!web.reserve()) throw new SourceError("routines have used their share of this month's searches");
+  const since = deps.since.getTime();
+  const now = web.now();
+  let results: { url: string }[];
+  try {
+    // From the day before the window opens, since Brave's days are UTC and the window may open late in a New York day.
+    results = await web.search(asked.query, AbortSignal.timeout(SOURCE_TIMEOUT_MS), { freshness: `${utcDay(since - 86_400_000)}to${utcDay(now)}` });
+  } catch (err) {
+    throw new SourceError(err instanceof Error && !/abort|timeout/i.test(err.name) ? err.message : "the search did not answer");
+  }
+  const picked: string[] = [];
+  for (const result of results) {
+    if (picked.length === SEARCH_PAGES) break;
+    if (!result.url.startsWith("https://") || deps.given?.has(result.url) || picked.includes(result.url)) continue;
+    picked.push(result.url);
+  }
+  const items: RawItem[] = [];
+  let failed = 0;
+  for (let at = 0; at < picked.length; at += SEARCH_PAGES_AT_ONCE) {
+    const opened = await Promise.all(picked.slice(at, at + SEARCH_PAGES_AT_ONCE).map((url) => web.open(url, AbortSignal.timeout(SEARCH_PAGE_MS)).catch((): Opened => ({ failed: "it took too long to open" }))));
+    for (const one of opened) {
+      if ("failed" in one) {
+        failed++;
+        continue;
+      }
+      const { page } = one;
+      const published = page.published ? Date.parse(page.published) : Number.NaN;
+      if (!(published >= since && published <= now) || deps.given?.has(page.url) || items.some((item) => item.url === page.url)) continue;
+      items.push({ title: page.title || new URL(page.url).hostname, url: page.url, date: page.published!, text: page.passages.join("\n") });
+    }
+  }
+  if (picked.length > 0 && failed === picked.length) throw new SourceError(`none of its ${picked.length} result pages opened`);
+  return items;
+}
+
 export async function readSource(source: SourceDef, deps: ReadDeps): Promise<RawItem[]> {
   switch (source.kind) {
     case "feed":
@@ -395,5 +462,7 @@ export async function readSource(source: SourceDef, deps: ReadDeps): Promise<Raw
       return advisories(source, deps);
     case "html":
       return webPage(source, deps);
+    case "search":
+      return savedSearch(source, deps);
   }
 }

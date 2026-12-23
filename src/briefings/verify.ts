@@ -78,8 +78,9 @@ export function verify(output: WriterOutput, items: Item[]): Verified {
       if (!claim) dropped++;
       return claim ? [claim] : [];
     });
+    // An empty heading is a section the prompt asked to show without one.
     const heading = section.heading.replace(/\s+/g, " ").trim();
-    return kept.length && heading ? [{ heading, items: kept }] : [];
+    return kept.length ? [{ heading, items: kept }] : [];
   });
   return { ...(lead ? { lead } : {}), sections, quiet: output.quiet, dropped };
 }
