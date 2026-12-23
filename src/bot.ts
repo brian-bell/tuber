@@ -25,7 +25,7 @@ import { chatScope, reconcileChat } from "./chat/scope.js";
 import { asksForLookup, asksForReplacement, BRIEFING_WORD, BROWSE_CAPABILITY, isOperational, last30Topic, mayAct } from "./chat/route.js";
 import { existsSync } from "node:fs";
 import { Kernel, type LookupHost, type Ref } from "./kernel/kernel.js";
-import { ANSWER_WINDOW_MS, newRef, type QuestionLink } from "./questions.js";
+import { ANSWER_WINDOW_MS, newRef, questionScope, type QuestionKind, type QuestionLink } from "./questions.js";
 import { googleAuth } from "./google.js";
 import { engineClient, type RunEngine } from "./last30/engine.js";
 import { LAST30_LIMITS } from "./last30/limits.js";
@@ -182,9 +182,9 @@ function routed(route: Route, answer: Answer): Answer {
 export class Bot {
   // Recent exchanges; see chat/memory.ts.
   private readonly memory: ChatMemory;
-  // The question back "Which briefing do you mean?" waits here for the very next message, which takes it.
+  // The question back "Which briefing do you mean?" waits in a ledger row for the very next message, which takes it.
   // Its scope is the conversation it was put in, so a change of gateway in between leaves it unanswered.
-  private waiting: Waiting | undefined;
+  private readonly asking: string;
   // The ledger's own conversation store, which expiry and /new reach whatever the memory setting is.
   private readonly disk: ChatMemory;
   // Everything but plain imports runs one at a time, so the delete question a
@@ -224,9 +224,14 @@ export class Bot {
     this.deps = deps;
     this.runs = deps.kernelDir ? new Runs(join(deps.kernelDir, "runs")) : undefined;
     const { config, ledger, chat, ownerId, web } = deps;
-    this.changes = new ChangeGate(() => this.now, ledger);
+    this.asking = questionScope(this.botId, ownerId);
+    this.changes = new ChangeGate(ledger, () => this.now);
+    this.changes.scope = this.asking;
     this.changes.beforeEffect = (label) => this.effect(label);
+    this.changes.guarded = (call) => this.guarded(call);
+    deps.gate.base = this.asking;
     deps.gate.beforeEffect = (label) => this.effect(label);
+    deps.gate.guarded = (call) => this.guarded(call);
     this.disk = new ChatMemory(ledger.database);
     this.memory = config.chatMemory === "ram" ? ChatMemory.ram() : this.disk;
     reconcileChat(config, ledger);
@@ -369,10 +374,13 @@ export class Bot {
       // These close an open delete question like any other message, in their
       // turn: a "yes" sent before one is answered first. The fetching does not wait.
       this.queue = this.queue.then(() => {
-        this.deps.gate.drop();
-        this.changes.drop();
-        // A source choice typed before this link ran its turn first and took the question; one typed after it finds none.
-        this.dropWhich();
+        // A failed write is already fatal, and must not also reject the queue.
+        try {
+          this.deps.gate.drop();
+          this.changes.drop();
+          // A source choice typed before this link ran its turn first and took the question; one typed after it finds none.
+          this.dropAsk("which");
+        } catch { /* ended by guarded */ }
       });
       done = this.respond(message, command, intake, false);
     } else {
@@ -403,12 +411,17 @@ export class Bot {
         giveUp: (ref) => this.giveUp(ref),
         uncertain: (ref) => this.uncertain(ref),
         done: (ref) => {
-          ledger.deleteUpdate(this.botId, ref.id);
+          // The questions this update answered or closed are over with it, in the same write; a replay before this point finds its own claim again.
+          ledger.finishUpdate(this.botId, ref.id);
           this.runs?.remove(ref.key);
-          // The questions this update answered or closed are over with it; a replay before this point finds its own claim again.
-          ledger.releaseQuestions(ref.id);
         },
-        expired: (kind, ref) => ledger.scrubQuestion(kind, ref),
+        expired: (kind, ref) => {
+          try {
+            ledger.scrubQuestion(kind, ref);
+          } catch (err) {
+            this.kernel?.fail(err instanceof Error ? err : new Error(String(err)));
+          }
+        },
         lookups: this.lookupHost(),
       },
       { ...this.deps.kernelOptions, now: () => this.now, onFailure: fatal, onSummary: (summary) => ledger.setSetting("kernel_summary", JSON.stringify(summary)) },
@@ -417,37 +430,57 @@ export class Bot {
     this.runs?.sweep((key) => ledger.pendingUpdate(key.split(":")[1]!, Number(key.split(":")[2])) !== undefined);
     const kernel = this.kernel;
     this.questionLink = {
-      open: (kind, ref, ms) => kernel.question(kind, ref, ms),
+      open: (kind, ref, until) => kernel.question(kind, ref, until),
       settle: (ref, decision) => kernel.settle(ref, decision).catch((err) => log(`a question's task could not be ended: ${errorText(err)}`)),
     };
     this.deps.gate.attach(this.questionLink);
     this.changes.attach(this.questionLink);
   }
 
-  // A question saved whose task was never made (a stop between the two writes) is given one for the time it has left; one whose ten minutes ended
-  // while the bot was down loses its words now.
+  // A ledger call whose failure is a storage error: the process ends and the update that met it stays saved, never answered as if it were a reply.
+  private guarded<T>(call: () => T): T {
+    try {
+      return call();
+    } catch (err) {
+      const trace = currentTrace();
+      if (trace) this.stored.add(trace.update);
+      this.kernel?.fail(err instanceof Error ? err : new Error(String(err)));
+      throw err;
+    }
+  }
+
+  // A question whose ten minutes ended while the bot was down loses its words before anything is read; one saved without its task (a stop between
+  // the two writes) is given one that ends at the same deadline.
   private async resumeQuestions(): Promise<void> {
     const { ledger } = this.deps;
     if (!this.kernel || !this.questionLink) return;
     const live = await this.kernel.liveQuestions();
     for (const row of ledger.questions()) {
-      if (live.has(row.ref)) continue;
-      const left = row.expires - this.now;
-      if (left <= 0) ledger.scrubQuestion(row.kind, row.ref);
-      else await this.questionLink.open(row.kind as "delete" | "change" | "which", row.ref, left);
+      if (row.expires <= this.now) this.guarded(() => ledger.scrubQuestion(row.kind, row.ref));
+      else if (!live.has(row.ref)) await this.questionLink.open(row.kind as QuestionKind, row.ref, row.expires);
     }
   }
 
-  // The source question is kept as a row and a task, like the others.
-  private askWhich(which: Which): void {
-    const ref = newRef("which");
-    this.deps.ledger.putQuestion({ kind: "which", ref, details: JSON.stringify(which), expires: this.now + ANSWER_WINDOW_MS });
-    void this.questionLink?.open("which", ref, ANSWER_WINDOW_MS).catch((err) => this.kernel?.fail(err instanceof Error ? err : new Error(String(err))));
+  // A question of the bot's own (a source choice, a briefing choice) is a row and a task, like the others.
+  private askOwn(kind: "which" | "briefing", details: object): void {
+    const asked = this.guarded(() => this.deps.ledger.askQuestion({ kind, scope: this.asking, ref: newRef(kind), details: JSON.stringify(details), expires: this.now + ANSWER_WINDOW_MS, askedBy: currentTrace()?.update }));
+    if (!asked.kept) void this.questionLink?.open(kind, asked.ref, asked.expires).catch((err) => this.kernel?.fail(err instanceof Error ? err : new Error(String(err))));
   }
 
-  private dropWhich(): void {
-    const ref = this.deps.ledger.dropQuestion("which");
+  private dropAsk(kind: "which" | "briefing"): void {
+    const ref = this.guarded(() => this.deps.ledger.dropQuestion(kind, this.asking));
     if (ref) void this.questionLink?.settle(ref, "other");
+  }
+
+  // The owner's own question, taken by this message when it is the next one after the prompt Telegram accepted and within its ten minutes.
+  private takeOwn<T>(kind: "which" | "briefing", message: TelegramMessage, claimant: number): T | undefined {
+    const { ledger } = this.deps;
+    const held = this.guarded(() => ledger.claimQuestion(kind, this.asking, claimant));
+    if (!held) return undefined;
+    void this.questionLink?.settle(held.ref, "other");
+    this.guarded(() => ledger.scrubClaimed(kind, this.asking, claimant));
+    if (this.now > held.expires || held.details === "{}" || held.message === undefined || message.message_id <= held.message) return undefined;
+    return JSON.parse(held.details) as T;
   }
 
   // The saved update of a task, when it is this bot's and the owner's own private message. A row of this bot that can no longer be read or is
@@ -594,18 +627,14 @@ export class Bot {
   // `ordered` is false for a link or a repair, which does not wait its turn: only a message in the queue's order may end or answer a pending question.
   private async respond(message: TelegramMessage, command: Command, intake: string | undefined, ordered = true): Promise<void> {
     const chatId = message.chat.id;
-    // Any message, of whatever kind, takes the waiting question: only the very next one can answer it.
-    const waiting = this.waiting;
-    this.waiting = undefined;
-    // The same holds for "Which one do you mean?": a command or a confirmation that comes first also ends it.
-    // The update's number claims the question, so its own replay finds it again and no other update can answer it.
+    // The update's number claims each question, so its own replay finds it again and no other update can answer it.
     const claimant = currentTrace()?.update ?? message.message_id;
+    // Any message, of whatever kind, takes the waiting question: only the very next one can answer it.
+    const waiting = this.takeOwn<Waiting>("briefing", message, claimant);
+    // The same holds for "Which one do you mean?": a command or a confirmation that comes first also ends it.
     if (ordered) {
-      const asked = this.deps.ledger.claimQuestion("which", claimant);
-      if (asked) {
-        void this.questionLink?.settle(asked.ref, "other");
-        if (this.now <= asked.expires && asked.details !== "{}") this.offered.set(message.message_id, JSON.parse(asked.details) as Which);
-      }
+      const which = this.takeOwn<Which>("which", message, claimant);
+      if (which) this.offered.set(message.message_id, which);
     }
     try {
       if (command.kind !== "import" && command.kind !== "repair" && command.kind !== "sweep-failed") {
@@ -623,11 +652,13 @@ export class Bot {
       await this.run(chatId, command, intake, message, waiting);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
+      // A storage error has ended the process and kept the update: the owner is not told it failed, and it is answered after the restart.
+      if (this.stored.has(currentTrace()?.update ?? -1)) return;
       await this.deps.chat.sendMessage(chatId, `That failed: ${errorText(err)}`).catch((sendErr) => log(errorText(sendErr)));
     } finally {
       this.offered.delete(message.message_id);
       // Without the kernel no task's end releases the claim.
-      if (!this.kernel) this.deps.ledger.releaseQuestions(claimant);
+      if (!this.kernel) this.deps.ledger.releaseQuestions(this.botId, claimant);
     }
   }
 
@@ -722,6 +753,7 @@ export class Bot {
         // A tool in this reply may have asked the delete question or a briefing one.
         this.deps.gate.asked(sent);
         this.changes.asked(sent);
+        for (const kind of ["which", "briefing"] as const) this.guarded(() => this.deps.ledger.setQuestionMessage(kind, this.asking, sent));
         // The reply is out: a failure to keep it is not a failure to answer.
         try {
           answer.remember?.(sent);
@@ -966,7 +998,8 @@ export class Bot {
     if (!pending || pending.chatId !== message.chat.id) return undefined;
     // The conversation must still be the one the question was put in, under this process's own epoch.
     const guard: Guard = { epoch: this.memory.epoch, scope: pending.scope, ...(pending.reader !== undefined ? { reader: pending.reader } : {}) };
-    if (!typed || !this.holds(guard, pending.chatId) || this.lookup) return undefined;
+    // Search is read again here, so a setting turned off, a key removed or a paid trial begun since the question was asked still governs.
+    if (!typed || !this.searching || !this.holds(guard, pending.chatId) || this.lookup) return undefined;
     const said = terms(text);
     // The name or id of one option, whole, settles it; otherwise only words that one option alone has can, never a word the options share.
     const exact = pending.options.filter((option) => option.words.length > 0 && (sameWords(terms(option.label), said) || sameWords(terms(option.id), said)));
@@ -1047,7 +1080,7 @@ export class Bot {
     if (!named && broken.length > 1) {
       const options = (matching.length > 1 ? matching : broken).map((source) => ({ id: source.id, label: source.label, url: source.url, words: terms(`${source.id} ${source.label}`) }));
       currentTrace()?.question();
-      this.askWhich({ chatId, text, scope: guard.scope, reader: guard.reader, options });
+      this.askOwn("which", { chatId, text, scope: guard.scope, reader: guard.reader, options } satisfies Which);
       return { text: `More than one source failed: ${options.map((option) => option.label).join(", ")}. Which one do you mean?` };
     }
     const failed = named ? { label: named.label, url: named.url } : undefined;
@@ -1394,7 +1427,7 @@ export class Bot {
     const chosen = select(this.memory, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text: said, now, ...(pick ? { pick } : {}) });
     if ("ask" in chosen) {
       currentTrace()?.question();
-      this.waiting = { chatId, scope, text: said, offered: chosen.offered };
+      this.askOwn("briefing", { chatId, scope, text: said, offered: chosen.offered } satisfies Waiting);
       return { text: chosen.ask };
     }
     // "Look it up" searches for the message before it, and only for one the owner typed and code would send.

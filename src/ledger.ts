@@ -109,7 +109,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL, routine INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS pending_updates (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, turn_open INTEGER NOT NULL DEFAULT 0, cuts INTEGER NOT NULL DEFAULT 0, effect TEXT, unsent TEXT, PRIMARY KEY (bot, update_id));
       CREATE TABLE IF NOT EXISTS pending_lookups (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, runs INTEGER NOT NULL DEFAULT 0, checkpoint TEXT, PRIMARY KEY (bot, update_id));
-      CREATE TABLE IF NOT EXISTS questions (kind TEXT PRIMARY KEY, ref TEXT NOT NULL, details TEXT NOT NULL, expires INTEGER NOT NULL, message INTEGER, claimed_by INTEGER);
+      CREATE TABLE IF NOT EXISTS questions (kind TEXT PRIMARY KEY, scope TEXT NOT NULL, ref TEXT NOT NULL, details TEXT NOT NULL, expires INTEGER NOT NULL, message INTEGER, asked_by INTEGER, claimed_by INTEGER);
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
     // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat
@@ -280,47 +280,73 @@ export class Ledger {
 
 
   // Part durable-questions of TUBE-139: a question the owner is asked and may answer within ten minutes. One row per kind, the words and what a
-  // yes would do as data in `details`, never in the kernel's file. A row is claimed by the one update that answers it, so a replay of that update
-  // finds its own claim and no other update can answer; the claim is released when the update's task ends.
-  putQuestion(q: { kind: string; ref: string; details: string; expires: number }): void {
-    this.db.prepare("INSERT OR REPLACE INTO questions (kind, ref, details, expires, message, claimed_by) VALUES (?, ?, ?, ?, NULL, NULL)").run(q.kind, q.ref, q.details, q.expires);
+  // yes would do as data in `details`, never in the kernel's file. Every operation names the scope the question was put in (bot, owner and, for a
+  // deletion, the library), so a bot or owner set up afterwards cannot inherit it. A row is claimed by the one update that answers it, so a
+  // replay of that update finds its own claim and no other can answer; its words are removed once the claim has read them, and the claim is
+  // released in the write that removes the update.
+  // A replay of the update that asked a question Telegram already accepted keeps that question, its ref and its deadline, and says so.
+  askQuestion(q: { kind: string; scope: string; ref: string; details: string; expires: number; askedBy: number | undefined }): { ref: string; expires: number; kept: boolean } {
+    const held = this.db.prepare("SELECT ref, expires, message, asked_by, scope FROM questions WHERE kind = ?").get(q.kind);
+    if (held && q.askedBy !== undefined && Number(held.asked_by) === q.askedBy && held.scope === q.scope && held.message !== null) {
+      return { ref: String(held.ref), expires: Number(held.expires), kept: true };
+    }
+    this.db.prepare("INSERT OR REPLACE INTO questions (kind, scope, ref, details, expires, message, asked_by, claimed_by) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL)").run(q.kind, q.scope, q.ref, q.details, q.expires, q.askedBy ?? null);
+    return { ref: q.ref, expires: q.expires, kept: false };
   }
 
-  question(kind: string): StoredQuestion | undefined {
-    const row = this.db.prepare("SELECT kind, ref, details, expires, message, claimed_by FROM questions WHERE kind = ?").get(kind);
+  question(kind: string, scope: string): StoredQuestion | undefined {
+    const row = this.db.prepare("SELECT kind, scope, ref, details, expires, message, claimed_by FROM questions WHERE kind = ? AND scope = ?").get(kind, scope);
     return row ? storedQuestion(row) : undefined;
   }
 
   questions(): StoredQuestion[] {
-    return this.db.prepare("SELECT kind, ref, details, expires, message, claimed_by FROM questions").all().map(storedQuestion);
+    return this.db.prepare("SELECT kind, scope, ref, details, expires, message, claimed_by FROM questions").all().map(storedQuestion);
   }
 
   // The number of the message that showed the question, so a yes typed before it is not taken for an answer.
-  setQuestionMessage(kind: string, message: number): void {
-    this.db.prepare("UPDATE questions SET message = ? WHERE kind = ? AND message IS NULL AND claimed_by IS NULL").run(message, kind);
+  setQuestionMessage(kind: string, scope: string, message: number): void {
+    this.db.prepare("UPDATE questions SET message = ? WHERE kind = ? AND scope = ? AND message IS NULL AND claimed_by IS NULL").run(message, kind, scope);
   }
 
-  // One statement: the row is taken by the first update to claim it, and again by that same update, never by another.
-  claimQuestion(kind: string, claimant: number): StoredQuestion | undefined {
-    const taken = this.db.prepare("UPDATE questions SET claimed_by = ? WHERE kind = ? AND (claimed_by IS NULL OR claimed_by = ?)").run(claimant, kind, claimant);
-    return Number(taken.changes) === 1 ? this.question(kind) : undefined;
+  // One statement: the row is taken by the first update to claim it, and again by that same update, never by another or by the update that asked it.
+  claimQuestion(kind: string, scope: string, claimant: number): StoredQuestion | undefined {
+    const taken = this.db.prepare("UPDATE questions SET claimed_by = ? WHERE kind = ? AND scope = ? AND (claimed_by IS NULL OR claimed_by = ?) AND (asked_by IS NULL OR asked_by != ?)").run(claimant, kind, scope, claimant, claimant);
+    return Number(taken.changes) === 1 ? this.question(kind, scope) : undefined;
   }
 
-  // The question's words and doing are removed when its ten minutes end; the row stays so a late yes is told it expired.
+  // The words and doing of a question leave its row once they have been read, or when its ten minutes end; an empty row stays so a late yes is
+  // told the question expired.
   scrubQuestion(kind: string, ref: string): void {
-    this.db.prepare("UPDATE questions SET details = '{}' WHERE kind = ? AND ref = ? AND claimed_by IS NULL").run(kind, ref);
+    this.db.prepare("UPDATE questions SET details = '{}' WHERE kind = ? AND ref = ?").run(kind, ref);
+  }
+
+  scrubClaimed(kind: string, scope: string, claimant: number): void {
+    this.db.prepare("UPDATE questions SET details = '{}' WHERE kind = ? AND scope = ? AND claimed_by = ?").run(kind, scope, claimant);
   }
 
   // Closes an unclaimed question; the ref says which task to end.
-  dropQuestion(kind: string): string | undefined {
-    const row = this.db.prepare("SELECT ref FROM questions WHERE kind = ? AND claimed_by IS NULL").get(kind);
+  dropQuestion(kind: string, scope: string): string | undefined {
+    const row = this.db.prepare("SELECT ref FROM questions WHERE kind = ? AND scope = ? AND claimed_by IS NULL").get(kind, scope);
     if (!row) return undefined;
-    this.db.prepare("DELETE FROM questions WHERE kind = ? AND claimed_by IS NULL").run(kind);
+    this.db.prepare("DELETE FROM questions WHERE kind = ? AND scope = ? AND claimed_by IS NULL").run(kind, scope);
     return String(row.ref);
   }
 
-  releaseQuestions(claimant: number): void {
-    this.db.prepare("DELETE FROM questions WHERE claimed_by = ?").run(claimant);
+  // The claims an update made end with it, in the write that removes it, so neither outlives the other.
+  finishUpdate(bot: string, updateId: number): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.deleteUpdate(bot, updateId);
+      this.releaseQuestions(bot, updateId);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  releaseQuestions(bot: string, claimant: number): void {
+    this.db.prepare("DELETE FROM questions WHERE claimed_by = ? AND substr(scope, 1, ?) = ?").run(claimant, bot.length + 1, `${bot}:`);
   }
 
   // One statement, so the bot and a command beside it cannot both take the last
@@ -675,6 +701,7 @@ export class Ledger {
 
 export interface StoredQuestion {
   kind: string;
+  scope: string;
   ref: string;
   details: string;
   expires: number;
@@ -685,6 +712,7 @@ export interface StoredQuestion {
 function storedQuestion(row: Record<string, unknown>): StoredQuestion {
   return {
     kind: String(row.kind),
+    scope: String(row.scope),
     ref: String(row.ref),
     details: String(row.details),
     expires: Number(row.expires),

@@ -52,7 +52,7 @@ const Answer = defineSignal({ name: "tuber.answer", version: 1, schema: obj({ de
 interface QuestionInput {
   kind: string;
   ref: string;
-  ms: number;
+  until: number;
 }
 
 export interface LookupHost {
@@ -161,7 +161,7 @@ export class Kernel {
         const storage = await openNodeSqliteStorage(file);
         try {
           // A failure while opening is classified below, never reported: the process must not end before a refused file is set aside.
-          const harness = await Harness.open(storage, { models: createModels(), registry, settings: { restartLimit: Infinity }, onReport: (report) => {
+          const harness = await Harness.open(storage, { now, models: createModels(), registry, settings: { restartLimit: Infinity }, onReport: (report) => {
             if (report.kind === "storage_failed" && kernel) fail(report.error as Error);
           } }, BACKGROUND_CONTEXT);
           return { harness, root: await harness.root(BACKGROUND_CONTEXT) };
@@ -254,11 +254,11 @@ export class Kernel {
   }
 
   // Starts the task of a question once; a second call for the same ref finds the first.
-  question(kind: string, ref: string, ms: number): Promise<void> {
+  question(kind: string, ref: string, until: number): Promise<void> {
     const created = this.admitting.then(async () => {
       if ((await this.questionTasks()).some((q) => q.input.ref === ref)) return;
       await this.root.commit(async (tx) => {
-        await tx.createTask(this.questionTask, { kind, ref, ms: Math.max(0, ms) } satisfies QuestionInput, { ownership: { kind: "conversation" } });
+        await tx.createTask(this.questionTask, { kind, ref, until } satisfies QuestionInput, { ownership: { kind: "conversation" } });
       }, BACKGROUND_CONTEXT);
     });
     this.admitting = created.catch(() => {});
@@ -456,8 +456,8 @@ function makeLookupTask(kernel: () => Kernel, host: KernelHost, retryMs: number)
   });
 }
 
-// Sleeps until the owner's one answer or the deadline. Time is counted from creation on the kernel's own clock, so the owner's ten minutes
-// run through downtime, and a deadline that passed while the bot was down wakes the task as soon as it starts.
+// Sleeps until the owner's one answer or the deadline, which is absolute and the same one the ledger row holds, so the ten minutes run through
+// downtime and a crash before the first sleep was written starts no new delay. A deadline that passed while the bot was down wakes the task at start.
 function makeQuestionTask(host: KernelHost) {
   type Runtime = TaskRuntime<QuestionInput, { phase: "wait" } | { phase: "woke" }, null, object>;
   return defineTask<QuestionInput, { phase: "wait" } | { phase: "woke" }, null>({
@@ -466,7 +466,7 @@ function makeQuestionTask(host: KernelHost) {
     initial: () => ({ phase: "wait" }),
     phases: {
       wait: (task, runtime: Runtime, context) =>
-        runtime.commit(() => ({ status: "sleeping", signals: [Answer.key("answer")], until: runtime.now() + task.input.ms, checkpoint: { phase: "woke" } }), context),
+        runtime.commit(() => ({ status: "sleeping", signals: [Answer.key("answer")], until: task.input.until, checkpoint: { phase: "woke" } }), context),
       woke: async (task, runtime: Runtime, context) => {
         const state = await runtime.readSignal(Answer, "answer", context);
         if (state?.kind !== "value") host.expired?.(task.input.kind, task.input.ref);

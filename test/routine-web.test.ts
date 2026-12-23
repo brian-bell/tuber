@@ -768,7 +768,7 @@ function chatWorld(sources: boolean, background?: (job: Promise<unknown>) => voi
   const w = world();
   const statusDir = mkdtempSync(join(tmpdir(), "tuber-status-"));
   if (sources) w.store.saveBriefing({ ...w.store.briefings()[0]!, name: "feed", title: "Feed", sources: [{ id: "f", label: "Feed", kind: "feed", url: "https://feeds.example.org/rust.xml", official: true }] });
-  const gate = new ChangeGate(() => FRIDAY.getTime());
+  const gate = new ChangeGate(w.store, () => FRIDAY.getTime());
   const routines = new BriefingChat({
     ledger: w.store,
     chat: w.chat,
