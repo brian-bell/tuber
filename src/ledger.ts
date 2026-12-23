@@ -96,6 +96,7 @@ export class Ledger {
     this.db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
+      PRAGMA secure_delete = ON;
       CREATE TABLE IF NOT EXISTS readings (key TEXT PRIMARY KEY, reading_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS checks (model TEXT PRIMARY KEY, suite TEXT NOT NULL, passed INTEGER NOT NULL, at TEXT NOT NULL);
@@ -292,6 +293,11 @@ export class Ledger {
     }
     this.db.prepare("INSERT OR REPLACE INTO questions (kind, scope, ref, details, expires, message, asked_by, claimed_by) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL)").run(q.kind, q.scope, q.ref, q.details, q.expires, q.askedBy ?? null);
     return { ref: q.ref, expires: q.expires, kept: false };
+  }
+
+  // Whether the update put a question that Telegram accepted, so its replay has nothing left to show.
+  askedAndShown(update: number | undefined): boolean {
+    return update !== undefined && this.db.prepare("SELECT 1 FROM questions WHERE asked_by = ? AND message IS NOT NULL").get(update) !== undefined;
   }
 
   question(kind: string, scope: string): StoredQuestion | undefined {

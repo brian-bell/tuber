@@ -167,7 +167,8 @@ interface Waiting {
   chatId: number;
   scope: string;
   text: string;
-  offered: BriefingSnapshot[];
+  // The first message number of each briefing offered; the briefings themselves are read from the ledger when the answer comes, so one it has pruned is not brought back.
+  offered: number[];
 }
 
 const sameWords = (a: string[], b: string[]): boolean => a.length > 0 && a.length === b.length && a.every((word) => b.includes(word));
@@ -479,7 +480,7 @@ export class Bot {
     if (!held) return undefined;
     void this.questionLink?.settle(held.ref, "other");
     this.guarded(() => ledger.scrubClaimed(kind, this.asking, claimant));
-    if (this.now > held.expires || held.details === "{}" || held.message === undefined || message.message_id <= held.message) return undefined;
+    if (this.now >= held.expires || held.details === "{}" || held.message === undefined || message.message_id <= held.message) return undefined;
     return JSON.parse(held.details) as T;
   }
 
@@ -500,7 +501,7 @@ export class Bot {
     // A row of another bot token is left as it is, for that bot if it returns, and is not answered from here.
     if (bot !== this.botId) return undefined;
     if (!update || !this.kernelWorthy(update)) {
-      ledger.deleteUpdate(bot, ref.id);
+      ledger.finishUpdate(bot, ref.id);
       return undefined;
     }
     return update;
@@ -746,6 +747,8 @@ export class Bot {
         return;
       }
       case "free": {
+        // A question this update asked was already shown and noted: its reply is not made again, which could name another action than the one a yes will do.
+        if (this.guarded(() => this.deps.ledger.askedAndShown(currentTrace()?.update))) return;
         const choice = this.offered.has(message.message_id);
         const answer = await this.think(message, command.text, command.typed !== false, waiting);
         if (answer.after) currentTrace()?.continuing();
@@ -1416,18 +1419,22 @@ export class Bot {
     return { epoch: this.memory.epoch, scope, reader: spec.provider };
   }
 
+  private stillOffered(waiting: Waiting, scope: string): BriefingSnapshot[] {
+    return this.deps.ledger.snapshots(waiting.chatId, scope, "").filter((snapshot) => waiting.offered.includes(snapshot.messageId));
+  }
+
   // The conversation: no tools, and the recent conversation with the newest briefing.
   private async converse(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean, waiting: Waiting | undefined, guard: Guard, refused = false): Promise<Answer> {
     const { ledger } = this.deps;
     const now = this.now;
     const chatId = message.chat.id;
     // The answer to "Which briefing do you mean?" settles the question that was put, not a new one.
-    const pick = waiting && waiting.chatId === chatId && waiting.scope === scope ? pickOffered(waiting.offered, message.reply_to_message?.message_id, text) : undefined;
+    const pick = waiting && waiting.chatId === chatId && waiting.scope === scope ? pickOffered(this.stillOffered(waiting, scope), message.reply_to_message?.message_id, text) : undefined;
     const said = pick && waiting ? waiting.text : text;
     const chosen = select(this.memory, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text: said, now, ...(pick ? { pick } : {}) });
     if ("ask" in chosen) {
       currentTrace()?.question();
-      this.askOwn("briefing", { chatId, scope, text: said, offered: chosen.offered } satisfies Waiting);
+      this.askOwn("briefing", { chatId, scope, text: said, offered: chosen.offered.map((snapshot) => snapshot.messageId) } satisfies Waiting);
       return { text: chosen.ask };
     }
     // "Look it up" searches for the message before it, and only for one the owner typed and code would send.

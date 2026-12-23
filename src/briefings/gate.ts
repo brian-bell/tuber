@@ -70,14 +70,20 @@ export class ChangeGate {
     if (word !== "yes") return settled(null);
     if (!typed) return settled("Nothing changed: a forwarded or inline-bot yes does not count. Ask again and type yes yourself.");
     if (pending.message === undefined || messageId <= pending.message) return settled("Nothing changed: that yes came before the question. Ask again.");
-    if (this.now() > pending.expires || !details.action) return settled("Nothing changed: the question expired. Ask again.");
+    if (this.now() >= pending.expires || !details.action) return settled("Nothing changed: the question expired. Ask again.");
     if (!this.execute) throw new Error("no briefing chat is attached to carry out a yes");
-    if (details.action.kind === "change") this.beforeEffect?.("a routine change");
-    spent();
+    // A change is read and marked before it is applied. A run keeps its action until it marks its own start, where the routine is resolved, so a
+    // restart before that point still carries it out; its words leave the row once the run ends, and a restart after the mark is told the result is unknown.
+    if (details.action.kind === "change") {
+      this.beforeEffect?.("a routine change");
+      spent();
+    }
     try {
       return await this.execute(details.action);
     } catch (err) {
       return err instanceof ChangeError ? `Nothing changed. ${err.message}` : `That failed: ${errorText(err)}`;
+    } finally {
+      if (details.action.kind === "run") spent();
     }
   }
 }

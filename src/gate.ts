@@ -39,7 +39,7 @@ export class DeleteGate {
   }
 
   private get scope(): string {
-    return this.base + this.baseUrl;
+    return this.base + (this.client.libraryId?.() ?? this.baseUrl);
   }
 
   async ask(id: string, typed: boolean): Promise<string> {
@@ -84,7 +84,7 @@ export class DeleteGate {
     if (pending.message === undefined || messageId <= pending.message) {
       return settled("Nothing was deleted: that yes came before the question. Ask again.");
     }
-    if (this.now() > pending.expires || details.id === undefined) return settled("Nothing was deleted: the question expired. Ask again.");
+    if (this.now() >= pending.expires || details.id === undefined) return settled("Nothing was deleted: the question expired. Ask again.");
     // Marked before the words leave the row: a restart after this point is told the result is unknown and never deletes again.
     this.beforeEffect?.("a deletion");
     spent();

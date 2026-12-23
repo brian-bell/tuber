@@ -1,143 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, appendFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MockLanguageModelV4 } from "ai/test";
-import { Bot } from "../src/bot.js";
-import { loadConfig } from "../src/config.js";
 import { DeleteGate } from "../src/gate.js";
-import { Importer } from "../src/importer.js";
+import { ChangeGate } from "../src/briefings/gate.js";
+import { ReadingLiteClient } from "../src/readinglite.js";
 import { Kernel, type KernelHost } from "../src/kernel/kernel.js";
 import { Ledger } from "../src/ledger.js";
-import { checkKey } from "../src/model/checks.js";
-import { parseSpec } from "../src/model/providers.js";
-import { writeOldRows } from "./routine-rows.js";
 import { FakeChat, Library, OWNER } from "./fakes.js";
-import { chatScope } from "../src/chat/scope.js";
-import { calls, says } from "./models.js";
 import { questionScope } from "../src/questions.js";
 import type { TelegramUpdate } from "../src/telegram.js";
-
-// Intent: the approved plan TUBE-139, part durable-questions: "a question asked before a restart still takes the owner's answer after it, until
-// its ten minutes end." Each test names its numbered check from that plan; a "restart" closes the bot and opens a new one over the same state folder.
-
-const T0 = Date.parse("2026-12-23T12:05:00.000Z");
-const MIN = 60_000;
-const folder = () => mkdtempSync(join(tmpdir(), "tuber-questions-"));
-
-interface Run {
-  chat: FakeChat;
-  store: Ledger;
-  model: { plain: number };
-  prompts: string[];
-}
-
-const configFor = (dir: string, env: NodeJS.ProcessEnv = {}) =>
-  loadConfig({
-    TUBER_SEARCH: "on",
-    TUBER_BRAVE_API_KEY: "brave-test-000000",
-    CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
-    TUBER_CLOUDFLARE_AI_TOKEN: "cf-gateway-test-000000",
-    TUBER_TELEGRAM_TOKEN: "7001:test",
-    TUBER_STATUS_DIR: dir,
-    TUBER_STATE_DIR: dir,
-    ...env,
-  });
-
-interface Over {
-  at?: number;
-  firstMessage?: number;
-  updates?: (chat: FakeChat) => TelegramUpdate[];
-  refuse?: boolean;
-  call?: [string, object];
-  seed?: (store: Ledger, scope: string) => void;
-  searched?: string[];
-  env?: NodeJS.ProcessEnv;
-  // Called as the bot sends its first reply, with the ledger and the folder as they stand then.
-  atSend?: (store: Ledger) => void;
-  fatal?: (err: Error) => void;
-  breakStore?: (store: Ledger) => void;
-}
-
-// One life of the bot over a state folder: it reads the given updates, then stops once nothing more arrives. The clock starts at `at` and runs on,
-// and the kernel keeps its deadlines on it, as in service. `refuse` makes Telegram refuse every reply, as when a restart cuts a reply off.
-async function life(dir: string, library: Library, over: Over = {}): Promise<Run> {
-  const settings = configFor(dir, over.env);
-  const store = Ledger.open(dir);
-  store.recordCheck("anthropic/claude-opus-5.5", checkKey(settings, parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
-  if (store.briefings().length === 0) writeOldRows(store, "2026-12-23");
-  over.seed?.(store, chatScope(settings, store, OWNER));
-  const started = Date.now();
-  const clock = () => (over.at ?? T0) + (Date.now() - started);
-  const chat = new FakeChat();
-  chat.messageId = over.firstMessage ?? 100;
-  const updates = over.updates?.(chat) ?? [];
-  const stop = new AbortController();
-  let idle: ReturnType<typeof setTimeout> | undefined;
-  chat.getUpdates = async (_offset, signal) => {
-    const next = updates.splice(0);
-    if (next.length > 0) return next;
-    idle ??= setTimeout(() => stop.abort(), 500);
-    await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
-    return [];
-  };
-  const send = chat.sendMessage.bind(chat);
-  let first = true;
-  chat.sendMessage = async (chatId, text, options) => {
-    if (first) {
-      first = false;
-      over.atSend?.(store);
-    }
-    if (over.refuse) throw new Error("Telegram refused");
-    return send(chatId, text, options);
-  };
-  const tally = { plain: 0 };
-  const prompts: string[] = [];
-  const model = new MockLanguageModelV4({
-    doGenerate: async ({ prompt }) => {
-      prompts.push(JSON.stringify(prompt));
-      const system = JSON.stringify(prompt[0]);
-      if (system.includes("You write one short scheduled message")) {
-        tally.plain++;
-        return says("Stretch your legs.");
-      }
-      if (prompt.at(-1)!.role === "tool" || !over.call) return says("Done.");
-      return calls(over.call[0], over.call[1]);
-    },
-  });
-  const bot = new Bot({
-    config: settings,
-    chat,
-    client: library,
-    importer: new Importer(library, store, { baseUrl: settings.readingLiteUrl, sleep: async () => {} }),
-    gate: new DeleteGate(library, store, settings.readingLiteUrl, clock),
-    ledger: store,
-    ownerId: OWNER,
-    modelFor: () => ({ model, reasoning: "low" as const }),
-    now: clock,
-    kernelDir: dir,
-    kernelOptions: { retryMs: 100 },
-    fatal: over.fatal ?? ((err) => assert.fail(String(err))),
-    web: { fetch: async () => new Response("not found", { status: 404 }), resolve: async () => ["93.184.216.34"], search: async (query) => { over.searched?.push(query); return []; } },
-  });
-  over.breakStore?.(store);
-  const guard = setTimeout(() => stop.abort(), 10_000);
-  await bot.openKernel();
-  await bot.listen(stop.signal);
-  clearTimeout(guard);
-  return { chat, store, model: tally, prompts };
-}
-
-const library = () => {
-  const l = new Library();
-  l.add({ id: "rd_essay", status: "ready", title: "How to do great work" });
-  return l;
-};
-
-const typed = (text: string) => (chat: FakeChat) => [chat.says(text)];
-const deleteScope = (dir: string) => questionScope("7001", OWNER, configFor(dir).readingLiteUrl);
-const botScope = () => questionScope("7001", OWNER);
+import { T0, MIN, folder, configFor, life, library, typed, deleteScope, botScope } from "./question-life.js";
 
 test("plan check 1: a delete question asked before a restart takes a yes after it, deleting once; the same yes again deletes nothing", async () => {
   const dir = folder();
@@ -174,9 +49,12 @@ test("plan check 1: a yes whose reply Telegram refused is not run again when the
   reopened.store.close();
 });
 
-// The two cut points of a yes: after the update claimed the question and before the effect, and after the effect began and before the reply. The
-// state a crash leaves is written directly, as the real crash would leave it, and a new bot opens it.
-async function cut(kind: "delete" | "change" | "run", point: "claimed" | "after-effect") {
+// A yes cut off by a real SIGKILL at each boundary of its effect: before the effect's mark is written, and after the effect itself began. A child
+// process (test/question-child.ts) answers yes over a disposable folder and kills itself there; a new bot then opens what the kill left.
+const rust = (store: Ledger) => store.briefings().find((def) => def.name === "rust")!;
+const revisionOf = (store: Ledger) => (JSON.parse(String(store.database.prepare("SELECT definition FROM briefings WHERE name = 'rust'").get()!.definition)) as { rev: string }).rev;
+
+async function cut(kind: "delete" | "change" | "run", point: "before-mark" | "after-effect") {
   const dir = folder();
   const l = library();
   const seed = (store: Ledger) => {
@@ -188,36 +66,34 @@ async function cut(kind: "delete" | "change" | "run", point: "claimed" | "after-
       : kind === "change"
         ? { updates: typed("move Rust to 8am"), call: ["propose_routine_change", { action: "set_time", name: "rust", time: "8am" }] as [string, object] }
         : { updates: typed("send me the rust briefing"), call: ["run_routine", { name: "rust" }] as [string, object], seed };
-  const first = await life(dir, l, asking);
-  first.store.close();
+  (await life(dir, l, asking)).store.close();
 
-  const store = Ledger.open(dir);
-  const yes = new FakeChat();
-  yes.messageId = 200;
-  const update = yes.says("yes");
-  store.admitUpdate("7001", "telegram_offset:7001", update.update_id, JSON.stringify(update));
-  const scope = kind === "delete" ? deleteScope(dir) : botScope();
-  const row = store.claimQuestion(kind === "delete" ? "delete" : "change", scope, update.update_id);
-  assert.ok(row, "the yes claimed the question");
-  if (point === "after-effect") {
-    store.markEffect("7001", update.update_id, kind === "delete" ? "a deletion" : kind === "change" ? "a routine change" : "a routine run");
-    store.scrubClaimed(kind === "delete" ? "delete" : "change", scope, update.update_id);
-    if (kind === "delete") l.deleted.push("rd_essay");
-  }
-  store.close();
-  const after = await life(dir, l, { at: T0 + MIN, firstMessage: 300, ...(kind === "run" ? { seed } : {}) });
-  return { after, l };
+  const label = kind === "delete" ? "a deletion" : kind === "change" ? "a routine change" : "a routine run";
+  const at = point === "before-mark" ? { label, when: "before" } : kind === "delete" ? "delete-effect" : kind === "change" ? "change-effect" : { label, when: "after" };
+  const child = spawn(process.execPath, [join(import.meta.dirname, "question-child.js"), JSON.stringify({ dir, at, run: kind === "run" })], { stdio: ["ignore", "ignore", "inherit"] });
+  const signal = await new Promise<string | null>((resolve) => child.on("exit", (_code, sig) => resolve(sig)));
+  assert.equal(signal, "SIGKILL", "the child was killed at the boundary, not ended on its own");
+
+  const left = Ledger.open(dir);
+  const before = { time: rust(left).time, rev: revisionOf(left) };
+  left.close();
+  const effects = existsSync(join(dir, "effects.log")) ? readFileSync(join(dir, "effects.log"), "utf8").trim().split("\n") : [];
+  const after = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 300, ...(kind === "run" ? { seed } : {}) });
+  return { after, l, before, effects };
 }
 
 for (const kind of ["delete", "change", "run"] as const) {
-  test(`plan check 1 and 5: a ${kind} yes cut off after it claimed the question is carried out once when the bot reopens`, async () => {
-    const { after, l } = await cut(kind, "claimed");
+  test(`plan check 1 and 5: a ${kind} yes killed before its effect was marked is carried out once when the bot reopens`, async () => {
+    const { after, l, before, effects } = await cut(kind, "before-mark");
+    assert.deepEqual(effects, []);
     if (kind === "delete") {
       assert.match(after.chat.texts[0]!, /^Deleted /);
       assert.deepEqual(l.deleted, ["rd_essay"]);
     } else if (kind === "change") {
+      assert.equal(before.time, "07:00");
       assert.match(after.chat.texts[0]!, /now Wed 8:00 am ET/);
       assert.equal(rust(after.store).time, "08:00");
+      assert.notEqual(revisionOf(after.store), before.rev);
     } else {
       assert.equal(after.model.plain, 1);
       assert.ok(after.chat.texts.some((text) => /Stretch your legs/.test(text)));
@@ -225,12 +101,14 @@ for (const kind of ["delete", "change", "run"] as const) {
     after.store.close();
   });
 
-  test(`plan check 1 and 5: a ${kind} yes cut off after its effect began is not run again, and the owner is told the result is unknown`, async () => {
-    const { after, l } = await cut(kind, "after-effect");
+  test(`plan check 1 and 5: a ${kind} yes killed after its effect began is not run again, and the owner is told the result is unknown`, async () => {
+    const { after, l, before, effects } = await cut(kind, "after-effect");
     assert.match(after.chat.texts[0]!, new RegExp(`interrupted ${kind === "delete" ? "a deletion" : kind === "change" ? "a routine change" : "a routine run"}`));
-    assert.equal(after.model.plain, 0);
-    assert.equal(rust(after.store).time, "07:00");
-    assert.deepEqual(l.deleted, kind === "delete" ? ["rd_essay"] : []);
+    assert.equal(after.model.plain, 0, "no routine ran after the reopen");
+    assert.deepEqual(l.deleted, [], "nothing was deleted by the reopened bot");
+    assert.deepEqual(effects, kind === "delete" ? ["delete rd_essay"] : kind === "change" ? ["change saved"] : []);
+    assert.equal(rust(after.store).time, kind === "change" ? "08:00" : "07:00");
+    if (kind !== "run") assert.equal(revisionOf(after.store), before.rev, "the reopened bot saved no further revision");
     after.store.close();
   });
 }
@@ -336,8 +214,6 @@ test("the ledger keeps a question its asking update asks again, and gives its cl
   store.close();
 });
 
-const rust = (store: Ledger) => store.briefings().find((def) => def.name === "rust")!;
-const revisionOf = (store: Ledger) => (JSON.parse(String(store.database.prepare("SELECT definition FROM briefings WHERE name = 'rust'").get()!.definition)) as { rev: string }).rev;
 
 test("plan check 5: a routine change confirmed after a restart is saved once with a new revision", async () => {
   const dir = folder();
@@ -496,24 +372,138 @@ test("a failing question write is a storage error: the process is told to end an
   run.store.close();
 });
 
-test("plan check 6: a declined routine proposal's words are in neither of the kernel's files, while open or closed, nor in a question row afterwards", async () => {
+test("a deletion question belongs to the library it was shown for, though another sign-in reaches the same address", async () => {
+  const store = Ledger.open(folder());
+  const a = Object.assign(library(), { libraryId: () => "library-of-token-a" });
+  const b = Object.assign(library(), { libraryId: () => "library-of-token-b" });
+  const gateA = new DeleteGate(a, store, "https://library.example");
+  const gateB = new DeleteGate(b, store, "https://library.example");
+  await gateA.ask("rd_essay", true);
+  gateA.asked(10);
+  assert.equal(await gateB.answer("yes", 11, true), null);
+  assert.deepEqual([...a.deleted, ...b.deleted], []);
+  assert.match((await gateA.answer("yes", 12, true))!, /^Deleted /);
+  assert.deepEqual(a.deleted, ["rd_essay"]);
+  store.close();
+});
+
+test("a reading-lite client names its library by the address and sign-in together, without holding the sign-in in the name", () => {
+  const one = new ReadingLiteClient("https://library.example", "rl_secret_one").libraryId();
+  assert.notEqual(one, new ReadingLiteClient("https://library.example", "rl_secret_two").libraryId());
+  assert.notEqual(one, new ReadingLiteClient("https://other.example", "rl_secret_one").libraryId());
+  assert.equal(one, new ReadingLiteClient("https://library.example", "rl_secret_one").libraryId());
+  assert.equal(one.includes("rl_secret_one"), false);
+});
+
+test("a yes at the exact moment the ten minutes end is too late, and one a millisecond before it is not", async () => {
+  const store = Ledger.open(folder());
+  let now = T0;
+  const l = library();
+  const gate = new DeleteGate(l, store, "https://library.example", () => now);
+  await gate.ask("rd_essay", true);
+  gate.asked(10);
+  now = T0 + 10 * MIN;
+  assert.equal(await gate.answer("yes", 11, true), "Nothing was deleted: the question expired. Ask again.");
+  assert.deepEqual(l.deleted, []);
+
+  now = T0 + 20 * MIN;
+  await gate.ask("rd_essay", true);
+  gate.asked(20);
+  now = T0 + 30 * MIN - 1;
+  assert.match((await gate.answer("yes", 21, true))!, /^Deleted /);
+
+  const changes = new ChangeGate(store, () => now);
+  changes.execute = async () => "done";
+  now = T0;
+  await changes.ask("Q", [], { kind: "run", name: "rust" });
+  changes.asked(30);
+  now = T0 + 10 * MIN;
+  assert.equal(await changes.answer("yes", 31, true), "Nothing changed: the question expired. Ask again.");
+  store.close();
+});
+
+test("a replay of an update whose routine question Telegram accepted shows nothing new, so the yes does what the question said", async () => {
+  const dir = folder();
+  const l = library();
+  let ask: TelegramUpdate | undefined;
+  const first = await life(dir, l, { updates: (chat) => [(ask = chat.says("move Rust to 8am"))], call: ["propose_routine_change", { action: "set_time", name: "rust", time: "8am" }] });
+  assert.match(first.chat.texts[0]!, /8:00 am/);
+  first.store.database.prepare("INSERT INTO pending_updates (bot, update_id, body) VALUES (?, ?, ?)").run("7001", ask!.update_id, JSON.stringify(ask));
+  first.store.close();
+
+  // The model would now propose another time; the replay must neither ask it nor send it.
+  const replayed = await life(dir, l, { at: T0 + MIN, firstMessage: 300, call: ["propose_routine_change", { action: "set_time", name: "rust", time: "9am" }] });
+  assert.deepEqual(replayed.chat.texts, []);
+  assert.equal(replayed.prompts.length, 0);
+  replayed.store.close();
+
+  const yes = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 400, updates: typed("yes") });
+  assert.equal(rust(yes.store).time, "08:00");
+  yes.store.close();
+});
+
+test("a saved update that is not the owner's, left with a claim on a question, is dropped with its claim when the bot starts", async () => {
+  const dir = folder();
+  const l = library();
+  (await life(dir, l, { updates: typed("/delete rd_essay") })).store.close();
+  const store = Ledger.open(dir);
+  const stranger = new FakeChat();
+  stranger.messageId = 200;
+  const update = stranger.says("yes");
+  update.message!.from = { id: OWNER + 1, is_bot: false };
+  store.admitUpdate("7001", "telegram_offset:7001", update.update_id, JSON.stringify(update));
+  assert.ok(store.claimQuestion("delete", deleteScope(dir), update.update_id));
+  store.close();
+
+  const after = await life(dir, l, { at: T0 + MIN, firstMessage: 300 });
+  assert.equal(after.store.pendingUpdate("7001", update.update_id), undefined);
+  assert.deepEqual(after.store.questions(), [], "the claim did not outlive its update");
+  assert.deepEqual(l.deleted, []);
+  after.store.close();
+});
+
+test("a briefing choice keeps only the briefings it offered, and a briefing the ledger pruned meanwhile is not brought back by the answer", async () => {
+  const dir = folder();
+  const l = library();
+  const seed = (store: Ledger, scope: string) => {
+    if (store.snapshots(OWNER, scope, "2026-01-01T00:00:00Z").length > 0) return;
+    for (const [id, name, title] of [[90, "rustblog", "Rust blog"], [91, "langnews", "Language news"]] as const) {
+      store.addSnapshot({ chatId: OWNER, messageId: id, provider: scope, name, title, kind: "briefing", sentAt: "2026-12-23T12:00:00.000Z", claims: [{ text: "pelican-claim-text.", from: ["Feed"] }], sources: [] });
+    }
+  };
+  const first = await life(dir, l, { updates: typed("what was in that digest?"), seed });
+  assert.match(first.chat.texts.at(-1)!, /Which briefing do you mean\?/);
+  const row = first.store.questions().find((question) => question.kind === "briefing")!;
+  assert.equal(row.details.includes("pelican-claim-text"), false, "the row holds no briefing text");
+  assert.deepEqual((JSON.parse(row.details) as { offered: number[] }).offered.sort(), [90, 91]);
+  first.store.close();
+
+  const pruned = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 200, updates: typed("the Rust one"), seed: (store) => store.pruneSnapshots(Date.parse("2027-06-01")) });
+  assert.equal(pruned.prompts.some((prompt) => prompt.includes("pelican-claim-text")), false);
+  pruned.store.close();
+});
+
+test("plan check 6: a declined routine proposal's words are in neither of the kernel's files, while open or closed, nor in any byte of either database or their write-ahead files afterwards", async () => {
   const dir = folder();
   const l = library();
   const marker = "zebra-marker-4c1f7a90";
   const kernelFiles = () => readdirSync(dir).filter((name) => name.startsWith("session.sqlite"));
-  const holding = () => kernelFiles().filter((name) => readFileSync(join(dir, name)).includes(marker));
+  // Every file of the state folder: both databases and their write-ahead, shared-memory and journal files, as bytes.
+  const holding = (names: string[] = readdirSync(dir)) => names.filter((name) => readFileSync(join(dir, name)).includes(marker));
   const first = await life(dir, l, { updates: typed("change the prompt of rust"), call: ["propose_routine_change", { action: "set_prompt", name: "rust", prompt: `Tell me about ${marker}` }] });
   assert.match(first.chat.texts[0]!, new RegExp(marker));
   assert.equal(first.store.questions().length, 1);
   first.store.close();
-  assert.deepEqual(holding(), []);
+  assert.deepEqual(holding(kernelFiles()), [], "the kernel never held the question's words");
+  assert.deepEqual(holding(), ["ledger.sqlite"], "while the question is open, only the ledger holds its words");
 
   let open: string[] = [];
-  const declined = await life(dir, l, { at: T0 + MIN, firstMessage: 200, updates: typed("no"), atSend: () => { open = [...kernelFiles(), ...holding().map((name) => `holds ${name}`)]; } });
+  const declined = await life(dir, l, { at: T0 + MIN, firstMessage: 200, updates: typed("no"), atSend: () => { open = [...kernelFiles(), ...readdirSync(dir).filter((name) => name.endsWith("-wal") && !name.startsWith("session")).map((name) => `ledger ${name}`), ...holding(kernelFiles()).map((name) => `holds ${name}`)]; } });
   assert.match(declined.chat.texts[0]!, /Left as it was/);
   // The write-ahead file is present while the kernel is open, and it is among the files read.
   assert.ok(open.some((name) => name === "session.sqlite-wal"), `the kernel's write-ahead file was read: ${open.join(", ")}`);
   assert.deepEqual(open.filter((name) => name.startsWith("holds")), []);
+  assert.ok(readdirSync(dir).some((name) => name.endsWith("-wal") && !name.startsWith("session")), "the ledger's write-ahead file is among the files read");
   assert.equal(declined.store.questions().length, 0);
   assert.equal(JSON.stringify(declined.store.database.prepare("SELECT * FROM questions").all()).includes(marker), false);
   assert.equal(rust(declined.store).prompt.includes(marker), false);
