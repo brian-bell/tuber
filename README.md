@@ -1131,6 +1131,10 @@ journalctl -u 'tuber.service' --since '30 minutes ago' --grep '^tuber_chat '
   and it was dropped before anything handled it.
 - `event=cut_off result=gave_up` says a restart cut the update's model turn off twice, so Tuber tried to send the owner one line instead of an answer; the
   `send` and `end` lines that follow it say whether Telegram accepted that line.
+- `event=lookup_blocked kind=web|last30 reason=…` says a lookup a restart had cut off did not run again because that start's settings no longer
+  allow it: `search_off`, `last30_off`, `no_engine`, `trial` or `model` (the lookup's model is not checked, or is still being checked), and Tuber tried to
+  send the owner one line saying so; `conversation_changed` (another company's model or another gateway) ends it without a line. Nothing was asked of
+  Brave, a page, a model or the engine.
 - `event=resend result=replies_kept` says an update's command had finished but Telegram accepted none of its replies, so a minute later, or at the next start, only the first refused reply is sent again, never the command. A reply that asked a question, or only said that work was starting (a routine's "Running" line, a 30-day lookup's acknowledgement), is replaced by a plain request to ask again, sent as a reply to the owner's own message. A routine's result is judged apart from its "Running" line, which is progress and not delivery: if neither its briefing nor its failure line reached the owner, they get one line saying the result could not be confirmed (it does not say whether the routine ran), and the routine is not run again, since its briefing is recorded by the routine's own run. The `send` and `end` lines that follow say whether Telegram accepted them.
 - `event=cut_off result=uncertain` says a restart interrupted a command that cannot safely run twice (a routine run or a sweep), so it was not run
   again and Tuber tried to send the owner one line saying its result is unknown; the `send` and `end` lines after it say whether Telegram accepted that line.

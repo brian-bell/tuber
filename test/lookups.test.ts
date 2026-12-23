@@ -57,6 +57,8 @@ class Scene {
   readonly opened: string[] = [];
   readonly readers: string[] = [];
   readonly engineRuns: string[] = [];
+  // Every request the bot sent outside Telegram: Brave, a page, a model, the engine, a news feed or YouTube.
+  outside = 0;
   chatMessageId = 100;
   // Brave answers the first query at once with a page that no rule ranks as a primary source, so a second, "official" search follows it.
   hangSearch: (query: string) => boolean = () => false;
@@ -66,15 +68,19 @@ class Scene {
   holdAnswer: Promise<void> | undefined;
 
   search: Search = async (query, signal) => {
+    this.outside++;
     this.searched.push(query);
     if (this.hangSearch(query)) await never(signal);
     return [{ url: PAGE }];
   };
 
-  boot(updates: (chat: FakeChat) => ReturnType<FakeChat["says"]>[] = () => [], options: { when?: () => boolean; retryMs?: number } = {}) {
-    const settings = config({ TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000", TUBER_TELEGRAM_TOKEN: "7001:test", TUBER_STATE_DIR: this.dir });
+  // `env` is laid over the settings each start reads; `installed` says whether the engine is installed and `checked` whether the active
+  // model passed its check under them.
+  boot(updates: (chat: FakeChat) => ReturnType<FakeChat["says"]>[] = () => [], options: { when?: () => boolean; retryMs?: number; env?: NodeJS.ProcessEnv; installed?: boolean; checked?: boolean } = {}) {
+    const settings = config({ TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000", TUBER_TELEGRAM_TOKEN: "7001:test", TUBER_STATE_DIR: this.dir, TUBER_MODEL: spec.id, ...options.env });
     const store = Ledger.open(this.dir);
-    store.recordCheck(spec.id, checkKey(settings, spec), true, "2026-12-15T00:00:00Z");
+    const active = parseSpec(settings.defaultModel)!;
+    store.recordCheck(active.id, checkKey(settings, active), options.checked ?? true, "2026-12-15T00:00:00Z");
     const chat = new FakeChat();
     chat.messageId = this.chatMessageId;
     const batch = updates(chat);
@@ -90,6 +96,7 @@ class Scene {
     const library = new Library();
     const model = new StandInModel({
       reply: async ({ prompt, signal }) => {
+        this.outside++;
         const system = JSON.stringify(prompt[0]);
         const sent = said(prompt.at(-1)!);
         if (system.includes("Decide whether a public web page")) return says(JSON.stringify({ look: true, words: "service status" }));
@@ -109,14 +116,15 @@ class Scene {
       },
     });
     const engine: RunEngine = async (request, signal) => {
+      this.outside++;
       this.engineRuns.push(request.topic);
       if (this.hangEngine) await never(signal);
       return parseEngineOutput(fixture("last30/engine-home-assistant.json"), NOW);
     };
     const google: GoogleCalls = {
-      call: async <T>(url: string) => (new URL(url).pathname.endsWith("/search") ? youtube.search : new URL(url).pathname.endsWith("/videos") ? youtube.videos : { items: [] }) as T,
+      call: async <T>(url: string) => (this.outside++, new URL(url).pathname.endsWith("/search") ? youtube.search : new URL(url).pathname.endsWith("/videos") ? youtube.videos : { items: [] }) as T,
     };
-    const feed = (async (input: string | URL | Request) => new Response(String(input).startsWith("https://news.google.com/") ? fixture("last30/google-news-home-assistant.xml") : fixture("last30/bing-news-home-assistant.xml"))) as typeof fetch;
+    const feed = (async (input: string | URL | Request) => (this.outside++, new Response(String(input).startsWith("https://news.google.com/") ? fixture("last30/google-news-home-assistant.xml") : fixture("last30/bing-news-home-assistant.xml")))) as typeof fetch;
     const bot = new Bot({
       config: settings,
       chat,
@@ -130,12 +138,13 @@ class Scene {
         search: this.search,
         resolve: async () => ["93.184.216.34"],
         researchPage: async (url, signal) => {
+          this.outside++;
           this.opened.push(url);
           if (this.hangPage) await never(signal);
           return { url, body: html("Service status", `All systems are operational today. ${MARKER}`), contentType: "text/html", status: 200 };
         },
       },
-      last30: { engine, installed: () => true, fetch: feed, google },
+      last30: { engine, installed: () => options.installed ?? true, fetch: feed, google },
       now: () => NOW,
       kernelDir: this.dir,
       kernelOptions: { retryMs: options.retryMs ?? 50 },
@@ -322,4 +331,111 @@ test("plan check 6: a resumed lookup waits for a routine's run that holds its se
   timer.close();
   assert.match(second.chat.texts[0]!, /The service is operational \[1\]/);
   assert.equal(scene.opened.length, 2);
+});
+
+// Intent: AGENTS.md's rule that a restart starts a cut-off lookup once more, under the typed question's own gates: a web lookup only with search
+// on with a Brave key, a 30-day one only with the engine on and installed, neither in a paid trial, and only with a usable model. Each gate is
+// read as it stands at the new start, so a cut-off lookup whose setting was taken away meanwhile sends nothing outside Telegram, tells the
+// owner why under the question and leaves no row for a later start, even once the setting is back.
+const LAST30 = "/last30days home assistant";
+const gates: { name: string; asked: string; restart: Parameters<Scene["boot"]>[1]; line: string }[] = [
+  { name: "web search turned off, its Brave key kept", asked: QUESTION, restart: { env: { TUBER_SEARCH: undefined } }, line: "I did not finish your lookup, because web search is off on this install now." },
+  { name: "a paid trial begun before a web lookup resumed", asked: QUESTION, restart: { env: { TUBER_TRIAL: "on" } }, line: "I did not finish your lookup, because a paid trial is on now." },
+  { name: "the model's check failed before a web lookup resumed", asked: QUESTION, restart: { checked: false }, line: `I did not finish your lookup, because the model ${spec.id} is not ready now.` },
+  { name: "30-day answers turned off", asked: LAST30, restart: { env: { TUBER_LAST30DAYS: "off" } }, line: "I did not finish your 30-day question, because 30-day answers are off on this install now." },
+  { name: "the 30-day engine taken out", asked: LAST30, restart: { installed: false }, line: "I did not finish your 30-day question, because the 30-day engine is not installed now." },
+  { name: "a paid trial begun before a 30-day question resumed", asked: LAST30, restart: { env: { TUBER_TRIAL: "on" } }, line: "I did not finish your 30-day question, because a paid trial is on now." },
+];
+for (const gate of gates) {
+  test(`a cut-off lookup does not resume with ${gate.name}: nothing is sent outside Telegram and the owner is told why`, async () => {
+    const scene = new Scene();
+    const web = gate.asked === QUESTION;
+    if (web) scene.hangPage = true;
+    else scene.hangEngine = true;
+    let asked = 0;
+    const first = scene.boot((chat) => {
+      const update = chat.says(gate.asked);
+      asked = update.message!.message_id;
+      return [update];
+    });
+    await until(() => (web ? scene.opened.length === 1 : scene.engineRuns.length === 1), "the first run to reach its service");
+    await first.end();
+    assert.equal(lookupRows(scene.dir), 1, "the cut-off lookup was saved for the next start");
+    const before = scene.outside;
+
+    scene.hangPage = false;
+    scene.hangEngine = false;
+    const second = scene.boot(() => [], gate.restart);
+    await until(() => second.chat.sent.length === 1, "the line saying why");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await second.end();
+    assert.equal(scene.outside, before, "the start under the changed setting asked Brave, a page, a model, the engine, a feed or YouTube");
+    assert.deepEqual(second.chat.texts, [gate.line]);
+    assert.equal(second.chat.sent[0]!.replyTo, asked);
+    assert.equal(lookupRows(scene.dir), 0);
+
+    const third = scene.boot();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await third.end();
+    assert.equal(scene.outside, before, "a start with the setting back on revived the lookup");
+    assert.deepEqual(third.chat.texts, []);
+  });
+}
+
+test("a lookup cut off before its first search, behind a routine's run, does not ask Brave after a restart with web search turned off", async () => {
+  const scene = new Scene();
+  const timer = Ledger.open(scene.dir);
+  const routine = timer.holdWeb("browser", "routine", NOW, 240_000);
+  assert.ok("token" in routine);
+  const first = scene.boot((chat) => [chat.says(QUESTION)]);
+  await until(() => first.chat.sent.length === 1 && lookupRows(scene.dir) === 1, "the question to wait behind the routine");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await first.end();
+  assert.deepEqual(scene.searched, [], "the first run waited without searching");
+  timer.releaseWeb("browser", "routine", routine.token);
+  timer.close();
+
+  const second = scene.boot(() => [], { env: { TUBER_SEARCH: undefined } });
+  await until(() => lookupRows(scene.dir) === 0, "the lookup to end");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await second.end();
+  assert.deepEqual(scene.searched, []);
+  assert.deepEqual(scene.opened, []);
+  assert.deepEqual(second.chat.texts, ["I did not finish your lookup, because web search is off on this install now."]);
+});
+
+test("a resumed lookup its settings refuse lets go of the one place a lookup has, so the next typed question is looked up", async () => {
+  const scene = new Scene();
+  scene.hangEngine = true;
+  const first = scene.boot((chat) => [chat.says(LAST30)]);
+  await until(() => scene.engineRuns.length === 1, "the first engine run");
+  await first.end();
+
+  scene.hangEngine = false;
+  const second = scene.boot((chat) => [chat.says(QUESTION)], { env: { TUBER_LAST30DAYS: "off" }, when: () => lookupRows(scene.dir) === 0 });
+  await until(() => second.chat.texts.length >= 2, "the reply to the typed question");
+  assert.equal(second.chat.texts[0], "I did not finish your 30-day question, because 30-day answers are off on this install now.");
+  assert.match(second.chat.texts[1]!, /^Looking up “/);
+  await until(() => /The service is operational \[1\]/.test(second.chat.texts.at(-1) ?? ""), "the typed question's answer");
+  await second.end();
+});
+
+// Intent: AGENTS.md's rule that a change of model to another company's ends a lookup unsent, since its fetched text would go to a reader the
+// question was not asked under. A resumed lookup reads the setting at its new start, so it ends before it asks anything outside Telegram.
+test("a cut-off lookup whose model was changed to another company's before the restart ends unsent and asks nothing outside Telegram", async () => {
+  const scene = new Scene();
+  scene.hangPage = true;
+  const first = scene.boot((chat) => [chat.says(QUESTION)]);
+  await until(() => scene.opened.length === 1, "the first run's page");
+  await first.end();
+  assert.equal(lookupRows(scene.dir), 1);
+  const before = scene.outside;
+
+  scene.hangPage = false;
+  const second = scene.boot(() => [], { env: { TUBER_MODEL: "google/gemini-3.8-flash" } });
+  await until(() => lookupRows(scene.dir) === 0, "the lookup to end");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await second.end();
+  assert.equal(scene.outside, before, "the resumed lookup asked Brave, a page or a model");
+  assert.deepEqual(second.chat.texts, []);
 });

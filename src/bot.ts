@@ -967,7 +967,7 @@ export class Bot {
     const asked = publicTopic(said);
     if ("refused" in asked) return { text: asked.refused };
     if (this.lookup) return { text: "I am still looking something up for you. Ask again once it answers." };
-    if (!(this.deps.last30?.installed ?? (() => existsSync(config.last30Socket)))()) return { text: "The 30-day engine is not installed yet, so I cannot answer that. Run deploy/setup.sh on this computer to install it; everything else keeps working." };
+    if (!this.engineInstalled()) return { text: "The 30-day engine is not installed yet, so I cannot answer that. Run deploy/setup.sh on this computer to install it; everything else keeps working." };
     const scope = chatScope(config, ledger, message.chat.id);
     this.memory.scope(scope);
     const guard: Guard = { epoch: this.memory.epoch, scope, reader: spec.provider };
@@ -1057,8 +1057,23 @@ export class Bot {
         // A lookup started in this process is held to the conversation it began in; one the last process left, to the conversation as it stands now,
         // since a /new typed in between would have removed its row.
         const guard: Guard = { epoch: started ? row.epoch : this.memory.epoch, scope: job.scope, ...(job.reader === undefined ? {} : { reader: job.reader }) };
+        // The settings are read as they stand at this start, not as they stood when the question was asked: a restart may come with search
+        // turned off, a paid trial begun, the engine or its setting taken away or the model unready, and the saved job alone would still
+        // reach Brave, a page or the engine. A changed reader company or gateway ends it without a word, as it would have mid-run.
+        const blocked = this.holds(guard, job.chatId) ? this.lookupBlocked(job, spec) : { reason: "conversation_changed" };
         const controller = started?.controller ?? new AbortController();
         if (!started) this.lookup = { controller };
+        if (blocked) {
+          started?.hold.drop();
+          // The one place a lookup has, which this start held, is let go as the run's own end would, so a question typed next can look up.
+          if (this.lookup?.controller === controller) this.lookup = undefined;
+          receipt("lookup_blocked", ref.id, { kind: job.kind, reason: blocked.reason });
+          if (blocked.why === undefined) return "ended";
+          const trace = new Trace(ref.id);
+          await withTrace(trace, () => this.deps.chat.sendMessage(job.chatId, `I did not finish ${job.kind === "last30" ? "your 30-day question" : "your lookup"}, because ${blocked.why}.`, { plain: true, replyTo: job.messageId }).catch((err) => log(errorText(err))));
+          trace.settle();
+          return "ended";
+        }
         const hold = started?.hold ?? new QuestionHold(ledger, job.kind === "last30" ? "engine" : "browser", () => this.now);
         if (!started) hold.take(WEB_HOLD_MS);
         const checkpoint = ledger.lookupRow(this.botId, ref.id)?.checkpoint;
@@ -1093,6 +1108,24 @@ export class Bot {
       },
       done: (ref) => ledger.deleteLookup(this.botId, ref.id),
     };
+  }
+
+  // Why a saved lookup may not run now, under the typed question's own gates: search on with a Brave key, or the 30-day engine on and
+  // installed, never in a paid trial, and the lookup's own model ready to be called. The reason is a receipt word; why is told to the owner.
+  private lookupBlocked(job: LookupJob, spec: ModelSpec): { reason: string; why?: string } | undefined {
+    const { config, ledger } = this.deps;
+    if (config.trial) return { reason: "trial", why: "a paid trial is on now" };
+    if (job.kind === "last30") {
+      if (!config.last30) return { reason: "last30_off", why: "30-day answers are off on this install now" };
+      if (!this.engineInstalled()) return { reason: "no_engine", why: "the 30-day engine is not installed now" };
+    } else if (!config.search) return { reason: "search_off", why: "web search is off on this install now" };
+    if (this.qualifying.has(spec.id)) return { reason: "model", why: `the model ${spec.id} is still being checked` };
+    if (!hasKey(config) || checkResult(config, ledger, spec) !== true) return { reason: "model", why: `the model ${spec.id} is not ready now` };
+    return undefined;
+  }
+
+  private engineInstalled(): boolean {
+    return (this.deps.last30?.installed ?? (() => existsSync(this.deps.config.last30Socket)))();
   }
 
   // The lookup's words and answer. "stopped" only when the service ended it, which is no answer and no drop: the row stays for the next start.
