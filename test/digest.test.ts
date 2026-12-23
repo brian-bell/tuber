@@ -545,7 +545,7 @@ test("a digest with no calendar, forecast or teams still sends all three heading
   assert.match(digest.text, /\nCalendar\nNo calendar is set up for this digest\.\n\nWeather\nNo forecast is set up for this digest\.\n\nSports\nNo teams are set up for this digest\.$/);
 });
 
-test("the digest's slot opens at its own time, in a scheduled run and a run from chat, while other routines still open ten minutes early", async (t) => {
+test("the digest's slot opens at its own time, not ten minutes early", async (t) => {
   const { ledger } = setup(t);
   const at = (hhmm: string) => etInstant("2026-12-23", hhmm);
   assert.equal(plan(ledger, at("06:20")).due.length, 0);
