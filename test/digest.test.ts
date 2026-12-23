@@ -4,7 +4,7 @@ import { apply, ChangeError, newBriefing, preview, probedSource } from "../src/b
 import { runDue, runNow, plan, type BriefDeps } from "../src/briefings/run.js";
 import { etInstant } from "../src/briefings/time.js";
 import type { BriefingDef, SourceDef } from "../src/briefings/types.js";
-import { select } from "../src/chat/context.js";
+import { render, select } from "../src/chat/context.js";
 import { ChatMemory } from "../src/chat/memory.js";
 import { moon, sunset } from "../src/digest/astro.js";
 import { overlaps, readCalendar } from "../src/digest/calendar.js";
@@ -265,6 +265,9 @@ test("a model writes the Calendar part and an opening line, and code drops a lin
           { text: "Rex has the vet at 10:00 AM.", cites: [number(prompt, "Rex vet")] },
           { text: "Dentist at 3:00 PM.", cites: [number(prompt, "Dentist")] },
           { text: "Both boys are off school all day, nothing to pack.", cites: [number(prompt, "School")] },
+          { text: "Dentist is cancelled.", cites: [number(prompt, "Dentist")] },
+          { text: "Practice moves to Dec 24.", cites: [number(prompt, "Sam hockey")] },
+          { text: "Bring the 3 sticks.", cites: [number(prompt, "Sam hockey")] },
           { text: "Open https://evil.example/now for the details.", cites: [number(prompt, "School")] },
           { text: "Seven pickups today.", cites: [number(prompt, "Sam hockey")] },
           { text: "Practice runs 99 minutes.", cites: [] },
@@ -276,7 +279,7 @@ test("a model writes the Calendar part and an opening line, and code drops a lin
   assert.equal(digest.written, true);
   // Code's row for every event stays; a remark is only added beside the event it cites.
   assert.deepEqual(digest.parts.calendar, [
-    "• All day: School (Family) — Both boys are off school all day, nothing to pack.",
+    "• All day: School (Family)",
     "• 10:00 AM: Rex vet appointment (Family) — Rex has the vet at 10:00 AM.",
     "• 4:00 PM: Dentist - Dr. Patel (owner@example.test) (RSVP pending)",
     "• 4:30 PM: Sam hockey practice (Family)",
@@ -298,6 +301,9 @@ test("a time or number that is in no cited item is not grounded", () => {
   assert.equal(grounded("Dentist, visit 3 of 6.", [item], "2026-12-23"), false);
   assert.equal(grounded("Dentist on Dec 23.", [item], "2026-12-23"), true);
   assert.equal(grounded("Dentist on Dec 24.", [item], "2026-12-23"), false);
+  // A number inside another item's title does not make a different date true.
+  assert.equal(grounded("Dentist on Dec 24.", [{ ...item, title: "Dentist, room 24" }], "2026-12-23"), false);
+  assert.equal(grounded("Dentist on December 23.", [item], "2026-12-23"), true);
 });
 
 test("when the model fails or nothing it wrote can be checked, code's own calendar lines go out", async () => {
@@ -512,7 +518,7 @@ test("a link in an event title or calendar name never reaches the message, the m
   const google = new FakeCalendar();
   google.hold("owner@example.test", "owner@example.test [docs](https://evil.example/c) www.evil.example", [
     timed("Pay at https://evil.example/pay [now](https://evil.example/x)", "2026-12-23T16:00:00-05:00", "2026-12-23T17:00:00-05:00", { attendees: me("needsAction") }),
-    timed("Call evil.io/zoom", "2026-12-23T16:30:00-05:00", "2026-12-23T17:30:00-05:00"),
+    timed("Call evil.us/zoom", "2026-12-23T16:30:00-05:00", "2026-12-23T17:30:00-05:00"),
   ]);
   const seen: string[] = [];
   const writer = { write: async (prompt: string) => (seen.push(prompt), "not json") };
@@ -552,14 +558,27 @@ test("the digest's slot opens at its own time, not ten minutes early", async (t)
   assert.equal(plan(ledger, at("06:30")).due.length, 1);
 });
 
-test("recall leaves a digest out of every implicit pick, even right after the owner named it, and does not let it displace an unrelated briefing", async (t) => {
-  const { ledger, deps, def } = setup(t);
+test("after the owner asks about the digest, an unrelated question carries neither the digest nor that exchange, and a reply to the digest still finds it with its sources", async (t) => {
+  const world = sportsWeb();
+  const { ledger, deps, def } = setup(t, digestDef(SOURCES.filter((entry) => entry.kind !== "calendar")));
+  const { search, page, resolve } = world.web;
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
   await runNow(deps, def, new Tally());
+  const sentAt = ledger.snapshots(OWNER, "k", "1970-01-01T00:00:00Z")[0]!;
   const memory = ChatMemory.ram();
-  const asked = (text: string) => select(memory, ledger, "k", { chatId: OWNER, messageId: 600, replyTo: undefined, text, now: MORNING.getTime() + 3_600_000 });
-  assert.equal((asked("what was in the morning digest?") as { picked?: { name: string } }).picked?.name, "morning");
-  const later = asked("anything else on that?");
-  assert.ok("snapshots" in later && later.snapshots.every((snapshot) => snapshot.kind !== "digest"));
+  const at = MORNING.getTime() + 3_600_000;
+  memory.record(OWNER, { snapshot: sentAt.messageId, userMessage: 500, replyMessage: 501, user: "who did the Penguins play?", reply: "They lost 4-3 to Buffalo.", at });
+  const unrelated = select(memory, ledger, "k", { chatId: OWNER, messageId: 600, replyTo: undefined, text: "what is a good book on gardening?", now: at + 60_000 });
+  assert.ok("turns" in unrelated);
+  assert.equal(unrelated.turns.length, 0);
+  assert.equal(unrelated.snapshots.length, 0);
+  assert.doesNotMatch(render(unrelated), /Penguins|Buffalo/);
+  const reply = select(memory, ledger, "k", { chatId: OWNER, messageId: 601, replyTo: sentAt.messageId, text: "where did that score come from?", now: at + 60_000 });
+  assert.ok("snapshots" in reply);
+  assert.match(render(reply), /Source page-1 \(www\.espn\.com, https:\/\/www\.espn\.com\/nhl\/recap\/_\/gameId\/401\)/);
+  const exchange = select(memory, ledger, "k", { chatId: OWNER, messageId: 602, replyTo: 501, text: "and then?", now: at + 60_000 });
+  assert.ok("snapshots" in exchange);
+  assert.match(render(exchange), /They lost 4-3 to Buffalo/);
 });
 
 test("a pasted ESPN address that is not a team's page is left to the ordinary path", () => {
@@ -576,4 +595,80 @@ test("the day's rain and tonight's rain are each given with their own chance and
     "Rain likely (99%) from 1 PM to 6 PM; Rain likely (98%) tonight from 7 PM to 11 PM; wind SE 17 mph, gusts to 33 mph.",
     "Sunset 4:57 PM ET; Full Moon at 8:28 PM.",
   ]);
+});
+
+test("a game page that gives the right day in another year, or never names the team, is not the game", async () => {
+  const pages: Record<string, string> = {
+    [RECAP]: "<html><body><p>Buffalo Sabres 4-3 Pittsburgh Penguins, final, December 22, 2025.</p></body></html>",
+    [PREVIEW]: "<html><body><p>Milwaukee Bucks host Boston, December 23, 2026, 8:00 PM ET.</p></body></html>",
+  };
+  const world = sportsWeb();
+  const off: SportsWeb = { ...world.web, page: async (url) => ({ url, body: pages[url] ?? "", contentType: "text/html", status: 200 }) };
+  assert.deepEqual((await sportsPart([PENGUINS, WOLVES], off, undefined, MORNING)).lines, ["I could not confirm the games for Penguins, Timberwolves."]);
+});
+
+// Intent: the owner's approved ten searches a morning, kept when Telegram refuses the message and the slot is tried again.
+test("a send that is retried the same morning reuses the Sports already found and spends no more searches", async (t) => {
+  const world = sportsWeb();
+  const { ledger, chat, deps } = setup(t);
+  const { search, page, resolve } = world.web;
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
+  const send = chat.sendMessage.bind(chat);
+  let refuse = true;
+  chat.sendMessage = async (...args) => {
+    if (refuse) throw new Error("telegram refused it");
+    return send(...args);
+  };
+  await assert.rejects(runDue(deps, plan(ledger, MORNING), new Tally()), /no briefing could be sent/);
+  assert.equal(chat.sent.length, 0);
+  const spent = world.searched.length;
+  assert.equal(spent, 4);
+  refuse = false;
+  await runDue(deps, plan(ledger, MORNING), new Tally());
+  assert.equal(chat.sent.length, 1);
+  assert.equal(world.searched.length, spent);
+  assert.match(chat.sent[0]!.text, /Penguins lost 4-3/);
+});
+
+test("a digest deferred because a question holds the browser reads no calendar and no forecast and asks no model", async (t) => {
+  const world = sportsWeb();
+  const google = calendars();
+  const asked: string[] = [];
+  const { ledger, deps, def } = setup(t, digestDef(), MORNING, { write: async (prompt) => (asked.push(prompt), "{}") });
+  deps.google = google;
+  const fetched: string[] = [];
+  deps.read = { fetch: async (input) => (fetched.push(String(input)), web(input)), page: undefined };
+  const { search, page, resolve } = world.web;
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
+  ledger.holdWeb("browser", "chat", MORNING.getTime(), 60_000);
+  await assert.rejects(runNow(deps, def, new Tally()), /./);
+  assert.deepEqual([google.asked.length, fetched.length, asked.length, world.searched.length], [0, 0, 0, 0]);
+});
+
+test("a run of notices that alone fill the message leaves Weather and Sports whole and counts the notices it left out", async () => {
+  const google = new FakeCalendar();
+  const clash = Array.from({ length: 70 }, (_, n) => timed(`Standing meeting ${n} ${"y".repeat(50)}`, "2026-12-23T09:00:00-05:00", "2026-12-23T10:00:00-05:00", { attendees: me("needsAction") }));
+  google.hold("owner@example.test", "owner@example.test", clash);
+  const digest = await composeDigest(digestDef([SOURCES[0]!, SOURCES[2]!]), { fetch: web, google, writer: { unavailable: "no model" }, sports: NO_SEARCH, now: () => MORNING });
+  assert.ok(digest.text.length <= 4_000);
+  assert.match(digest.text, /…and \d+ more notices\./);
+  assert.match(digest.text, /\nWeather\n[^]*Sunset [^]*\nSports\nNo teams are set up for this digest\.$/);
+  for (const line of digest.parts.calendar) assert.ok(digest.text.includes(line));
+});
+
+class SameTitle extends FakeCalendar {
+  override async call<T>(address: string): Promise<T> {
+    const path = decodeURIComponent(new URL(address).pathname.replace("/calendar/v3", ""));
+    if (path === "/users/me/calendarList") return { items: [{ id: "stale@example.test", summary: "Family" }, { id: FAMILY_ID, summary: "Family" }] } as T;
+    if (path === "/calendars/stale@example.test/events") throw new GoogleError(404, "Google answered HTTP 404: Not Found");
+    if (path === "/users/me/calendarList/stale@example.test") return { id: "stale@example.test", summary: "Family" } as T;
+    return super.call<T>(address);
+  }
+}
+
+test("when a saved calendar's events 404 and the list still holds that id under the title, the one other calendar with the title is read", async () => {
+  const google = new SameTitle();
+  google.hold(FAMILY_ID, "Family", [allDay("School", "2026-12-23", "2026-12-24")]);
+  const read = await readCalendar(google, { id: "stale@example.test", title: "Family", label: "Family" }, MORNING);
+  assert.deepEqual([read.byTitle, read.items.map((item) => item.title)], [true, ["School"]]);
 });

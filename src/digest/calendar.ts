@@ -45,7 +45,7 @@ const encode = (id: string) => encodeURIComponent(id);
 
 // Titles and calendar names are the owner's and other people's words: any address in one is taken out where it is read, so no link reaches the
 // model, a line or a notice. An address after an @ is part of a mail address, which names a calendar, and stays.
-const LINK = /(?<![@\w.-])(?:https?:\/\/\S+|www\.\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|ai|app|co|gov|edu|info|me|ly)(?:\/\S*)?(?![\w@-]))/gi;
+const LINK = /(?<![@\w.-])(?:https?:\/\/\S+|www\.\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}(?:\/\S*)?(?![\w@-]))/gi;
 export const unlinked = (text: string): string => text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(LINK, " ").replace(/\s+/g, " ").trim();
 
 interface ListEntry {
@@ -66,7 +66,7 @@ export async function findCalendar(google: CalendarReader, id: string, title: st
 }
 
 // The one calendar in the owner's list with this title, across every page of the list.
-async function byTitle(google: CalendarReader, title: string): Promise<{ id: string; label: string; byTitle: true }> {
+async function byTitle(google: CalendarReader, title: string, failed?: string): Promise<{ id: string; label: string; byTitle: true }> {
   const entries: ListEntry[] = [];
   let page: string | undefined;
   for (let n = 0; n < MAX_PAGES; n++) {
@@ -75,7 +75,9 @@ async function byTitle(google: CalendarReader, title: string): Promise<{ id: str
     page = list.nextPageToken;
     if (!page) break;
   }
-  const same = entries.filter((entry) => [entry.summary, entry.summaryOverride].some((name) => name?.trim().toLowerCase() === title.trim().toLowerCase()));
+  // A list not read to its end cannot show that the title is unique.
+  if (page) throw new GoogleError(404, `the calendar list is too long to find ${title} in`);
+  const same = entries.filter((entry) => entry.id !== failed).filter((entry) => [entry.summary, entry.summaryOverride].some((name) => name?.trim().toLowerCase() === title.trim().toLowerCase()));
   if (same.length !== 1 || !same[0]!.id) throw new GoogleError(404, same.length ? `more than one calendar is named ${title}` : `no calendar is named ${title}`);
   return { id: same[0]!.id, label: same[0]!.summaryOverride ?? same[0]!.summary ?? title, byTitle: true };
 }
@@ -109,7 +111,7 @@ export async function readCalendar(google: CalendarReader, source: { id: string;
   } catch (err) {
     // The list can still know an id whose events Google no longer serves; the calendar with the saved title is the same one the owner means.
     if (!(err instanceof GoogleError) || err.status !== 404 || found.byTitle || !source.title) throw err;
-    found = await byTitle(google, source.title);
+    found = await byTitle(google, source.title, found.id);
     raw = await events(found.id);
   }
   const label = unlinked(found.label) || "calendar";

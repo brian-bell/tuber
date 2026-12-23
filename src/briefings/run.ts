@@ -19,6 +19,7 @@ import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, schedu
 import type { BriefingDef, BriefingSlot } from "./types.js";
 import { verify } from "./verify.js";
 import { composeDigest } from "../digest/compose.js";
+import type { SportsPart } from "../digest/sports.js";
 import type { CalendarReader } from "../digest/calendar.js";
 import { isDigest } from "../digest/sources.js";
 import { EARLIER_LINES, parseWriterOutput, plainPrompt, withoutAddresses, writerPrompt, type Write } from "./writer.js";
@@ -99,6 +100,19 @@ export interface Composed extends Rendered {
 const REASON_CHARS = 120;
 
 // A source's address as it is recorded: without credentials, query or fragment, which can hold secrets.
+// A public page's address as it was opened, without a sign-in or a fragment: its query can be what names the page.
+function pageAddress(address: string): string {
+  try {
+    const url = new URL(address);
+    url.username = "";
+    url.password = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return "";
+  }
+}
+
 export function plainAddress(address: string): string {
   try {
     const url = new URL(address);
@@ -159,7 +173,19 @@ async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Comp
   const sports = deps.web?.searchBlocked || !lookup?.read ? { unavailable: deps.web?.searchBlocked ?? (lookup ? "pages are not read on this install" : "search is not set up here") } : { web: { ...lookup, reserve: routineReserve(deps.ledger, () => deps.now().getTime()), now: () => deps.now().getTime() } };
   const hold = "web" in sports && def.sources.some((source) => source.kind === "team") ? <T,>(run: () => Promise<T>) => holdingService(deps.ledger, "browser", () => deps.now().getTime(), run) : undefined;
   // Only the Sports lookup holds the public browser; a question or another routine using it leaves this run for the next poll.
-  const digest = await composeDigest(def, { fetch: deps.read.fetch, google: deps.google, writer: deps.writer, sports, ...(hold ? { hold } : {}), now: deps.now });
+  const day = etParts(deps.now()).date;
+  const memoKey = `digest-sports:${def.name}:${day}`;
+  const memo = {
+    get: (): SportsPart | undefined => {
+      try {
+        return JSON.parse(deps.ledger.setting(memoKey) ?? "") as SportsPart;
+      } catch {
+        return undefined;
+      }
+    },
+    set: (part: SportsPart) => deps.ledger.setSetting(memoKey, JSON.stringify(part)),
+  };
+  const digest = await composeDigest(def, { fetch: deps.read.fetch, google: deps.google, writer: deps.writer, sports, ...(hold ? { hold } : {}), memo, now: deps.now });
   const lead = `${digest.events} event${digest.events === 1 ? "" : "s"} on ${digest.calendars} calendar${digest.calendars === 1 ? "" : "s"}`;
   const pages = [...new Set(digest.citations.flatMap((cite) => cite.urls))];
   const idOf = (url: string) => `page-${pages.indexOf(url) + 1}`;
@@ -175,7 +201,7 @@ async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Comp
     kind: "digest",
     notReached: [],
     failed: [],
-    sources: pages.map((url) => ({ id: idOf(url), label: new URL(url).hostname, url: plainAddress(url), at: deps.now().toISOString(), status: "read" as const })),
+    sources: pages.map((url) => ({ id: idOf(url), label: new URL(url).hostname, url: pageAddress(url), at: deps.now().toISOString(), status: "read" as const })),
     ...(digest.note ? { note: `the Calendar part is code's own lines: ${digest.note}` } : {}),
   };
 }

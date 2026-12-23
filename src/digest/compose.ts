@@ -8,7 +8,7 @@ import type { BriefingDef, SourceDef } from "../briefings/types.js";
 import { parseDigestOutput, withoutAddresses, type Write } from "../briefings/writer.js";
 import { calendarLines, clockOf, markLines, overlaps, readCalendar, sorted, timesOf, unlinked, type CalendarRead, type CalendarReader, type CalItem } from "./calendar.js";
 import { teamOf } from "./sources.js";
-import { sportsPart, type SportsWeb } from "./sports.js";
+import { sportsPart, type SportsPart, type SportsWeb } from "./sports.js";
 import { weatherPart } from "./weather.js";
 import { GoogleError } from "../google.js";
 
@@ -22,6 +22,8 @@ export interface DigestDeps {
   sports: { web: SportsWeb } | { unavailable: string };
   // Holds the public browser for the Sports part alone; absent where nothing else shares it.
   hold?: <T>(run: () => Promise<T>) => Promise<T>;
+  // What this morning's Sports lookup already found, so a send that is retried reads and spends nothing more.
+  memo?: { get: () => SportsPart | undefined; set: (part: SportsPart) => void };
   now: () => Date;
 }
 
@@ -43,6 +45,9 @@ export interface Digest {
 const MONTH_DAY = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}\b/gi;
 const CLOCK = /\b(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?m\b\.?/gi;
 const NOON = /\b(noon|midnight)\b/gi;
+// Words that would change what an event is or ask the owner to act. A remark may use one only where the event's own title does, so prose cannot
+// reverse, cancel or add to what code's row says.
+const CLAIMS = /\b(?:off|no|not|never|none|cancel\w*|closed|free|skip\w*|instead|delay\w*|postpone\w*|moved?|reschedul\w*|early|late|optional|ignore|disregard|must|should|please|call|pay|bring|send|reply|accept|decline|confirm)\b/gi;
 const NUMBER = /\d+(?:[.,:]\d+)*/g;
 // "one" is left out because it is ordinary prose; the rest are counts a model could invent.
 const NUMBER_WORD = /\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen|twice|thrice)\b/gi;
@@ -52,11 +57,16 @@ const normalClock = (hour: string, minute: string | undefined, half: string): st
 // True when every time, date, number and spelled-out count in `text` is whole in the cited items (or is today's own date).
 export function grounded(text: string, cited: CalItem[], today: string): boolean {
   const times = new Set(cited.flatMap((item) => (item.allDay ? [] : [clockOf(item.start), clockOf(item.end)])));
-  const haystack = cited.map((item) => `${item.title} ${item.calendar}`).join("\n");
   for (const match of text.matchAll(CLOCK)) if (!times.has(normalClock(match[1]!, match[2], match[3]!))) return false;
   for (const match of text.matchAll(NOON)) if (!times.has(match[1]!.toLowerCase() === "noon" ? "12:00 PM" : "12:00 AM")) return false;
-  let rest = text.replace(CLOCK, " ").replace(new RegExp(etShort(today), "g"), " ");
-  rest = rest.replace(MONTH_DAY, (day) => (day === etShort(today) ? " " : day));
+  let rest = text.replace(CLOCK, " ").replace(NOON, " ");
+  // A date stands only as a whole: today's own, or one written the same way in a cited item. Its day number is never a bare number.
+  const dayKey = (day: string): string => `${day.slice(0, 3).toLowerCase()} ${Number(/\d+$/.exec(day)![0])}`;
+  const todayKey = dayKey(etShort(today));
+  const haystack = cited.map((item) => `${item.title} ${item.calendar}`).join("\n");
+  const heldDays = new Set((haystack.match(MONTH_DAY) ?? []).map(dayKey));
+  for (const day of rest.match(MONTH_DAY) ?? []) if (dayKey(day) !== todayKey && !heldDays.has(dayKey(day))) return false;
+  rest = rest.replace(MONTH_DAY, " ");
   const held = new Set(haystack.match(NUMBER) ?? []);
   for (const number of rest.match(NUMBER) ?? []) if (!held.has(number)) return false;
   for (const word of rest.match(NUMBER_WORD) ?? []) if (!new RegExp(`\\b${word}\\b`, "i").test(haystack)) return false;
@@ -92,18 +102,24 @@ export function keepWritten(raw: string, items: CalItem[], today: string): Writt
   const ordered = sorted(items);
   const output = parseDigestOutput(raw);
   const valid = (cites: number[]) => cites.length > 0 && cites.every((n) => Number.isInteger(n) && n >= 1 && n <= ordered.length);
-  const clean = (text: string) => withoutAddresses(text.replace(/\s+/g, " ").trim());
+  // A sentence that held an address is dropped, not mended: what is left of it would say something the model did not.
+  const clean = (text: string) => {
+    const plain = text.replace(/\s+/g, " ").trim();
+    return unlinked(withoutAddresses(plain)) === plain ? plain : "";
+  };
+  const owned = (text: string, cited: CalItem[]) => (text.match(CLAIMS) ?? []).every((word) => cited.some((item) => new RegExp(`\\b${word}\\b`, "i").test(`${item.title} ${item.calendar}`)));
   const remarks = new Map<CalItem, string>();
   for (const line of output.lines) {
     const text = clean(line.text);
     const cites = [...new Set(line.cites)];
     if (!text || cites.length !== 1 || !valid(cites)) continue;
     const item = ordered[cites[0]! - 1]!;
-    if (!remarks.has(item) && grounded(text, [item], today)) remarks.set(item, text);
+    if (!remarks.has(item) && grounded(text, [item], today) && owned(text, [item])) remarks.set(item, text);
   }
   const lead = clean(output.lead);
   const leadCites = [...new Set(output.leadCites)];
-  const leadText = lead && valid(leadCites) && grounded(lead, leadCites.map((n) => ordered[n - 1]!), today) ? lead : "";
+  const leadItems = leadCites.map((n) => ordered[n - 1]!);
+  const leadText = lead && valid(leadCites) && grounded(lead, leadItems, today) && owned(lead, leadItems) ? lead : "";
   return leadText || remarks.size > 0 ? { lead: leadText, remarks } : undefined;
 }
 
@@ -172,10 +188,10 @@ const NOTICE = 240;
 // the opening, then shortens notices; the headings and every notice stay for as long as they can. `shown` is what was kept, so nothing
 // left out is indexed for a reply.
 function fit(head: string, opening: string, sections: Section[]): { text: string; shown: Record<string, string[]> } {
-  const kept = sections.map((section) => ({ ...section, lines: section.lines.length ? [...section.lines] : [NO_PART[section.name]], left: 0 }));
+  const kept = sections.map((section) => ({ ...section, lines: section.lines.length ? [...section.lines] : [NO_PART[section.name]], left: 0, notices: 0 }));
   let lead = opening;
   const build = (): string =>
-    [head, ...(lead ? ["", lead] : []), ...kept.flatMap((part) => ["", [part.name, ...part.lines, ...(part.left > 0 ? [`…and ${part.left} more.`] : [])].join("\n")])].join("\n");
+    [head, ...(lead ? ["", lead] : []), ...kept.flatMap((part) => ["", [part.name, ...part.lines, ...(part.left > 0 ? [`…and ${part.left} more.`] : []), ...(part.notices > 0 ? [`…and ${part.notices} more notices.`] : [])].join("\n")])].join("\n");
   const rowsOf = (part: (typeof kept)[number]) => part.lines.filter(part.row).length;
   // A heading such as "Yesterday:" with no row under it goes with its rows.
   const tidy = (part: (typeof kept)[number]) => {
@@ -191,7 +207,13 @@ function fit(head: string, opening: string, sections: Section[]): { text: string
     } else if (lead) lead = "";
     else if (kept.some((part) => part.lines.some((line) => line.length > NOTICE))) {
       for (const part of kept) part.lines = part.lines.map((line) => (line.length > NOTICE ? `${line.slice(0, NOTICE - 1)}…` : line));
-    } else break;
+    } else {
+      // Only notices are left: the last of the Calendar's go, counted, so Weather and Sports are never what gives way.
+      const calendar = kept.find((part) => part.name === "Calendar")!;
+      if (calendar.lines.length <= 1) break;
+      calendar.lines.pop();
+      calendar.notices += 1;
+    }
     text = build();
   }
   if (text.length > DIGEST_LIMIT) text = text.slice(0, DIGEST_LIMIT - 1) + "…";
@@ -206,12 +228,31 @@ export async function composeDigest(def: BriefingDef, deps: DigestDeps): Promise
   const teams = sources(def, "team").flatMap((source) => teamOf(source) ?? []);
   const web = "web" in deps.sports ? deps.sports.web : undefined;
   const why = "unavailable" in deps.sports ? deps.sports.unavailable : undefined;
-  const lookUp = () => sportsPart(teams, web, why, now);
-  const [calendar, weather, sports] = await Promise.all([
-    hasCalendar ? calendarPart(def, deps, now) : undefined,
-    forecast ? weatherPart({ lat: Number(forecast.params?.lat), lon: Number(forecast.params?.lon) }, deps.fetch, now) : undefined,
-    teams.length ? (web && deps.hold ? deps.hold(lookUp) : lookUp()) : undefined,
-  ]);
+  const remembered = teams.length ? deps.memo?.get() : undefined;
+  const lookUp = async () => {
+    const part = await sportsPart(teams, web, why, now);
+    if (web) deps.memo?.set(part);
+    return part;
+  };
+  const calendarAndWeather = () =>
+    Promise.all([
+      hasCalendar ? calendarPart(def, deps, now) : undefined,
+      forecast ? weatherPart({ lat: Number(forecast.params?.lat), lon: Number(forecast.params?.lon) }, deps.fetch, now) : undefined,
+    ]);
+  let others: ReturnType<typeof calendarAndWeather> | undefined;
+  let sports: SportsPart | undefined;
+  if (teams.length && !remembered && web && deps.hold) {
+    // Calendar and Weather start only once the browser is admitted, so a deferred run has read and asked nothing; the browser is let go when
+    // Sports ends, while they may still be running.
+    sports = await deps.hold(async () => {
+      others = calendarAndWeather();
+      return lookUp();
+    });
+  } else {
+    others = calendarAndWeather();
+    sports = teams.length ? (remembered ?? (await lookUp())) : undefined;
+  }
+  const [calendar, weather] = await others!;
   const { text, shown } = fit(heading(def, now), calendar?.opening ?? "", [
     { name: "Calendar", lines: calendar?.lines ?? [], row: (line) => line.startsWith("• ") },
     { name: "Weather", lines: weather?.lines ?? [], row: () => false },

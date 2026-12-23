@@ -48,6 +48,8 @@ const WEEKDAY = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday
 const longDay = (date: string): string => `${WEEKDAY[new Date(`${date}T12:00:00Z`).getUTCDay()]}, ${new Date(`${date}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" })}`;
 
 export interface Ask {
+  // The team's own names; a passage that names neither is about no game of theirs.
+  names: string[];
   query: string;
   question: string;
   // The New York day of the game asked about, which a statement's passages must name.
@@ -61,12 +63,14 @@ export function asks(team: Team, now: Date): { yesterday: Ask; today: Ask } {
   const name = subject(team);
   return {
     yesterday: {
+      names: [team.name, team.full],
       query: `${name} final score ${day(yesterday)} ${yesterday.slice(0, 4)}`,
       date: yesterday,
       kind: "final",
       question: `What was the final score of the ${team.full} game played on ${longDay(yesterday)}, ${yesterday.slice(0, 4)} (Eastern time), and was it home or away? Only the men's team counts. Write one sentence: who won or lost, the opponent, the score and home or away. Answer only if a passage gives that day's game; if the team did not play that day, return no claims.`,
     },
     today: {
+      names: [team.name, team.full],
       query: `${name} game today ${day(today)} ${today.slice(0, 4)} start time TV`,
       date: today,
       kind: "game",
@@ -78,11 +82,14 @@ export function asks(team: Team, now: Date): { yesterday: Ask; today: Ask } {
 export type Outcome = { lines: { text: string; urls: string[] }[] } | { stopped: string };
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-// The game's own day as a page writes it: "December 22", "Dec 22", "12/22" or 2026-12-22.
-function dateWritten(date: string): RegExp {
+// True when a passage writes the game's own day ("December 22", "Dec 22, 2026", "12/22/2026", 2026-12-22) and no other year beside it.
+function namesDay(date: string, cited: string): boolean {
   const [year, month, dayOfMonth] = date.split("-").map(Number) as [number, number, number];
   const name = MONTHS[month - 1]!;
-  return new RegExp(`\\b(?:${name}|${name.slice(0, 3)})\\.?\\s+0?${dayOfMonth}\\b|\\b0?${month}/0?${dayOfMonth}\\b|\\b${year}-0?${month}-0?${dayOfMonth}\\b`, "i");
+  const written = new RegExp(`\\b(?:${name}|${name.slice(0, 3)})\\.?\\s+0?${dayOfMonth}(?:st|nd|rd|th)?\\b(?:,?\\s+(\\d{4})\\b)?|\\b0?${month}/0?${dayOfMonth}(?:/(\\d{4}|\\d{2}))?\\b|\\b(\\d{4})-0?${month}-0?${dayOfMonth}\\b`, "gi");
+  const years = [...cited.matchAll(written)].map((match) => match[1] ?? match[2] ?? match[3]);
+  const right = (value: string | undefined) => value === undefined || Number(value) === year || (value.length === 2 && Number(value) === year % 100);
+  return years.length > 0 && years.every(right);
 }
 // Another side of the club, or a Spanish-language broadcast, is not the game the owner follows.
 const OTHER_SIDE = /\b(?:women'?s|nwsl|wsl|u-?\d{2}|under-?\d{2}|academy|reserves?|youth)\b/i;
@@ -93,7 +100,8 @@ const SCORE = /\d+\s*[-–]\s*\d+/;
 // A statement stands only when the passages it cites name the game's day and the men's side, and it carries what it is for: a score for a
 // final, an Eastern start and no Spanish-language channel for a game.
 function tied(text: string, cited: string, ask: Ask): boolean {
-  if (!dateWritten(ask.date).test(cited) || OTHER_SIDE.test(cited)) return false;
+  const lower = cited.toLowerCase();
+  if (!namesDay(ask.date, cited) || OTHER_SIDE.test(cited) || !ask.names.some((name) => lower.includes(name.toLowerCase()))) return false;
   return ask.kind === "final" ? SCORE.test(text) : EASTERN_START.test(text) && !SPANISH_TV.test(text);
 }
 
