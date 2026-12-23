@@ -1,6 +1,6 @@
 # Working on Tuber
 
-TypeScript on Node 22 or later. `npm ci`, then `npm test`, which builds and runs
+TypeScript on Node 22.19 or later. `npm ci`, then `npm test`, which builds and runs
 the tests; `npm run build` only builds.
 
 ## Rules the code keeps
@@ -68,6 +68,21 @@ the tests; `npm run build` only builds.
   up is kept as the owner's message plus the titles, versions, dates, advisory numbers
   and links code wrote from the tool's result, never a summary, article text or a
   question waiting for a yes.
+- The kernel (`src/kernel/`) is `@earendil-works/pi-durable`, pinned to exactly 1.11.0 (with its `pi-ai` and `chord`): an experimental library, upgraded only
+  as its own reviewed change. The bot opens one Harness over `<stateDir>/session.sqlite` with an empty model collection, so it holds
+  no model and makes no model call; model calls stay on the gateway client above. Only the bot opens that file: it first holds an exclusive
+  lock on `kernel.lock` for its whole life, and a second bot on the same state folder exits before it opens the file. `tuber-run` commands
+  and timers never open it, and `status` reads its one line from `kernel_summary` in the ledger, which the bot writes. No message text, question
+  detail, page passage or model word ever enters it, because pi durable cannot erase what it stores: it holds a task keyed
+  `telegram:<bot>:<update_id>` with that id and a count of model turns started, and nothing else. An owner update that is private and from the
+  owner is saved in the ledger's `pending_updates` row in the same write that moves the Telegram cursor, so no cursor passes an unsaved
+  update and one number is saved once; the kernel then records its task, and the row is deleted when the task ends. Ordering is as before: the
+  tasks start in update-number order into the same queue. After a restart each unfinished task runs again from the row, in order:
+  repeatable steps run again and a reply may be sent a second time but never zero times, a model turn is started again once, and a turn
+  cut off twice sends the owner one line and starts no third. The kernel opens no network connection. A storage error ends the process and
+  systemd starts it again; a file the library refuses is set aside as `session.sqlite.refused-<date>` and a fresh one starts, with the
+  ledger's rows recorded again. On stop the bot still finishes running work, up to the unit's 330 seconds, before it closes the kernel. Questions
+  waiting for a yes, routine runs and lookups are not kernel work yet: a restart still drops them.
 - Inbox items are never promoted by the agent.
 - A web page is opened only by the browser service, never in the process that
   holds the tokens.

@@ -105,6 +105,7 @@ export class Ledger {
       ${CHAT_SCHEMA}
       CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
       CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL, routine INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS pending_updates (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (bot, update_id));
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
     // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat
@@ -161,6 +162,39 @@ export class Ledger {
     this.db
       .prepare("INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value")
       .run(name, value);
+  }
+
+  // Part durable-intake of TUBE-139: one write saves the update's words and moves the Telegram cursor, so no update is
+  // ever past the cursor without its text saved, and one number is saved once. The words stay here, never in the kernel's file,
+  // until the update's task ends.
+  admitUpdate(bot: string, cursor: string, updateId: number, body: string): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const passed = Number(this.setting(cursor) ?? 0) > updateId;
+      const saved = passed ? 0 : Number(this.db.prepare("INSERT OR IGNORE INTO pending_updates (bot, update_id, body) VALUES (?, ?, ?)").run(bot, updateId, body).changes);
+      if (!passed) this.setSetting(cursor, String(updateId + 1));
+      this.db.exec("COMMIT");
+      return saved === 1;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  pendingUpdate(bot: string, updateId: number): string | undefined {
+    const row = this.db.prepare("SELECT body FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
+    return row ? String(row.body) : undefined;
+  }
+
+  pendingUpdates(bot: string): { id: number; body: string }[] {
+    return this.db
+      .prepare("SELECT update_id, body FROM pending_updates WHERE bot = ? ORDER BY update_id")
+      .all(bot)
+      .map((row) => ({ id: Number(row.update_id), body: String(row.body) }));
+  }
+
+  deleteUpdate(bot: string, updateId: number): void {
+    this.db.prepare("DELETE FROM pending_updates WHERE bot = ? AND update_id = ?").run(bot, updateId);
   }
 
   // One statement, so the bot and a command beside it cannot both take the last

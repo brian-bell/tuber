@@ -109,7 +109,7 @@ function parseGood(): Edits {
   return (parsed as { edits: Edits }).edits;
 }
 
-function setup(options: { retryMs?: number; hold?: TeardownHold; launcher?: Launcher; checker?: Checker; build?: boolean; ledger?: Ledger; now?: () => number; wallMs?: number } = {}) {
+function setup(options: { retryMs?: number; hold?: TeardownHold; launcher?: Launcher; checker?: Checker; build?: boolean; ledger?: Ledger; now?: () => number; wallMs?: number; kernelDir?: string } = {}) {
   const store = options.ledger ?? freshLedger();
   const chat = new FakeChat();
   const library = new Library();
@@ -140,6 +140,7 @@ function setup(options: { retryMs?: number; hold?: TeardownHold; launcher?: Laun
     ledger: store,
     ownerId: OWNER,
     ...(options.build === false ? {} : { build }),
+    ...(options.kernelDir ? { kernelDir: options.kernelDir } : {}),
   });
   return { bot, chat, store, queue, build, launched, state };
 }
@@ -174,6 +175,39 @@ test("only the owner's typed /build in the private chat, with the route on, make
   await off.bot.handle(off.chat.says("/build a skill that lists links"));
   assert.deepEqual(off.chat.texts, ["Building is off on this install."]);
   assert.equal(jobs(off.store), 0);
+});
+
+// Intent: TUBE-139's approved plan, part durable-intake, check 7: "a replayed /build update starts no second job".
+test("plan check 7: a /build update the kernel runs again after a restart starts no second job", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
+  const first = setup({ ledger: Ledger.open(dir) });
+  const update = first.chat.says("/build list the first links");
+  await first.bot.handle(update);
+  assert.equal(jobs(first.store), 1);
+  // The last process died after the job was queued and the update saved, before it was answered.
+  first.store.admitUpdate("424242", "telegram_offset:424242", update.update_id, JSON.stringify(update));
+  first.store.close();
+
+  const reopened = Ledger.open(dir);
+  const second = setup({ ledger: reopened, kernelDir: dir });
+  const stop = new AbortController();
+  second.chat.getUpdates = async (_offset, signal) => {
+    await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
+    return [];
+  };
+  const send = second.chat.sendMessage.bind(second.chat);
+  second.chat.sendMessage = async (chatId, text, options) => {
+    const id = await send(chatId, text, options);
+    setTimeout(() => stop.abort(), 100);
+    return id;
+  };
+  await second.bot.openKernel();
+  await second.bot.listen(stop.signal);
+
+  assert.equal(jobs(reopened), 1);
+  assert.match(second.chat.texts[0]!, /already queued as bj_[0-9a-f]{12}/);
+  assert.equal(second.chat.texts.length, 1);
+  assert.deepEqual(reopened.pendingUpdates("424242"), []);
 });
 
 test("a request longer than the limit makes no job", async () => {

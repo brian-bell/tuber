@@ -24,6 +24,7 @@ import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
 import { asksForLookup, asksForReplacement, BRIEFING_WORD, BROWSE_CAPABILITY, isOperational, last30Topic, mayAct } from "./chat/route.js";
 import { existsSync } from "node:fs";
+import { Kernel } from "./kernel/kernel.js";
 import { googleAuth } from "./google.js";
 import { engineClient, type RunEngine } from "./last30/engine.js";
 import { LAST30_LIMITS } from "./last30/limits.js";
@@ -112,6 +113,10 @@ export interface BotDeps {
   // Called once, when the bot first reads from the chat.
   ready?: () => void;
   now?: () => number;
+  // The state folder whose session.sqlite is the kernel's; with it, every owner update is saved and answered once across restarts.
+  kernelDir?: string;
+  // Called when the kernel's storage fails, which cannot be used again; the service ends so systemd starts it afresh.
+  fatal?: (err: Error) => void;
 }
 
 // How long a question in chat holds the browser and the 30-day engine against a routine, if its process dies; it is released when the answer is sent.
@@ -169,6 +174,9 @@ export class Bot {
   private which: { chatId: number; text: string; guard: Guard; options: { id: string; label: string; url: string | undefined; words: string[] }[] } | undefined;
 
   private readonly deps: BotDeps;
+  private kernel: Kernel | undefined;
+  // What the live path already knows of an update the kernel will run: its trace, and the answer the build queue gave on arrival.
+  private readonly arrivals = new Map<number, { trace: Trace; intake: string | undefined }>();
 
   constructor(given: BotDeps) {
     // Every send is receipted against the update whose handling made it.
@@ -298,6 +306,49 @@ export class Bot {
     }
     this.running.add(done);
     return done.finally(() => this.running.delete(done));
+  }
+
+  private get botId(): string {
+    return this.deps.config.telegramToken?.split(":")[0] ?? "";
+  }
+
+  // Opened before anything is read from Telegram, and before the build route runs a job: a second bot on the same state
+  // folder fails here, before it touches session.sqlite.
+  async openKernel(): Promise<void> {
+    const { kernelDir, ledger } = this.deps;
+    if (!kernelDir || this.kernel) return;
+    const fatal = this.deps.fatal ?? ((err: Error) => log(`the kernel's storage failed: ${errorText(err)}`));
+    this.kernel = await Kernel.open(
+      kernelDir,
+      {
+        pending: (id) => ledger.pendingUpdate(this.botId, id) !== undefined,
+        run: (id) => this.runUpdate(id),
+        giveUp: (id) => this.giveUp(id),
+        done: (id) => ledger.deleteUpdate(this.botId, id),
+      },
+      { now: () => this.now, onFailure: fatal, onSummary: (summary) => ledger.setSetting("kernel_summary", JSON.stringify(summary)) },
+    );
+  }
+
+  // Not async: the update must be in the queue's order before the kernel starts the next one.
+  private runUpdate(id: number): Promise<void> {
+    const body = this.deps.ledger.pendingUpdate(this.botId, id);
+    if (body === undefined) return Promise.resolve();
+    const update = JSON.parse(body) as TelegramUpdate;
+    const arrival = this.arrivals.get(id);
+    this.arrivals.delete(id);
+    // An update the last process left has not yet been seen by this one.
+    const trace = arrival?.trace ?? this.receive(update);
+    return withTrace(trace, () => this.handle(update, arrival ? arrival.intake : this.admit(update)));
+  }
+
+  private async giveUp(id: number): Promise<void> {
+    const body = this.deps.ledger.pendingUpdate(this.botId, id);
+    const chatId = body === undefined ? undefined : (JSON.parse(body) as TelegramUpdate).message?.chat.id;
+    receipt("cut_off", id, { result: "gave_up" });
+    if (chatId !== undefined) {
+      await this.deps.chat.sendMessage(chatId, "A restart cut off my answer to your last message twice, so I did not answer it again. Send it again if you still want an answer.");
+    }
   }
 
   idle(): Promise<unknown> {
@@ -1079,6 +1130,11 @@ export class Bot {
     // public id, so a new token for another bot starts from its own beginning.
     const cursor = `telegram_offset:${this.deps.config.telegramToken?.split(":")[0] ?? ""}`;
     let offset = Number(this.deps.ledger.setting(cursor) ?? 0);
+    // The updates the last process saved and did not finish are recorded again if need be, then run in order.
+    if (this.kernel) {
+      for (const saved of this.deps.ledger.pendingUpdates(this.botId)) await this.kernel.admit(this.key(saved.id), saved.id);
+      await this.kernel.resume();
+    }
     let pause = 1_000;
     let ready = false;
     while (!signal.aborted) {
@@ -1109,6 +1165,16 @@ export class Bot {
               throw err;
             }
             // The live offset moves only once the saved cursor has.
+            if (this.kernel && this.kernelWorthy(update)) {
+              // One write saves the words and moves the cursor; the kernel then records the update by its number alone.
+              const fresh = this.deps.ledger.admitUpdate(this.botId, cursor, update.update_id, JSON.stringify(update));
+              offset = update.update_id + 1;
+              receipt("cursor", update.update_id, { result: fresh ? "advanced" : "repeated" });
+              if (!fresh) return trace.settle();
+              this.arrivals.set(update.update_id, { trace, intake });
+              void this.kernel.admit(this.key(update.update_id), update.update_id).catch((err) => this.deps.fatal?.(err instanceof Error ? err : new Error(errorText(err))));
+              return;
+            }
             this.deps.ledger.setSetting(cursor, String(update.update_id + 1));
             offset = update.update_id + 1;
             receipt("cursor", update.update_id, { result: "advanced" });
@@ -1124,6 +1190,17 @@ export class Bot {
       }
     }
     await this.idle();
+    await this.kernel?.close();
+  }
+
+  private key(updateId: number): string {
+    return `telegram:${this.botId}:${updateId}`;
+  }
+
+  // Only an update that will be answered is saved: a stranger's or a group's is dropped by the handler and its words are never kept.
+  private kernelWorthy(update: TelegramUpdate): boolean {
+    const message = update.message;
+    return message !== undefined && message.chat.type === "private" && message.from?.id === this.deps.ownerId;
   }
 }
 
