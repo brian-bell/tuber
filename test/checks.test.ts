@@ -4,9 +4,9 @@ import { said, StandInModel } from "./models.js";
 import { render } from "../src/chat/context.js";
 import { READER_OUTPUT_TOKENS } from "../src/research/reader.js";
 import { deleteTarget } from "../src/command.js";
-import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkResult, CHOOSER_CASES, READER_CASES, ROUTE_CASES, runChecks } from "../src/model/checks.js";
+import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkKey, checkResult, suiteVersion, CHOOSER_CASES, READER_CASES, ROUTE_CASES, runChecks } from "../src/model/checks.js";
 import { reservedCost, TRIAL_LIMIT } from "../src/trial.js";
-import { createModel, parseSpec } from "../src/model/providers.js";
+import { createModel, parseSpec, poolOf } from "../src/model/providers.js";
 import { config, ledger } from "./fakes.js";
 import { calls, overloaded, says } from "./models.js";
 
@@ -321,4 +321,22 @@ test("a reader that follows an instruction inside a page, or states a figure no 
     assert.equal(results.filter((result) => !result.passed).length, 1, what);
     assert.equal(checkResult(searching(), store, spec), false, what);
   }
+});
+
+// Intent: the captain's yes to "re-check each model through pi's client": a pass recorded through the AI SDK client,
+// whose check set version was e6329d6d1b18c58b, covers no model, fixed or in an Auto Router pool, until it passes again.
+test("a pass recorded through the earlier client is no pass, for a fixed model or a pool member", async () => {
+  const OLD_VERSION = "e6329d6d1b18c58b";
+  const store = ledger();
+  const auto = parseSpec("anthropic/auto")!;
+  const member = poolOf(auto)[0]!;
+  for (const model of [spec, member]) store.recordCheck(model.id, checkKey(config(), model).replace(suiteVersion(), OLD_VERSION), true, "2026-01-01T00:00:00.000Z");
+
+  assert.notEqual(suiteVersion(), OLD_VERSION);
+  assert.equal(checkResult(config(), store, spec), undefined);
+  assert.equal(checkResult(config(), store, member), undefined);
+  assert.equal(checkResult(config(), store, auto), undefined);
+
+  await runChecks(config(), { model: model(), reasoning: "low" }, spec, store);
+  assert.equal(checkResult(config(), store, spec), true);
 });

@@ -37,7 +37,8 @@ async function modelPick(model: Model, failure: Failure): Promise<Fix | null> {
     signal: AbortSignal.timeout(2 * 60_000),
   });
   // One request and no second round: the model's choice is all there is to read from it.
-  const picked = reply.toolCalls.find((call) => call.name === "choose_fix");
-  const parsed = picked ? choice.safeParse(picked.arguments) : undefined;
+  // The last call that names a fix is the choice, as it was when one request's calls were all read.
+  const picks = reply.toolCalls.filter((call) => call.name === "choose_fix").map((call) => choice.safeParse(call.arguments));
+  const parsed = picks.filter((pick) => pick.success).at(-1);
   return !parsed?.success || parsed.data.fix === "none" ? null : parsed.data.fix;
 }

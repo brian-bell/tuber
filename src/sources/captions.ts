@@ -46,13 +46,24 @@ async function look(model: Model, instructions: string, images: Buffer[], maxOut
     content: images.map((data) => ({ type: "image" as const, mimeType: "image/jpeg", data: data.toString("base64") })),
     maxTokens: maxOutputTokens,
   };
-  // The frames are the one request that is tried a second time: a failure of the model's own is retried once,
-  // and a limit that ran out is not, because the same frames would run out again.
-  const send = () => ask(model, { ...request, signal: AbortSignal.timeout(3 * 60_000) });
-  const result = await send().catch(send);
+  // The frames are the one request that is tried a second time, inside the one deadline: a failure that
+  // may pass is retried once, and a limit that ran out, a refusal or an answer from outside the checked
+  // pool is not, because the same frames would meet the same answer.
+  const signal = AbortSignal.timeout(3 * 60_000);
+  const send = () => ask(model, { ...request, signal });
+  const result = await send().catch((error: unknown) => (mayPass(error) ? send() : Promise.reject(error)));
   if (result.cutOff) throw new Error("the model's answer was cut off");
   if (result.stopReason !== "stop") throw new Error(`the model did not answer (${result.stopReason})`);
   return result.text.trim();
+}
+
+// A failure of the service that a second request may get past: not the gateway's or the
+// checked pool's refusal, and not a client error other than a timeout, a conflict or a rate limit.
+function mayPass(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/^not used:|^Cloudflare did not say which model answered/.test(message)) return false;
+  const status = /^(\d{3})\b/.exec(message)?.[1];
+  return status === undefined || !status.startsWith("4") || ["408", "409", "429"].includes(status);
 }
 
 export function parseBand(answer: string): Band | null {

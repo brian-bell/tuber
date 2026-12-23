@@ -1,3 +1,4 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -59,6 +60,17 @@ test("a model request for the frames that fails is tried once more, and a second
   const down = new StandInModel({ reply: [overloaded(), overloaded(), overloaded()] });
   await assert.rejects(read(down), /nothing was staged; send the link again later/);
   assert.equal(down.asked.length, 2);
+});
+
+// Intent: "one retry" is for a failure that may pass: a refusal, an unchecked Auto Router reply or a spent limit would meet the same answer again.
+test("a refusal of the frames is not tried again", async () => {
+  for (const refusal of ["400 the request was refused", "not used: anthropic/claude-opus-5.5 answered, which has not passed its check"]) {
+    const refused = new StandInModel({ reply: [fauxAssistantMessage([], { stopReason: "error", errorMessage: refusal })] });
+
+    await assert.rejects(read(refused), /nothing was staged/);
+
+    assert.equal(refused.asked.length, 1, refusal);
+  }
 });
 
 // Two answers as the model gave them for this video, cut to where they meet.

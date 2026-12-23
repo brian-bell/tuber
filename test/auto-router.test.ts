@@ -113,7 +113,8 @@ test("a refused reply is cancelled before one byte of its body is read", async (
     {
       pull(controller) {
         pulled += 1;
-        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"SECRET WORDS"}}]}\n\n'));
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"SECRET WORDS"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+        controller.close();
       },
       cancel() {
         cancelled = true;

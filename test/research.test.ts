@@ -105,7 +105,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
         return says(chooser.answer?.(sent) ?? "No chooser result.");
       }
       if (system.includes("chatting with one person")) return says(talk.answer(system));
-      if (attempt.tool && prompt.at(-1)!.role !== "tool") return calls(attempt.tool, attempt.input ?? {});
+      if (attempt.tool && prompt.at(-1)!.role !== "toolResult") return calls(attempt.tool, attempt.input ?? {});
       return prompt.at(-1)!.role === "toolResult" ? says("Done.") : says("Tool route reply");
     },
   });
@@ -1661,6 +1661,8 @@ test("a request that only looks something up is not given a tool that changes an
   const offered = toolCalls(read)[0]!.tools!.map((tool) => tool.name);
   assert.deepEqual(offered, READING_ONLY);
   assert.deepEqual(read.library.submitted, []);
+  // The scripted call is made once; the answer to its refusal is a reply, not the call again.
+  assert.equal(toolCalls(read).length, 2);
 
   // A request to save something is still offered the saving tool.
   const act = world();
@@ -1887,6 +1889,7 @@ test("a read-only request that mentions a link or an inbox item is offered no to
     await w.bot.idle();
 
     if (!text.includes("https://")) assert.ok(toolCalls(w).length > 0, text);
+    assert.ok(toolCalls(w).length <= 2, text);
     for (const call of toolCalls(w)) assert.deepEqual(call.tools!.map((tool) => tool.name), READING_ONLY, text);
     assert.deepEqual(w.library.submitted, [], text);
   }

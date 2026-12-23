@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, TextContent, ToolCall } from "@earendil-works/pi-ai";
-import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, section } from "@earendil-works/pi-durable";
+import { type Cursor, type EntryId, createRegistry, defineExtension, defineTool, Harness, MemoryStorage, section } from "@earendil-works/pi-durable";
 import { z } from "zod";
 import { usageOf, type Tally } from "./call.js";
 import type { Model } from "./providers.js";
@@ -39,6 +39,8 @@ const context = BACKGROUND_CONTEXT;
 // call. No retry and no compaction, so one request is one request, and every request goes through
 // the model's own client with its output limit.
 export async function runLoop(model: Model, request: LoopRequest): Promise<LoopResult> {
+  // A deadline that has passed stops the run before it can reach the model.
+  if (request.signal.aborted) throw request.signal.reason ?? new Error("the request was aborted");
   const client = model.model.capped(request.maxTokens);
   const registry = createRegistry();
   registry.install(
@@ -51,9 +53,17 @@ export async function runLoop(model: Model, request: LoopRequest): Promise<LoopR
           name: tool.name,
           description: tool.description,
           parameters: z.toJSONSchema(tool.schema) as never,
-          execute: async (args: unknown) => {
+          // The Harness coerces arguments to the schema's types before it runs a tool, so the check that
+          // a call is well-formed happens on what the model wrote; a failure is the call's error result.
+          prepareArguments: (args: unknown) => {
             const input = tool.schema.safeParse(args);
-            const result = input.success ? await tool.run(input.data) : { error: input.error.message };
+            if (!input.success) throw new Error(input.error.message);
+            return input.data as never;
+          },
+          // The Harness cuts a tool's text at 50 KiB by default; a result is read whole, as it always was.
+          outputLimits: { maxBytes: Number.MAX_SAFE_INTEGER, maxLines: Number.MAX_SAFE_INTEGER },
+          execute: async (args: unknown) => {
+            const result = await tool.run(args);
             return { output: [{ type: "text", text: JSON.stringify(result ?? null) }] };
           },
         }),
@@ -70,24 +80,35 @@ export async function runLoop(model: Model, request: LoopRequest): Promise<LoopR
       context,
     );
     const stop = () => void conversation.abort(context).catch(() => undefined);
-    if (request.signal.aborted) stop();
     request.signal.addEventListener("abort", stop, { once: true });
-    const settled = await (await conversation.submit({ type: "input", content: request.message }, context)).wait(context);
-    request.signal.removeEventListener("abort", stop);
-    const entries = await conversation.entries({}, 100, undefined, context);
-    const answers = entries.items.filter((entry) => entry.kind === "pi.assistant").flatMap((entry) => (entry.model ?? []) as AssistantMessage[]);
-    const usage = answers.reduce<Tally>((sum, answer) => ({ input: sum.input + usageOf(answer.usage).input, output: sum.output + usageOf(answer.usage).output }), { input: 0, output: 0 });
+    let settled;
+    try {
+      settled = await (await conversation.submit({ type: "input", content: request.message }, context)).wait(context);
+    } finally {
+      request.signal.removeEventListener("abort", stop);
+    }
+    // Every answer counts toward the tokens, and only the one the settlement names is the final answer.
+    const answers: { id: EntryId; message: AssistantMessage }[] = [];
+    for (let cursor: Cursor | undefined; ; ) {
+      const page = await conversation.entries({ order: "ascending" }, 100, cursor, context);
+      for (const entry of page.items) {
+        if (entry.kind !== "pi.assistant") continue;
+        for (const message of (entry.model ?? []) as AssistantMessage[]) answers.push({ id: entry.id, message });
+      }
+      if (!page.next) break;
+      cursor = page.next;
+    }
+    const usage = answers.reduce<Tally>((sum, { message }) => ({ input: sum.input + usageOf(message.usage).input, output: sum.output + usageOf(message.usage).output }), { input: 0, output: 0 });
     if (settled.status === "unanswered" && settled.reason !== "turn_limit") {
       if (request.signal.aborted) throw request.signal.reason ?? new Error("the request was aborted");
       throw new Error(typeof settled.detail === "string" ? settled.detail : `the model did not answer (${settled.reason})`);
     }
-    const last = answers.at(-1);
-    const called = answers.some((answer) => answer.content.some((block): block is ToolCall => block.type === "toolCall"));
-    const answered = settled.status === "done" && last !== undefined;
+    const called = answers.some(({ message }) => message.content.some((block): block is ToolCall => block.type === "toolCall"));
+    const last = settled.status === "done" ? answers.find(({ id }) => id === settled.answer)?.message : undefined;
     return {
-      text: answered ? last.content.filter((block): block is TextContent => block.type === "text").map((block) => block.text).join("") : "",
+      text: last ? last.content.filter((block): block is TextContent => block.type === "text").map((block) => block.text).join("") : "",
       called,
-      cutOff: answered && last.stopReason === "length",
+      cutOff: last?.stopReason === "length",
       usage,
     };
   } finally {
