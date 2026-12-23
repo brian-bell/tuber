@@ -3,7 +3,6 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { ChatMemory } from "../src/chat/memory.js";
 import { DeleteGate } from "../src/gate.js";
@@ -16,7 +15,7 @@ import type { Search } from "../src/research/brave.js";
 import { RESEARCH_LIMITS } from "../src/research/limits.js";
 import type { GoogleCalls } from "../src/videos.js";
 import { config, FakeChat, Library, OWNER } from "./fakes.js";
-import { says } from "./models.js";
+import { said, says, StandInModel } from "./models.js";
 import { fixture } from "./sources.js";
 
 // Intent: the captain's ask in TUBE-139's approved plan, part durable-lookups: "a web or 30-day question running when the bot restarts is
@@ -89,14 +88,14 @@ class Scene {
       return [];
     };
     const library = new Library();
-    const model = new MockLanguageModelV4({
-      doGenerate: async ({ prompt, abortSignal }) => {
+    const model = new StandInModel({
+      reply: async ({ prompt, signal }) => {
         const system = JSON.stringify(prompt[0]);
-        const sent = (prompt.at(-1)!.content as { text: string }[]).map((part) => part.text).join("");
+        const sent = said(prompt.at(-1)!);
         if (system.includes("Decide whether a public web page")) return says(JSON.stringify({ look: true, words: "service status" }));
         if (system.includes("numbered passages")) {
           this.readers.push(sent);
-          if (this.hangReader) await never(abortSignal);
+          if (this.hangReader) await never(signal!);
           await this.holdAnswer;
           const line = sent.split("\n").find((row) => /^S\d+\.\d+: /.test(row) && row.includes("operational"))!;
           return says(JSON.stringify({ claims: [{ text: "The service is operational", spans: [line.slice(0, line.indexOf(":"))] }], conflicts: [] }));
