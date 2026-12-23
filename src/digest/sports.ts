@@ -120,6 +120,7 @@ const BROADCAST = /\b(?:will\s+(?:air|be (?:shown|broadcast|televised|streamed))
 // A passage that denies a channel ("not on ESPN") does not confirm it.
 const denied = (pattern: RegExp, passage: string): boolean => new RegExp(`\\b(?:not|never|no longer|isn't|won't|aren't|unavailable)\\b[^.;]{0,30}${pattern.source}`, "i").test(passage);
 // A passage that names two sides ("Boston at New York", "A vs B", "A @ B", "A – B") is a listing of a fixture, not a channel for this one.
+const DATEISH = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b|\b\d{1,2}\/\d{1,2}\b/i;
 const FIXTURE = /(?:\s|^)(?:@|at|vs\.?|v\.?|versus)\s*[A-Z]|\S\s[–—-]\s\S/;
 interface Cited {
   id: string;
@@ -127,7 +128,7 @@ interface Cited {
 }
 // `spans` are the passages the statement cites. A channel is confirmed only by the passage that gave the game's start and names the team,
 // or by another passage from that same page that lists no other fixture; the game's own fields never depend on it.
-function channelChecked(text: string, spans: Cited[], ask: Ask): string | undefined {
+function channelChecked(text: string, spans: Cited[], ask: Ask, page: Cited[]): string | undefined {
   const said = text.replace(/\bUSA Net\b/gi, "USA Network");
   const found = [BROADCAST, SPANISH_TV, ...CHANNELS.map(channelPattern)].map((pattern) => new RegExp(pattern.source, "i").exec(said)?.index).filter((at): at is number => at !== undefined);
   const cut = found.length ? Math.min(...found) : said.length;
@@ -149,12 +150,14 @@ function channelChecked(text: string, spans: Cited[], ask: Ask): string | undefi
   // Words of the statement that name the other side; a passage that lists two sides must carry them as well.
   const others = (base.match(/\b[A-Z][a-z]+\b/g) ?? []).filter((word) => word !== "The" && !ask.names.some((name) => name.toLowerCase().includes(word.toLowerCase())));
   const startsHere = (passage: string) => [...passage.matchAll(new RegExp(EASTERN_START.source, "gi"))].some((match) => match[0].replace(/\s+/g, "").toLowerCase() === start);
-  const starts = spans.filter((span) => names(span.text) && startsHere(span.text) && (!FIXTURE.test(span.text) || others.every((word) => span.text.includes(word))));
+  // The game's date belongs to the evidence behind the channel: the start passage names no other date, and its own page names this one.
+  const datedHere = (span: Cited) => (!DATEISH.test(span.text) || namesDay(ask.date, span.text)) && page.some((one) => pageOf(one.id) === pageOf(span.id) && namesDay(ask.date, one.text));
+  const starts = spans.filter((span) => names(span.text) && startsHere(span.text) && datedHere(span) && (!FIXTURE.test(span.text) || others.every((word) => span.text.includes(word))));
   const channel = CHANNELS.find((name) => {
     const pattern = channelPattern(name);
     return pattern.test(tail) && spans.some((span) => {
       const passage = span.text.replace(/\bUSA Net\b/gi, "USA Network");
-      const ties = starts.includes(span) || (starts.some((one) => pageOf(one.id) === pageOf(span.id)) && !FIXTURE.test(passage));
+      const ties = starts.includes(span) || (starts.some((one) => pageOf(one.id) === pageOf(span.id)) && !FIXTURE.test(passage) && (!DATEISH.test(passage) || namesDay(ask.date, passage)));
       return ties && pattern.test(passage) && !denied(pattern, passage);
     });
   });
@@ -202,7 +205,7 @@ async function lookup(web: SportsWeb, ask: Ask, signal: AbortSignal): Promise<Ou
     const cited = (spans: string[]) => spans.map((id) => evidence.spans.get(id.trim())?.text ?? "").join("\n");
     const standing = raw.claims.filter((claim) => tied(claim.text, cited(claim.spans), ask)).flatMap((claim) => {
       if (ask.kind !== "game") return [claim];
-      const text = channelChecked(claim.text, claim.spans.map((id) => ({ id: id.trim(), text: evidence.spans.get(id.trim())?.text ?? "" })), ask);
+      const text = channelChecked(claim.text, claim.spans.map((id) => ({ id: id.trim(), text: evidence.spans.get(id.trim())?.text ?? "" })), ask, [...evidence.spans].map(([id, span]) => ({ id, text: span.text })));
       return text ? [{ ...claim, text }] : [];
     });
     const kept = verifyReading({ claims: standing, conflicts: [] }, evidence).claims.slice(0, 2);
