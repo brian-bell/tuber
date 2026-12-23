@@ -64,7 +64,7 @@ export interface Over {
   onFetch?: (url: string) => void;
   // The first model call of a turn waits for this, so a message behind it in the queue stays unclosed.
   hold?: Promise<void>;
-  // Awaited after the first reply is sent.
+  // Started, not awaited, after the first reply is sent.
   afterSend?: (store: Ledger) => Promise<void>;
 }
 
@@ -102,7 +102,7 @@ export async function life(dir: string, library: Library, over: Over = {}): Prom
     const sent = await send(chatId, text, options);
     if (afterFirst) {
       afterFirst = false;
-      await over.afterSend?.(store);
+      void over.afterSend?.(store);
     }
     return sent;
   };
