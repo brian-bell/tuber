@@ -1,6 +1,6 @@
 # Working on Tuber
 
-TypeScript on Node 22 or later. `npm ci`, then `npm test`, which builds and runs
+TypeScript on Node 22.19 or later. `npm ci`, then `npm test`, which builds and runs
 the tests; `npm run build` only builds.
 
 ## Rules the code keeps
@@ -68,6 +68,25 @@ the tests; `npm run build` only builds.
   up is kept as the owner's message plus the titles, versions, dates, advisory numbers
   and links code wrote from the tool's result, never a summary, article text or a
   question waiting for a yes.
+- The kernel (`src/kernel/`) is `@earendil-works/pi-durable`, pinned to exactly 1.11.0 (with its `pi-ai` and `chord`): an experimental library, upgraded only
+  as its own reviewed change. The bot opens one Harness over `<stateDir>/session.sqlite` with an empty model collection, so it holds
+  no model and makes no model call; model calls stay on the gateway client above. Only the bot opens that file: it first holds an exclusive
+  lock on `kernel.lock` for its whole life, and a second bot on the same state folder exits before it opens the file. `tuber-run` commands
+  and timers never open it, and `status` reads its one line from `kernel_summary` in the ledger, which the bot writes. No message text, question
+  detail, page passage or model word ever enters it, because pi durable cannot erase what it stores: it holds a task keyed
+  `telegram:<bot>:<update_id>` with that key and number, and nothing else. The ledger row, not the kernel, counts the runs a restart cut
+  off inside a model turn. An owner update that is private and from the
+  owner is saved, as the fields the bot reads and no quoted text, in the ledger's `pending_updates` row in the same write that moves the Telegram
+  cursor, so no cursor passes an unsaved update and one number is saved once; a number the cursor has passed is dropped before the build route; the kernel then records its task, and the row is deleted when the task ends. Ordering is as before: the
+  tasks start in update-number order into the same queue. After a restart each unfinished task runs again from the row, in order:
+  repeatable steps run again and a reply may be sent a second time but never zero times (an update whose replies Telegram all refused keeps its row
+  and its first refused reply, and a minute later only that reply is sent again, never the command; a reply that carried a confirmation question, or only acknowledged work that went on after it, is sent again as a plain request to ask again, never as it was; a routine's result is told apart from its "Running" line: if its briefing, or the line saying it failed, did not reach the owner, they are told the result was not delivered, and the routine is neither run nor sent again, because a briefing sent from the row would skip the routine's own record of it), a model turn is started again once, and a run cut off inside a model turn twice sends the owner one line and
+  starts no third; a run cut off outside a model turn is not counted. A command that cannot safely run twice (`/routine run`, `sweep`, `sweep failed`) is marked started in the ledger when it reaches its effect, after the queue and every gate (a routine is marked where it starts, whether a slash command or a typed yes asked for it); a routine's row stays until its briefing has ended, not until its "Running" line is accepted. After a restart that finds the mark and no end, it is not run again, and Tuber tries to send the owner one line saying the result is unknown; a command still waiting in the queue is unmarked and runs normally. Lookups and 30-day questions are not marked: their recovery belongs to the part that puts them under the kernel. A task of another bot token is left alone, its row kept for that bot, and one whose row is not the owner's private
+  message is dropped without a notice. The kernel opens no network connection. A storage error ends the process and
+  systemd starts it again; a file the library refuses (not a database, corrupt) is set aside as `session.sqlite.refused-<date>` and a fresh one
+  starts, with the ledger's rows recorded again, while a disk or lock error is a storage error and sets nothing aside. At start, a file past
+  64 MiB with no unfinished task is replaced by a fresh one. On stop the bot still finishes running work, up to the unit's 330 seconds, before it closes the kernel; an update still waiting its turn then keeps its row for the next start. Questions
+  waiting for a yes and lookups are not kernel work yet: a restart still drops them. A routine run is not resumed either, but its update is kept until it ends, so a restart tells the owner its result is unknown.
 - Inbox items are never promoted by the agent.
 - A web page is opened only by the browser service, never in the process that
   holds the tokens.

@@ -1115,7 +1115,13 @@ journalctl -u 'tuber.service' --since '30 minutes ago' --grep '^tuber_chat '
 - `event=lookup result=… opened=N failed=N slow=N plain=N browser=N` says how a lookup ended: `answered`, `unanswered` (pages opened
   but nothing the reader could state), `no_pages`, `no_results`, `refused`, `limit`, `search_failed`, `deadline`
   or `dropped`; the counts are pages opened, pages that failed, and pages that were still loading when their time ran out.
-- `event=cursor result=advanced` says the saved cursor passed the update.
+- `event=cursor result=advanced|repeated` says the saved cursor passed the update, or that Telegram delivered a number the cursor had already passed
+  and it was dropped before anything handled it.
+- `event=cut_off result=gave_up` says a restart cut the update's model turn off twice, so Tuber tried to send the owner one line instead of an answer; the
+  `send` and `end` lines that follow it say whether Telegram accepted that line.
+- `event=resend result=replies_kept` says an update's command had finished but Telegram accepted none of its replies, so a minute later, or at the next start, only the first refused reply is sent again, never the command. A reply that asked a question, or only said that work was starting (a routine's "Running" line, a 30-day lookup's acknowledgement), is replaced by a plain request to ask again, sent as a reply to the owner's own message. A routine's result is judged apart from its "Running" line, which is progress and not delivery: if neither its briefing nor its failure line reached the owner, they get one line saying the result could not be confirmed (it does not say whether the routine ran), and the routine is not run again, since its briefing is recorded by the routine's own run. The `send` and `end` lines that follow say whether Telegram accepted them.
+- `event=cut_off result=uncertain` says a restart interrupted a command that cannot safely run twice (a routine run or a sweep), so it was not run
+  again and Tuber tried to send the owner one line saying its result is unknown; the `send` and `end` lines after it say whether Telegram accepted that line.
 - `event=send result=accepted|failed timing=immediate|late` is one send to Telegram,
   `late` once the update's own handling had ended (a lookup's answer).
 - `event=end result=replied|send_failed|no_reply replies=N failed=N` closes the update

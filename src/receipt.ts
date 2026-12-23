@@ -20,6 +20,13 @@ export function receipt(event: string, update: number, fields: Record<string, st
   log(parts.join(" "));
 }
 
+// A reply Telegram did not accept, as it was sent.
+export interface Unsent {
+  chatId: number;
+  text: string;
+  options?: Parameters<Chat["sendMessage"]>[2];
+}
+
 // What became of the replies to one update, from its arrival until its handling and any slow answer it started have ended.
 export class Trace {
   private accepted = 0;
@@ -27,21 +34,72 @@ export class Trace {
   private held = 0;
   private settled = false;
   private ended = false;
+  private readonly lost: Unsent[] = [];
+  private asked = false;
+  private continues = false;
+  private outcome: boolean | undefined;
+  private over!: () => void;
+  // Resolves once the update's own handling and any slow answer it started have ended.
+  readonly finished = new Promise<void>((resolve) => (this.over = resolve));
 
   constructor(readonly update: number) {}
+
+  // Every send of the update failed and none was accepted: the owner has heard nothing of it.
+  get unsent(): boolean {
+    return this.failed > 0 && this.accepted === 0;
+  }
+
+  // The replies none of which Telegram accepted, to send again without running the command that made them.
+  get replies(): Unsent[] {
+    return this.unsent ? [...this.lost] : [];
+  }
+
+  // The update put a confirmation question to the owner: a reply that carried it must never be sent again as plain text, because a yes would
+  // then answer whichever question is open when it arrives.
+  get questioned(): boolean {
+    return this.asked;
+  }
+
+  // The update started work that goes on after its reply: that reply is an acknowledgement, and sent again alone it would promise work that may never run.
+  get continued(): boolean {
+    return this.continues;
+  }
+
+  // A routine's own result: whether its briefing or the notice that it failed reached the owner. Unknown until the routine ends, and never set by an update with no routine.
+  get resultDelivered(): boolean | undefined {
+    return this.outcome;
+  }
+
+  result(delivered: boolean): void {
+    this.outcome = delivered;
+  }
+
+  // Work that goes on after the reply is about to be promised: called before the reply is sent, so a refused send still counts, since then the work never starts.
+  continuing(): void {
+    this.continues = true;
+  }
+
+  question(): void {
+    this.asked = true;
+  }
 
   get late(): boolean {
     return this.settled;
   }
 
-  sent(ok: boolean): void {
+  sent(ok: boolean, reply?: Unsent): void {
     if (ok) this.accepted++;
-    else this.failed++;
+    else {
+      this.failed++;
+      // Only the first: a send that fails after it is the handler reporting that failure, not another answer.
+      if (reply && this.lost.length === 0) this.lost.push(reply);
+    }
   }
 
   // Work the update started that may still send; its end is the end of the update's replies.
   hold(): () => void {
     this.held++;
+    this.continues = true;
     let released = false;
     return () => {
       if (released) return;
@@ -60,6 +118,7 @@ export class Trace {
   private finish(): void {
     if (!this.settled || this.held > 0 || this.ended) return;
     this.ended = true;
+    this.over();
     receipt("end", this.update, { result: this.accepted > 0 ? "replied" : this.failed > 0 ? "send_failed" : "no_reply", replies: this.accepted, failed: this.failed });
   }
 }
@@ -88,7 +147,7 @@ export function traceChat(chat: Chat): Chat {
         receipt("send", trace.update, { result: "accepted", timing });
         return id;
       } catch (err) {
-        trace.sent(false);
+        trace.sent(false, { chatId, text, ...(options ? { options } : {}) });
         receipt("send", trace.update, { result: "failed", timing });
         throw err;
       }

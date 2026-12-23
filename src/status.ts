@@ -38,6 +38,19 @@ export function gatewayLine(config: Config): string {
   return hasKey(config) ? `${config.cloudflare.gatewayId} (token set)` : "none (no account ID or token set)";
 }
 
+// The kernel's summary is written by the bot, the only process that opens its file, so a command never opens it.
+export function kernelLine(ledger: Ledger): string {
+  const raw = ledger.setting("kernel_summary");
+  if (!raw) return "kernel: pi durable not started";
+  try {
+    const k = JSON.parse(raw) as { version: string; opened: string; resumed: number; unfinished: number; gaveUp: number; setAside: number };
+    const aside = k.setAside > 0 ? `, ${k.setAside} refused file${k.setAside === 1 ? "" : "s"} set aside` : "";
+    return `kernel: pi durable ${k.version}, started ${k.opened}, ${k.unfinished} unfinished, ${k.resumed} resumed at start, ${k.gaveUp} cut off twice${aside}`;
+  } catch {
+    return "kernel: pi durable summary unreadable";
+  }
+}
+
 export async function statusReport(
   config: Config,
   ledger: Ledger,
@@ -72,6 +85,7 @@ export async function statusReport(
     `telegram: ${config.telegramToken && config.telegramOwnerId ? "configured" : "not configured"}`,
     `gmail: ${gmail}`,
     `links remembered: ${ledger.readingCount()}`,
+    kernelLine(ledger),
     ...(config.trial ? [trialLine(ledger)] : []),
   ].join("\n");
 }

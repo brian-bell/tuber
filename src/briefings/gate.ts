@@ -3,6 +3,7 @@
 // owner's next message, typed by them, can say yes. A forwarded or inline-bot
 // message carries their id but not their words, so it never confirms.
 import { errorText } from "../log.js";
+import { currentTrace } from "../receipt.js";
 import { ChangeError } from "./edit.js";
 
 const ANSWER_WINDOW_MS = 10 * 60_000;
@@ -22,6 +23,7 @@ export class ChangeGate {
 
   // The question to put to the owner; `run` is what a yes does.
   ask(title: string, lines: string[], run: () => Promise<string>): string {
+    currentTrace()?.question();
     this.pending = { run, expires: this.now() + ANSWER_WINDOW_MS, questionMessage: undefined };
     return [title, ...lines, "Reply yes to do it; anything else leaves things as they are."].join("\n");
   }

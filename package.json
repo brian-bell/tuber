@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Persistent import agent for reading-lite",
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.19"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -23,6 +23,9 @@
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.106",
+    "@earendil-works/chord": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-durable": "1.11.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@mozilla/readability": "^0.6.0",
     "ai": "^7.1.7",

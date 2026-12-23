@@ -380,7 +380,15 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
       gate: new DeleteGate(client, ledger, config.readingLiteUrl),
       ledger,
       ownerId: config.telegramOwnerId,
+      kernelDir: config.stateDir,
+      // pi durable ends its harness on a storage error; the service ends with it and systemd starts it again.
+      fatal: (err) => {
+        log(`the kernel's storage failed: ${errorText(err)}`);
+        process.exit(1);
+      },
     });
+    // Before anything is read or built: a second bot on this state folder stops here, without touching session.sqlite.
+    await bot.openKernel();
     const stop = new AbortController();
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => stop.abort());
     log("tuber is listening");

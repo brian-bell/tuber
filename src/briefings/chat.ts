@@ -51,6 +51,10 @@ export interface ChatBriefingDeps {
   ledger: Ledger;
   chat: Pick<Chat, "sendMessage">;
   ownerId: number;
+  // Called when a run is about to start, whichever way it was asked for; the bot records that the update reached an effect.
+  effect?: () => void;
+  // Called once a routine run has ended: whether its briefing, or the line saying it failed, reached the owner; without an answer, the result is lost only if the update's own sends were all refused.
+  result?: (delivered?: boolean) => void;
   // Where a run leaves its record for the status reader.
   statusDir: string;
   read: Omit<ReadDeps, "since">;
@@ -269,6 +273,7 @@ export class BriefingChat {
   // minutes, so it goes on beside the command queue and says so; a run that finds a question of the owner's in progress is not made.
   async run(name: string): Promise<string> {
     const def = this.def(name);
+    this.deps.effect?.();
     // A run that waits for the browser is recorded as waiting, not as a failure.
     let waited: Deferred | undefined;
     const job = recordRun(this.deps.statusDir, "briefings", async (tally) => {
@@ -284,13 +289,18 @@ export class BriefingChat {
     const said = (text: string) => this.deps.chat.sendMessage(this.deps.ownerId, text, { plain: true }).catch(() => undefined);
     const wait = (err: Deferred) => `The ${def.title} routine was not run: ${err.blocker === "chat" ? "a lookup of yours is in progress" : "another routine's lookup is in progress"}. Ask again once it is done.`;
     if (def.sources.length > 0 || !this.deps.background) {
-      await job;
+      // The briefing is sent from inside the run, so a run that failed after Telegram refused it is judged by the update's own sends too.
+      await job.catch((err) => {
+        this.deps.result?.();
+        throw err;
+      });
+      if (!waited) this.deps.result?.();
       return waited ? wait(waited) : `Ran the ${def.title} routine.`;
     }
     this.deps.background(
       job.then(
-        () => (waited ? said(wait(waited)) : undefined),
-        (err) => said(`The ${def.title} routine could not be run: ${errorText(err)}`),
+        () => (waited ? said(wait(waited)).then((sent) => this.deps.result?.(sent !== undefined)) : this.deps.result?.(true)),
+        (err) => said(`The ${def.title} routine could not be run: ${errorText(err)}`).then((sent) => this.deps.result?.(sent !== undefined)),
       ),
     );
     return `Running the ${def.title} routine; it arrives here when it is done.`;

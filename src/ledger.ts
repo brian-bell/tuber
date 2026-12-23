@@ -105,6 +105,7 @@ export class Ledger {
       ${CHAT_SCHEMA}
       CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
       CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL, routine INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS pending_updates (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, turn_open INTEGER NOT NULL DEFAULT 0, cuts INTEGER NOT NULL DEFAULT 0, effect TEXT, unsent TEXT, PRIMARY KEY (bot, update_id));
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
     // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat
@@ -161,6 +162,82 @@ export class Ledger {
     this.db
       .prepare("INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value")
       .run(name, value);
+  }
+
+  // Part durable-intake of TUBE-139: one write saves the update's words and moves the Telegram cursor, so no update is
+  // ever past the cursor without its text saved, and one number is saved once. The words stay here, never in the kernel's file,
+  // until the update's task ends.
+  admitUpdate(bot: string, cursor: string, updateId: number, body: string): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const passed = Number(this.setting(cursor) ?? 0) > updateId;
+      const saved = passed ? 0 : Number(this.db.prepare("INSERT OR IGNORE INTO pending_updates (bot, update_id, body) VALUES (?, ?, ?)").run(bot, updateId, body).changes);
+      if (!passed) this.setSetting(cursor, String(updateId + 1));
+      this.db.exec("COMMIT");
+      return saved === 1;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  // A cursor already past the update's number means Telegram delivered it again.
+  updateSeen(cursor: string, updateId: number): boolean {
+    return Number(this.setting(cursor) ?? 0) > updateId;
+  }
+
+  // A run of the update starts: if the run before it was inside a model turn when a restart cut it off, that is one cut-off. Returns how many.
+  beginRun(bot: string, updateId: number): number {
+    this.db.prepare("UPDATE pending_updates SET cuts = cuts + turn_open, turn_open = 0 WHERE bot = ? AND update_id = ?").run(bot, updateId);
+    const row = this.db.prepare("SELECT cuts FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
+    return row ? Number(row.cuts) : 0;
+  }
+
+  // A command that cannot safely run twice (a briefing sent, a sweep) reaches its effect.
+  markEffect(bot: string, updateId: number, label: string): void {
+    this.db.prepare("UPDATE pending_updates SET effect = ? WHERE bot = ? AND update_id = ?").run(label, bot, updateId);
+  }
+
+  // What an earlier run of the update started, when it reached an effect, so whether it finished is unknown.
+  effectMarked(bot: string, updateId: number): string | undefined {
+    const row = this.db.prepare("SELECT effect FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
+    return row && row.effect !== null ? String(row.effect) : undefined;
+  }
+
+  // The model turn of the run has ended, so a later run of the update is not one a restart cut off.
+  turnEnded(bot: string, updateId: number): void {
+    this.db.prepare("UPDATE pending_updates SET turn_open = 0 WHERE bot = ? AND update_id = ?").run(bot, updateId);
+  }
+
+  // The replies a finished run made and Telegram did not accept, kept so a later run sends those again and does not run the command again.
+  // Cleared with the row.
+  keepUnsent(bot: string, updateId: number, replies: string): void {
+    this.db.prepare("UPDATE pending_updates SET unsent = ? WHERE bot = ? AND update_id = ?").run(replies, bot, updateId);
+  }
+
+  unsentOf(bot: string, updateId: number): string | undefined {
+    const row = this.db.prepare("SELECT unsent FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
+    return row && row.unsent !== null ? String(row.unsent) : undefined;
+  }
+
+  turnBegun(bot: string, updateId: number): void {
+    this.db.prepare("UPDATE pending_updates SET turn_open = 1 WHERE bot = ? AND update_id = ?").run(bot, updateId);
+  }
+
+  pendingUpdate(bot: string, updateId: number): string | undefined {
+    const row = this.db.prepare("SELECT body FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
+    return row ? String(row.body) : undefined;
+  }
+
+  pendingUpdates(bot: string): { id: number; body: string }[] {
+    return this.db
+      .prepare("SELECT update_id, body FROM pending_updates WHERE bot = ? ORDER BY update_id")
+      .all(bot)
+      .map((row) => ({ id: Number(row.update_id), body: String(row.body) }));
+  }
+
+  deleteUpdate(bot: string, updateId: number): void {
+    this.db.prepare("DELETE FROM pending_updates WHERE bot = ? AND update_id = ?").run(bot, updateId);
   }
 
   // One statement, so the bot and a command beside it cannot both take the last

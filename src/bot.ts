@@ -16,7 +16,7 @@ import type { JevShadow, Route } from "./intent/shadow.js";
 import type { BriefingSnapshot, Ledger, WebService } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { extractUrls } from "./links.js";
-import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission } from "./receipt.js";
+import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission, type Unsent } from "./receipt.js";
 import { chatTurn } from "./chat/answer.js";
 import { factsReply, savedFacts } from "./chat/facts.js";
 import { pickOffered, render, select, terms } from "./chat/context.js";
@@ -24,6 +24,7 @@ import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
 import { asksForLookup, asksForReplacement, BRIEFING_WORD, BROWSE_CAPABILITY, isOperational, last30Topic, mayAct } from "./chat/route.js";
 import { existsSync } from "node:fs";
+import { Kernel, type Ref } from "./kernel/kernel.js";
 import { googleAuth } from "./google.js";
 import { engineClient, type RunEngine } from "./last30/engine.js";
 import { LAST30_LIMITS } from "./last30/limits.js";
@@ -112,6 +113,12 @@ export interface BotDeps {
   // Called once, when the bot first reads from the chat.
   ready?: () => void;
   now?: () => number;
+  // The state folder whose session.sqlite is the kernel's; with it, every owner update is saved before the cursor passes it and, after a restart, is answered at least once: a reply Telegram did not accept is sent again.
+  kernelDir?: string;
+  // Called when the kernel's storage fails, which cannot be used again; the service ends so systemd starts it afresh.
+  fatal?: (err: Error) => void;
+  // Tests shorten how long the kernel waits to run again an update whose reply was not accepted, and the size at which an idle file starts fresh.
+  kernelOptions?: { retryMs?: number; rotateBytes?: number };
 }
 
 // How long a question in chat holds the browser and the 30-day engine against a routine, if its process dies; it is released when the answer is sent.
@@ -169,6 +176,11 @@ export class Bot {
   private which: { chatId: number; text: string; guard: Guard; options: { id: string; label: string; url: string | undefined; words: string[] }[] } | undefined;
 
   private readonly deps: BotDeps;
+  private kernel: Kernel | undefined;
+  // What the live path already knows of an update the kernel will run: its trace, and the answer the build queue gave on arrival.
+  // Updates whose run met a ledger error while a model was being asked.
+  private readonly stored = new Set<number>();
+  private readonly arrivals = new Map<number, { trace: Trace; intake: string | undefined }>();
 
   constructor(given: BotDeps) {
     // Every send is receipted against the update whose handling made it.
@@ -201,9 +213,14 @@ export class Bot {
       now: () => new Date(this.now),
       // A run asked for in chat goes on beside the queue, so later messages are answered meanwhile.
       background: (job) => {
-        this.running.add(job);
-        void job.finally(() => this.running.delete(job));
+        // The update's receipt, and its saved row, end with the briefing and not with the "Running" line.
+        const release = currentTrace()?.hold() ?? (() => {});
+        const held = job.finally(release);
+        this.running.add(held);
+        void held.finally(() => this.running.delete(held));
       },
+      effect: () => this.effect("a routine run"),
+      result: (delivered) => { const trace = currentTrace(); if (trace && (delivered !== undefined || trace.unsent)) trace.result(delivered ?? false); },
       gate: this.changes,
       scope: (chatId) => briefingScope(config, ledger, chatId),
     });
@@ -215,9 +232,37 @@ export class Bot {
 
   // A call made for a chat's conversation uses that conversation's session id; any other job gets one of its own.
   private model(spec: ModelSpec, chatId?: number): Model {
-    if (this.deps.modelFor) return this.deps.modelFor(spec);
+    const given = this.deps.modelFor?.(spec);
     const { config, ledger } = this.deps;
-    return makeModel(config, ledger, spec, chatId === undefined ? undefined : ledger.chatSession(chatScope(config, ledger, chatId)));
+    const made = given ?? makeModel(config, ledger, spec, chatId === undefined ? undefined : ledger.chatSession(chatScope(config, ledger, chatId)));
+    const trace = currentTrace();
+    if (!trace) return made;
+    // The model is asked now: if a restart cuts this run off before it ends, the ledger row says it was in a turn. A ledger that cannot be
+    // written is a storage error, not an error of the model.
+    const mark = () => {
+      try {
+        ledger.turnBegun(this.botId, trace.update);
+      } catch (err) {
+        this.stored.add(trace.update);
+        this.kernel?.fail(err instanceof Error ? err : new Error(String(err)));
+        throw err;
+      }
+    };
+    const base = made.model;
+    // The turn ends when the provider has answered or failed, before any reply is sent: a restart while Telegram is slow is no cut-off.
+    const end = () => {
+      try {
+        ledger.turnEnded(this.botId, trace.update);
+      } catch (err) {
+        this.stored.add(trace.update);
+        this.kernel?.fail(err instanceof Error ? err : new Error(String(err)));
+      }
+    };
+    const marked = Object.create(base, {
+      doGenerate: { value: (options: never) => (mark(), Promise.resolve(base.doGenerate(options))).finally(end) },
+      doStream: { value: (options: never) => (mark(), Promise.resolve(base.doStream(options))).finally(end) },
+    }) as typeof base;
+    return { ...made, model: marked };
   }
 
   private agentDeps(typed: boolean): AgentDeps {
@@ -300,6 +345,165 @@ export class Bot {
     return done.finally(() => this.running.delete(done));
   }
 
+  private get botId(): string {
+    return this.deps.config.telegramToken?.split(":")[0] ?? "";
+  }
+
+  // Opened before anything is read from Telegram, and before the build route runs a job: a second bot on the same state
+  // folder fails here, before it touches session.sqlite.
+  async openKernel(): Promise<void> {
+    const { kernelDir, ledger } = this.deps;
+    if (!kernelDir || this.kernel) return;
+    const fatal = this.deps.fatal ?? ((err: Error) => log(`the kernel's storage failed: ${errorText(err)}`));
+    this.kernel = await Kernel.open(
+      kernelDir,
+      {
+        pending: (ref) => this.savedUpdate(ref) !== undefined,
+        begin: (ref) => this.startRun(ref),
+        run: (ref) => this.runUpdate(ref),
+        giveUp: (ref) => this.giveUp(ref),
+        uncertain: (ref) => this.uncertain(ref),
+        done: (ref) => ledger.deleteUpdate(this.botId, ref.id),
+      },
+      { ...this.deps.kernelOptions, now: () => this.now, onFailure: fatal, onSummary: (summary) => ledger.setSetting("kernel_summary", JSON.stringify(summary)) },
+    );
+  }
+
+  // The saved update of a task, when it is this bot's and the owner's own private message. A row of this bot that can no longer be read or is
+  // not the owner's has nothing to answer: it is dropped, so no replay reaches a chat the owner never wrote from.
+  private savedUpdate(ref: Ref): TelegramUpdate | undefined {
+    const { ledger } = this.deps;
+    const match = /^telegram:([^:]*):(\d+)$/.exec(ref.key);
+    const bot = match?.[1] ?? "";
+    const body = ledger.pendingUpdate(bot, ref.id);
+    if (body === undefined) return undefined;
+    let update: TelegramUpdate | undefined;
+    try {
+      update = JSON.parse(body) as TelegramUpdate;
+    } catch {
+      update = undefined;
+    }
+    // A row of another bot token is left as it is, for that bot if it returns, and is not answered from here.
+    if (bot !== this.botId) return undefined;
+    if (!update || !this.kernelWorthy(update)) {
+      ledger.deleteUpdate(bot, ref.id);
+      return undefined;
+    }
+    return update;
+  }
+
+  // What a run does: a command that cannot safely run twice and had reached its effect when a restart cut it off is not run again, because it
+  // may already have sent or spent what it does; the owner is told the result is unknown. Otherwise two cut-off model turns end an update,
+  // and everything else runs again.
+  private startRun(ref: Ref): "run" | "give-up" | "uncertain" {
+    const { ledger } = this.deps;
+    const cuts = ledger.beginRun(this.botId, ref.id);
+    // Its command already ran to its end: only its reply is sent again.
+    if (ledger.unsentOf(this.botId, ref.id) !== undefined) return "run";
+    const update = this.savedUpdate(ref);
+    if (update && ledger.effectMarked(this.botId, ref.id) !== undefined) return "uncertain";
+    return cuts >= 2 ? "give-up" : "run";
+  }
+
+  // Records that the update being handled has reached an effect that cannot safely run twice. A ledger that cannot be written is a storage
+  // error: the command does not run, and the row stays for the next start whatever the owner is told.
+  private effect(label: string): void {
+    const trace = currentTrace();
+    if (!trace) return;
+    try {
+      this.deps.ledger.markEffect(this.botId, trace.update, label);
+    } catch (err) {
+      this.stored.add(trace.update);
+      this.kernel?.fail(err instanceof Error ? err : new Error(String(err)));
+      throw err;
+    }
+  }
+
+  // Commands whose effect is not undone by running them again. A 30-day or web lookup is not listed: its answer is a slow one that its own
+  // update's end does not wait for, so durable recovery of a lookup belongs to the part that puts lookups under the kernel.
+  private unrepeatableCommand(command: Command): string | undefined {
+    if (command.kind === "sweep") return "the newsletter sweep";
+    if (command.kind === "sweep-failed") return "the sweep of failed readings";
+    return undefined;
+  }
+
+  // Not async: the update must be in the queue's order before the kernel starts the next one.
+  private runUpdate(ref: Ref): Promise<boolean> {
+    const { ledger } = this.deps;
+    const update = this.savedUpdate(ref);
+    if (!update) return Promise.resolve(true);
+    const kept = ledger.unsentOf(this.botId, ref.id);
+    if (kept !== undefined) return this.deliver(ref, JSON.parse(kept) as Unsent[]);
+    const arrival = this.arrivals.get(ref.id);
+    this.arrivals.delete(ref.id);
+    // An update the last process left has not yet been seen by this one.
+    const trace = arrival?.trace ?? this.receive(update);
+    // A routine's briefing runs on after its "Running" line: its row stays until the briefing has ended, so a restart in between finds the
+    // effect marked and says the result is unknown. Waiting here holds this update's task, not the queue behind it.
+    return withTrace(trace, () => this.handle(update, arrival ? arrival.intake : this.admit(update))).then(
+      () => (ledger.effectMarked(this.botId, ref.id) !== undefined ? trace.finished : undefined),
+    ).then(
+      () => this.ended(ref, trace),
+      (err) => {
+        ledger.turnEnded(this.botId, ref.id);
+        throw err;
+      },
+    );
+  }
+
+  // The run is over: if Telegram accepted none of its replies, they are kept to be sent again, and the command is not run again.
+  private ended(ref: Ref, trace: Trace): boolean {
+    const { ledger } = this.deps;
+    // A run that met a storage error ends the process, and whatever the owner was told of it is not an answer: the row stays for the next start.
+    if (this.stored.delete(ref.id)) return false;
+    ledger.turnEnded(this.botId, ref.id);
+    // Sent again as they were: a result. Never as they were: a question (a yes would answer whichever is open by then) or an acknowledgement of
+    // work that went on after it, which a restart may have stopped.
+    // Both lines are sent as a reply to the owner's own message, since they may arrive after newer ones and must say which to ask again.
+    const original = this.savedUpdate(ref)?.message?.message_id;
+    const aside = (chatId: number, text: string): Unsent => ({ chatId, text, options: { plain: true, ...(original !== undefined ? { replyTo: original } : {}) } });
+    const neutral = (reply: Unsent): Unsent => aside(reply.chatId, ASK_AGAIN);
+    // A routine's result is told apart from its "Running" line: its briefing is never sent again as it was (it would skip the routine's own record
+    // of what it sent), so a lost result is replaced by a line that says so.
+    const chatId = this.savedUpdate(ref)?.message?.chat.id;
+    const lost =
+      trace.resultDelivered !== undefined
+        ? trace.resultDelivered || chatId === undefined ? [] : [aside(chatId, RESULT_LOST)]
+        : trace.unsent ? trace.replies.map((reply) => (trace.questioned || trace.continued ? neutral(reply) : reply)) : [];
+    if (lost.length > 0) ledger.keepUnsent(this.botId, ref.id, JSON.stringify(lost));
+    return lost.length === 0;
+  }
+
+  private async deliver(ref: Ref, replies: Unsent[]): Promise<boolean> {
+    const trace = new Trace(ref.id);
+    receipt("resend", ref.id, { result: "replies_kept" });
+    await withTrace(trace, async () => {
+      for (const reply of replies) await this.deps.chat.sendMessage(reply.chatId, reply.text, reply.options).catch((err) => log(errorText(err)));
+    });
+    trace.settle();
+    return !trace.unsent;
+  }
+
+  private giveUp(ref: Ref): Promise<boolean> {
+    return this.notice(ref, "gave_up", () => "A restart cut off my answer to your last message twice, so I did not answer it again. Send it again if you still want an answer.");
+  }
+
+  private uncertain(ref: Ref): Promise<boolean> {
+    return this.notice(ref, "uncertain", () => `A restart interrupted ${this.deps.ledger.effectMarked(this.botId, ref.id) ?? "your last command"}, so I did not run it again and cannot tell whether it finished. Check what it did, then send the command again if you need it.`);
+  }
+
+  // The one line, with a receipt of its send and its end like any other answer.
+  private async notice(ref: Ref, result: string, line: (update: TelegramUpdate) => string): Promise<boolean> {
+    const update = this.savedUpdate(ref);
+    const chatId = update?.message?.chat.id;
+    if (!update || chatId === undefined) return true;
+    const trace = new Trace(ref.id);
+    receipt("cut_off", ref.id, { result });
+    await withTrace(trace, () => this.deps.chat.sendMessage(chatId, line(update)).catch((err) => log(errorText(err))));
+    trace.settle();
+    return !trace.unsent;
+  }
+
   idle(): Promise<unknown> {
     return Promise.allSettled([...this.running]);
   }
@@ -325,6 +529,9 @@ export class Bot {
         if (answered !== null || decided !== null) return void (await this.deps.chat.sendMessage(chatId, (answered ?? decided)!));
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
+      // The command is past the queue and every gate: from here its effect may happen, and a restart that finds this mark does not run it again.
+      const effect = this.unrepeatableCommand(command);
+      if (effect) this.effect(effect);
       await this.run(chatId, command, intake, message, waiting);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
@@ -378,6 +585,7 @@ export class Bot {
         return;
       case "last30": {
         const answer = this.planLast30(message, command.text, command.typed !== false);
+        if (answer.after) currentTrace()?.continuing();
         const sent = await send(answer.text);
         answer.after?.(sent);
         return;
@@ -418,6 +626,7 @@ export class Bot {
       case "free": {
         const choice = this.offered.has(message.message_id);
         const answer = await this.think(message, command.text, command.typed !== false, waiting);
+        if (answer.after) currentTrace()?.continuing();
         const sent = await send(answer.text);
         // A tool in this reply may have asked the delete question or a briefing one.
         this.deps.gate.asked(sent);
@@ -714,6 +923,7 @@ export class Bot {
     const named = matching.length === 1 ? matching[0] : broken.length === 1 ? broken[0] : undefined;
     if (!named && broken.length > 1) {
       const options = (matching.length > 1 ? matching : broken).map((source) => ({ id: source.id, label: source.label, url: source.url, words: terms(`${source.id} ${source.label}`) }));
+      currentTrace()?.question();
       this.which = { chatId, text, guard, options };
       return { text: `More than one source failed: ${options.map((option) => option.label).join(", ")}. Which one do you mean?` };
     }
@@ -962,6 +1172,7 @@ export class Bot {
     const said = pick && waiting ? waiting.text : text;
     const chosen = select(this.memory, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text: said, now, ...(pick ? { pick } : {}) });
     if ("ask" in chosen) {
+      currentTrace()?.question();
       this.waiting = { chatId, scope, text: said, offered: chosen.offered };
       return { text: chosen.ask };
     }
@@ -1079,6 +1290,11 @@ export class Bot {
     // public id, so a new token for another bot starts from its own beginning.
     const cursor = `telegram_offset:${this.deps.config.telegramToken?.split(":")[0] ?? ""}`;
     let offset = Number(this.deps.ledger.setting(cursor) ?? 0);
+    // The updates the last process saved and did not finish are recorded again if need be, then run in order.
+    if (this.kernel) {
+      for (const saved of this.deps.ledger.pendingUpdates(this.botId)) await this.kernel.admit({ key: this.key(saved.id), id: saved.id });
+      await this.kernel.resume();
+    }
     let pause = 1_000;
     let ready = false;
     while (!signal.aborted) {
@@ -1096,11 +1312,16 @@ export class Bot {
         for (const update of updates) {
           // A build command is saved first, so neither cursor passes an update
           // whose effect was not written; a failure here polls the update again.
-          // Then the cursor, before handling: a crash must not replay a "yes"
-          // after restart.
+          // Then the cursor, before handling. With the kernel, one write saves the update and moves the cursor, so a "yes" is
+          // not asked for twice: a restart runs an unfinished update again from its saved copy, never from Telegram.
           // Its first receipt is written before either, so an update that never gets further still shows it arrived.
           const trace = this.receive(update);
           withTrace(trace, () => {
+            // A number the cursor has passed is a redelivery: it is dropped before the build route can see it.
+            if (this.kernel && this.kernelWorthy(update) && this.storage(() => this.deps.ledger.updateSeen(cursor, update.update_id))) {
+              receipt("cursor", update.update_id, { result: "repeated" });
+              return trace.settle();
+            }
             let intake: string | undefined;
             try {
               intake = this.admit(update);
@@ -1109,6 +1330,16 @@ export class Bot {
               throw err;
             }
             // The live offset moves only once the saved cursor has.
+            if (this.kernel && this.kernelWorthy(update)) {
+              // One write saves the words and moves the cursor; the kernel then records the update by its number alone.
+              const fresh = this.storage(() => this.deps.ledger.admitUpdate(this.botId, cursor, update.update_id, JSON.stringify(savedForm(update))));
+              offset = update.update_id + 1;
+              receipt("cursor", update.update_id, { result: fresh ? "advanced" : "repeated" });
+              if (!fresh) return trace.settle();
+              this.arrivals.set(update.update_id, { trace, intake });
+              void this.kernel.admit({ key: this.key(update.update_id), id: update.update_id }).catch((err) => this.deps.fatal?.(err instanceof Error ? err : new Error(errorText(err))));
+              return;
+            }
             this.deps.ledger.setSetting(cursor, String(update.update_id + 1));
             offset = update.update_id + 1;
             receipt("cursor", update.update_id, { result: "advanced" });
@@ -1124,8 +1355,57 @@ export class Bot {
       }
     }
     await this.idle();
+    await this.kernel?.close();
+  }
+
+  // The ledger's cursor and saved updates are the kernel's intake: an error there is a storage error and ends the process, never a failed poll
+  // to try again. The cursor has not moved, because the write is one transaction.
+  private storage<T>(fn: () => T): T {
+    try {
+      return fn();
+    } catch (err) {
+      this.deps.fatal?.(err instanceof Error ? err : new Error(errorText(err)));
+      throw err;
+    }
+  }
+
+  private key(updateId: number): string {
+    return `telegram:${this.botId}:${updateId}`;
+  }
+
+  // Only an update that will be answered is saved: a stranger's or a group's is dropped by the handler and its words are never kept.
+  private kernelWorthy(update: TelegramUpdate): boolean {
+    const message = update.message;
+    return message !== undefined && message.chat.type === "private" && message.from?.id === this.deps.ownerId;
   }
 }
+
+// What the bot reads of an update, and no more: a reply's quoted words and every other field stay out of the ledger.
+function savedForm(update: TelegramUpdate): TelegramUpdate {
+  const m = update.message;
+  if (!m) return { update_id: update.update_id };
+  return {
+    update_id: update.update_id,
+    message: {
+      message_id: m.message_id,
+      chat: { id: m.chat.id, type: m.chat.type },
+      ...(m.from ? { from: { id: m.from.id } } : {}),
+      ...(m.text === undefined ? {} : { text: m.text }),
+      ...(m.caption === undefined ? {} : { caption: m.caption }),
+      ...(m.entities ? { entities: m.entities.map((e) => ({ type: e.type, ...(e.url ? { url: e.url } : {}) })) } : {}),
+      ...(m.caption_entities ? { caption_entities: m.caption_entities.map((e) => ({ type: e.type, ...(e.url ? { url: e.url } : {}) })) } : {}),
+      // Only whether these are set is read.
+      ...(m.forward_origin === undefined ? {} : { forward_origin: true }),
+      ...(m.forward_date === undefined ? {} : { forward_date: m.forward_date }),
+      ...(m.via_bot === undefined ? {} : { via_bot: true }),
+      ...(m.reply_to_message ? { reply_to_message: { message_id: m.reply_to_message.message_id } } : {}),
+    },
+  };
+}
+
+const ASK_AGAIN = "I could not confirm that my answer to this message reached you, and it is not one I can send again as it was. Send it again if you still want it.";
+
+const RESULT_LOST = "I could not confirm that the result of this routine request reached you. Check the routine's last run with /brief, and send the command again if you want another run.";
 
 const isTyped = (message: TelegramMessage): boolean => message.forward_origin === undefined && message.forward_date === undefined && message.via_bot === undefined;
 
