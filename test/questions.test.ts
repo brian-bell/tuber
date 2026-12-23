@@ -507,8 +507,29 @@ test("a briefing that is older than seven days when the choice is answered is no
   // The ledger still holds them (pruning runs on a timer) though they are now past the seven days chat may read.
   const aged = (store: Ledger) => store.database.prepare("UPDATE briefing_snapshots SET sent_at = '2026-12-10T12:00:00.000Z'").run();
   const answered = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 200, updates: typed("the Rust one"), seed: aged });
-  assert.equal(answered.prompts.some((prompt) => prompt.includes("pelican-claim-text")), false);
+  assert.equal(answered.prompts.some((prompt) => prompt.includes("Briefing \\\"Rust blog\\\"")), false);
   answered.store.close();
+});
+
+test("a briefing choice answered by a forwarded message is not taken as the answer, and the owner's own typing is", async () => {
+  const seed = (store: Ledger, scope: string) => {
+    if (store.snapshots(OWNER, scope, "2000-01-01T00:00:00Z").length > 0) return;
+    for (const [id, name, title] of [[90, "rustblog", "Rust blog"], [91, "langnews", "Language news"]] as const) {
+      store.addSnapshot({ chatId: OWNER, messageId: id, provider: scope, name, title, kind: "briefing", sentAt: "2026-12-23T12:00:00.000Z", claims: [{ text: `${title} claim.`, from: ["Feed"] }], sources: [] });
+    }
+  };
+  const asked = async (answer: (chat: FakeChat) => TelegramUpdate[]) => {
+    const dir = folder();
+    const l = library();
+    (await life(dir, l, { updates: typed("what was in that digest?"), seed })).store.close();
+    return life(dir, l, { at: T0 + 2 * MIN, firstMessage: 200, updates: answer, seed });
+  };
+  const own = await asked(typed("the Rust one"));
+  assert.ok(own.prompts.some((prompt) => prompt.includes("what was in that digest")), "the typed answer settles the question that was put");
+  own.store.close();
+  const forwarded = await asked((chat) => { const update = chat.says("the Rust one"); update.message!.forward_origin = { type: "user" } as never; return [update]; });
+  assert.equal(forwarded.prompts.some((prompt) => prompt.includes("what was in that digest")), false, "a forwarded message does not settle it");
+  forwarded.store.close();
 });
 
 test("a briefing choice keeps only the briefings it offered, and a briefing the ledger pruned meanwhile is not brought back by the answer", async () => {
@@ -528,7 +549,7 @@ test("a briefing choice keeps only the briefings it offered, and a briefing the 
   first.store.close();
 
   const pruned = await life(dir, l, { at: T0 + 2 * MIN, firstMessage: 200, updates: typed("the Rust one"), seed: (store) => store.pruneSnapshots(Date.parse("2027-06-01")) });
-  assert.equal(pruned.prompts.some((prompt) => prompt.includes("pelican-claim-text")), false);
+  assert.equal(pruned.prompts.some((prompt) => prompt.includes("Briefing \\\"Rust blog\\\"")), false);
   pruned.store.close();
 });
 
