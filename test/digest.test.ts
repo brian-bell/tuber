@@ -1000,6 +1000,9 @@ test("a game keeps its opponent and start, and a TV channel that no cited page n
   // A listing for the same teams at the same hour on another date does not confirm today's channel.
   const rematch = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on ESPN.", phrase: "8:00 PM ET", also: ["Timberwolves December 24, 2026, 8:00 PM ET on ESPN"] }] });
   assert.deepEqual((await sportsPart([WOLVES], watchedOn("Timberwolves December 24, 2026, 8:00 PM ET on ESPN", rematch), undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);
+  // The same next-day listing written as an ISO date is a conflicting date too.
+  const iso = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on ESPN.", phrase: "8:00 PM ET", also: ["Timberwolves 2026-12-24, 8:00 PM ET on ESPN"] }] });
+  assert.deepEqual((await sportsPart([WOLVES], watchedOn("Timberwolves 2026-12-24, 8:00 PM ET on ESPN", iso), undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);
   // Another fixture's start and channel in one passage does not confirm this game's channel; an opponent after the channel clause is kept.
   const lakers = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on ESPN.", phrase: "8:00 PM ET", also: ["Timberwolves vs Lakers at 10:00 PM ET on ESPN"] }] });
   assert.deepEqual((await sportsPart([WOLVES], watchedOn("Timberwolves vs Lakers at 10:00 PM ET on ESPN", lakers), undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);

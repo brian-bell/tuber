@@ -82,14 +82,26 @@ export function asks(team: Team, now: Date): { yesterday: Ask; today: Ask } {
 export type Outcome = { lines: { text: string; urls: string[] }[] } | { stopped: string };
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-// True when a passage writes the game's own day ("December 22", "Dec 22, 2026", "12/22/2026", 2026-12-22) and no other year beside it.
+// Every date a passage writes, in the three forms it recognizes: "December 22, 2026" or "Dec 22", "12/22/2026" or "12/22", and 2026-12-22.
+function writtenDates(cited: string): { month: number; day: number; year: number | undefined }[] {
+  const name = `(${MONTHS.map((month) => `${month}|${month.slice(0, 3)}`).join("|")})`;
+  const form = new RegExp(`\\b${name}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s+(\\d{4})\\b)?|\\b(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d{2}))?\\b|\\b(\\d{4})-(\\d{1,2})-(\\d{1,2})\\b`, "gi");
+  return [...cited.matchAll(form)].flatMap((m) => {
+    if (m[1]) return [{ month: MONTHS.findIndex((month) => month.toLowerCase().startsWith(m[1]!.toLowerCase().slice(0, 3))) + 1, day: Number(m[2]), year: m[3] ? Number(m[3]) : undefined }];
+    if (m[4]) return [{ month: Number(m[4]), day: Number(m[5]), year: m[6] ? (m[6].length === 2 ? 2000 + Number(m[6]) : Number(m[6])) : undefined }];
+    return [{ month: Number(m[8]), day: Number(m[9]), year: Number(m[7]) }];
+  });
+}
+// True when a passage writes the game's own day, with no other year beside it.
 function namesDay(date: string, cited: string): boolean {
   const [year, month, dayOfMonth] = date.split("-").map(Number) as [number, number, number];
-  const name = MONTHS[month - 1]!;
-  const written = new RegExp(`\\b(?:${name}|${name.slice(0, 3)})\\.?\\s+0?${dayOfMonth}(?:st|nd|rd|th)?\\b(?:,?\\s+(\\d{4})\\b)?|\\b0?${month}/0?${dayOfMonth}(?:/(\\d{4}|\\d{2}))?\\b|\\b(\\d{4})-0?${month}-0?${dayOfMonth}\\b`, "gi");
-  const years = [...cited.matchAll(written)].map((match) => match[1] ?? match[2] ?? match[3]);
-  const right = (value: string | undefined) => value === undefined || Number(value) === year || (value.length === 2 && Number(value) === year % 100);
-  return years.length > 0 && years.every(right);
+  const same = writtenDates(cited).filter((one) => one.month === month && one.day === dayOfMonth);
+  return same.length > 0 && same.every((one) => one.year === undefined || one.year === year);
+}
+// True when a passage writes any date that is not the game's own: another day, or its day in another year.
+function namesOtherDate(date: string, cited: string): boolean {
+  const [year, month, dayOfMonth] = date.split("-").map(Number) as [number, number, number];
+  return writtenDates(cited).some((one) => one.month !== month || one.day !== dayOfMonth || (one.year !== undefined && one.year !== year));
 }
 // Another side of the club, or a Spanish-language broadcast, is not the game the owner follows.
 const OTHER_SIDE = /\b(?:women'?s|nwsl|wsl|u-?\d{2}|under-?\d{2}|academy|reserves?|youth)\b/i;
@@ -120,7 +132,6 @@ const BROADCAST = /\b(?:will\s+(?:air|be (?:shown|broadcast|televised|streamed))
 // A passage that denies a channel ("not on ESPN") does not confirm it.
 const denied = (pattern: RegExp, passage: string): boolean => new RegExp(`\\b(?:not|never|no longer|isn't|won't|aren't|unavailable)\\b[^.;]{0,30}${pattern.source}`, "i").test(passage);
 // A passage that names two sides ("Boston at New York", "A vs B", "A @ B", "A – B") is a listing of a fixture, not a channel for this one.
-const DATEISH = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b|\b\d{1,2}\/\d{1,2}\b/i;
 const FIXTURE = /(?:\s|^)(?:@|at|vs\.?|v\.?|versus)\s*[A-Z]|\S\s[–—-]\s\S/;
 interface Cited {
   id: string;
@@ -151,13 +162,13 @@ function channelChecked(text: string, spans: Cited[], ask: Ask, page: Cited[]): 
   const others = (base.match(/\b[A-Z][a-z]+\b/g) ?? []).filter((word) => word !== "The" && !ask.names.some((name) => name.toLowerCase().includes(word.toLowerCase())));
   const startsHere = (passage: string) => [...passage.matchAll(new RegExp(EASTERN_START.source, "gi"))].some((match) => match[0].replace(/\s+/g, "").toLowerCase() === start);
   // The game's date belongs to the evidence behind the channel: the start passage names no other date, and its own page names this one.
-  const datedHere = (span: Cited) => (!DATEISH.test(span.text) || namesDay(ask.date, span.text)) && page.some((one) => pageOf(one.id) === pageOf(span.id) && namesDay(ask.date, one.text));
+  const datedHere = (span: Cited) => !namesOtherDate(ask.date, span.text) && page.some((one) => pageOf(one.id) === pageOf(span.id) && namesDay(ask.date, one.text));
   const starts = spans.filter((span) => names(span.text) && startsHere(span.text) && datedHere(span) && (!FIXTURE.test(span.text) || others.every((word) => span.text.includes(word))));
   const channel = CHANNELS.find((name) => {
     const pattern = channelPattern(name);
     return pattern.test(tail) && spans.some((span) => {
       const passage = span.text.replace(/\bUSA Net\b/gi, "USA Network");
-      const ties = starts.includes(span) || (starts.some((one) => pageOf(one.id) === pageOf(span.id)) && !FIXTURE.test(passage) && (!DATEISH.test(passage) || namesDay(ask.date, passage)));
+      const ties = starts.includes(span) || (starts.some((one) => pageOf(one.id) === pageOf(span.id)) && !FIXTURE.test(passage) && !namesOtherDate(ask.date, passage));
       return ties && pattern.test(passage) && !denied(pattern, passage);
     });
   });
