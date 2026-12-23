@@ -768,7 +768,7 @@ test("an explicit run after the scheduled send went out spends no more searches,
 test("a final that began late yesterday and ended after midnight is yesterday's", async () => {
   const world = sportsWeb();
   const late: SportsWeb = { ...world.web, page: async (url) => ({ url, body: url === RECAP ? "<html><body><p>Buffalo Sabres 4-3 Pittsburgh Penguins in overtime, final, December 22, 2026. Puck drop 10:00 PM ET; ended at 12:40 AM.</p></body></html>" : GAME_PAGES[url] ?? "", contentType: "text/html", status: 200 }) };
-  assert.match((await sportsPart([PENGUINS], late, undefined, MORNING)).lines.join("\n"), /Penguins lost 4-3/);
+  assert.deepEqual((await sportsPart([PENGUINS], late, undefined, MORNING)).lines.slice(0, 2), ["Yesterday:", "• The Penguins lost 4-3 to the Buffalo Sabres at home."]);
 });
 
 // Intent: the approved ten searches a morning also hold when the owner renames the routine while its Sports lookup is still searching.
