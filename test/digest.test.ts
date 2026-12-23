@@ -638,6 +638,16 @@ test("the pages a digest's Sports rows stand on are carried for a question about
   const one = ask(702, "Where did the Penguins score come from?");
   assert.match(one, /gameId\/401/);
   assert.doesNotMatch(one, /gameId\/402/);
+  // The section's own name and the words of the request do not pick claims: "Sports" is in every Sports row's text.
+  const named = ask(703, "Give me the source for the Penguins in Sports");
+  assert.match(named, /gameId\/401/);
+  assert.doesNotMatch(named, /gameId\/402/);
+  // An earlier answer's pages come back only when they are pages of the claims this question is about.
+  memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 704, replyMessage: 705, user: "who plays?", reply: "Penguins: https://www.espn.com/nhl/recap/_/gameId/401. Wolves: https://www.espn.com/nba/game/_/gameId/402.", at });
+  const mixed = select(memory, ledger, "k", { chatId: OWNER, messageId: 706, replyTo: sentAt.messageId, text: "Give me the source for the Penguins in Sports", now: at + 30_000 });
+  assert.ok("snapshots" in mixed);
+  assert.match(render(mixed), /Penguins: https:\/\/www\.espn\.com\/nhl\/recap\/_\/gameId\/401/);
+  assert.match(render(mixed), /Wolves: \[page left out\]/);
   // A page a digest answer named earlier is not brought back by a question that is not about sources.
   memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 710, replyMessage: 711, user: "where did that come from?", reply: "From https://www.espn.com/nhl/recap/_/gameId/401.", at });
   const later = select(memory, ledger, "k", { chatId: OWNER, messageId: 712, replyTo: 711, text: "and the Penguins' next game?", now: at + 60_000 });
