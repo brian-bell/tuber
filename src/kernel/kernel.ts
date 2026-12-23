@@ -38,6 +38,22 @@ export interface KernelHost {
   uncertain(ref: Ref): Promise<boolean>;
   // Removes the update's saved row and anything kept for it; called before the task is recorded as ended.
   done(ref: Ref): void;
+  // Part durable-lookups: a web or 30-day lookup is a task of its own, keyed `lookup:<bot>:<update_id>`. Absent, a host has no lookups.
+  lookups?: LookupHost;
+}
+
+export interface LookupHost {
+  // Whether the lookup still has its saved row. A row already deleted means it ended.
+  pending(ref: Ref): boolean;
+  // A run starts: whether to run, or to tell the owner one line that restarts cut it off twice.
+  begin(ref: Ref): "run" | "give-up";
+  // Runs the lookup to its end ("ended": its answer was sent, or it was dropped on purpose), or until the service stopped it ("stopped": its
+  // row stays and the next start runs it once more).
+  run(ref: Ref): Promise<"ended" | "stopped">;
+  // The one line. False when Telegram did not accept it, so it is tried again.
+  giveUp(ref: Ref): Promise<boolean>;
+  // Removes the lookup's saved row; called before the task is recorded as ended.
+  done(ref: Ref): void;
 }
 
 export interface KernelOptions {
@@ -108,6 +124,7 @@ export class Kernel {
     private readonly root: Conversation,
     private readonly lock: DatabaseSync,
     private readonly task: ReturnType<typeof makeTask>,
+  private readonly lookupTask: ReturnType<typeof makeLookupTask>,
     summary: KernelSummary,
     readonly fail: (err: Error) => void,
   ) {
@@ -122,9 +139,10 @@ export class Kernel {
       const fail = (err: Error) => options.onFailure?.(err);
       let kernel: Kernel | undefined;
       const task = makeTask(() => kernel!, host, options.retryMs ?? RETRY_MS);
+      const lookupTask = makeLookupTask(() => kernel!, host, options.retryMs ?? RETRY_MS);
       const attempt = async () => {
         const registry = createRegistry();
-        registry.install(defineExtension({ name: "tuber.kernel", tasks: [task] }));
+        registry.install(defineExtension({ name: "tuber.kernel", tasks: [task, lookupTask] }));
         const storage = await openNodeSqliteStorage(file);
         try {
           // A failure while opening is classified below, never reported: the process must not end before a refused file is set aside.
@@ -157,7 +175,7 @@ export class Kernel {
         opened = await attempt();
       }
       const summary: KernelSummary = { version: KERNEL_VERSION, opened: new Date(now()).toISOString(), resumed: 0, unfinished: 0, gaveUp: 0, setAside };
-      kernel = new Kernel(opened.harness, opened.root, lock, task, summary, fail);
+      kernel = new Kernel(opened.harness, opened.root, lock, task, lookupTask, summary, fail);
       kernel.onSummary = options.onSummary;
       kernel.change({});
       void opened.harness.closed.then((end) => {
@@ -191,6 +209,28 @@ export class Kernel {
       .filter((t) => t.record.kind === "tuber.update")
       .map((t) => t.record.input as unknown as Ref)
       .sort((a, b) => a.id - b.id);
+  }
+
+  get stopping(): boolean {
+    return this.closing;
+  }
+
+  // The lookups whose tasks have not ended.
+  async liveLookups(): Promise<Ref[]> {
+    const { tasks } = await this.harness.inspect(BACKGROUND_CONTEXT);
+    return tasks.filter((t) => t.record.kind === "tuber.lookup").map((t) => t.record.input as unknown as Ref);
+  }
+
+  // Records the lookup's task once; a second call for the same key finds the first. A lookup is not in the update line: it runs beside it.
+  admitLookup(ref: Ref): Promise<void> {
+    const created = this.admitting.then(async () => {
+      if ((await this.liveLookups()).some((u) => u.key === ref.key)) return;
+      await this.root.commit(async (tx) => {
+        await tx.createTask(this.lookupTask, ref, { ownership: { kind: "conversation" } });
+      }, BACKGROUND_CONTEXT);
+    });
+    this.admitting = created.catch(() => {});
+    return created;
   }
 
   // Records the update's task once; a second call for the same key finds the first.
@@ -320,6 +360,51 @@ function makeTask(kernel: () => Kernel, host: KernelHost, retryMs: number) {
         } finally {
           land();
         }
+      },
+    },
+    abort: async (_task, runtime, context) => {
+      await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+    },
+  });
+}
+
+// A lookup runs to its end beside the update line. A stop leaves its task as it is, so the next start runs it once more; a reply Telegram did
+// not accept, or an error from the ledger, leaves the task asleep to try again.
+function makeLookupTask(kernel: () => Kernel, host: KernelHost, retryMs: number) {
+  type Runtime = TaskRuntime<Ref, State, null, object>;
+  return defineTask<Ref, State, null>({
+    name: "tuber.lookup",
+    version: 1,
+    initial: () => ({ phase: "run" }),
+    phases: {
+      run: async (task, runtime, context) => {
+        const ref = task.input;
+        const k = kernel();
+        const lookups = host.lookups;
+        if (k.stopping) return;
+        const end = (runtime: Runtime) => runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
+        if (!lookups || !lookups.pending(ref)) return void (await end(runtime));
+        const land = k.fly();
+        let ended = false;
+        try {
+          if (lookups.begin(ref) === "give-up") {
+            if (await lookups.giveUp(ref)) {
+              lookups.done(ref);
+              ended = true;
+            }
+          } else if ((await lookups.run(ref)) === "ended") {
+            lookups.done(ref);
+            ended = true;
+          } else {
+            return;
+          }
+        } catch (err) {
+          k.fail(err instanceof Error ? err : new Error(String(err)));
+        } finally {
+          land();
+        }
+        if (ended) return void (await end(runtime));
+        await runtime.commit(() => ({ status: "sleeping", until: runtime.now() + retryMs, checkpoint: { phase: "run" } }), context);
       },
     },
     abort: async (_task, runtime, context) => {

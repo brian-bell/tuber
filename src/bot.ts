@@ -24,7 +24,7 @@ import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
 import { asksForLookup, asksForReplacement, BRIEFING_WORD, BROWSE_CAPABILITY, isOperational, last30Topic, mayAct } from "./chat/route.js";
 import { existsSync } from "node:fs";
-import { Kernel, type Ref } from "./kernel/kernel.js";
+import { Kernel, type LookupHost, type Ref } from "./kernel/kernel.js";
 import { googleAuth } from "./google.js";
 import { engineClient, type RunEngine } from "./last30/engine.js";
 import { LAST30_LIMITS } from "./last30/limits.js";
@@ -51,7 +51,7 @@ import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
 import { braveSearch, type Search } from "./research/brave.js";
 import { RESEARCH_LIMITS } from "./research/limits.js";
 import { modelReader } from "./research/reader.js";
-import { research, siteOf, type BrowseRequest, type Ended } from "./research/run.js";
+import { research, siteOf, type BrowseRequest, type Ended, type Progress } from "./research/run.js";
 import { choose } from "./research/chooser.js";
 import { chosenQuery, isFollowUp, notSearched, privateLinkReason, privateMessageReason, publicQuery } from "./research/query.js";
 
@@ -132,6 +132,24 @@ class NotSetUp extends SetupFault {
   }
 }
 
+// A web or 30-day lookup as it is saved in the ledger for a restart to run again: the question and the choices code made for it, and the
+// conversation it began in. Never an answer, a page or a model's words.
+interface LookupJob {
+  kind: "web" | "last30";
+  chatId: number;
+  messageId: number;
+  // The owner's message, for the exchange kept when the answer is sent.
+  user: string;
+  // A web lookup's question, or a 30-day lookup's topic.
+  text: string;
+  topic?: string;
+  failed?: { label: string; url: string | undefined };
+  browse?: BrowseRequest;
+  model: string;
+  scope: string;
+  reader?: string;
+}
+
 interface Waiting {
   chatId: number;
   scope: string;
@@ -180,6 +198,8 @@ export class Bot {
   // What the live path already knows of an update the kernel will run: its trace, and the answer the build queue gave on arrival.
   // Updates whose run met a ledger error while a model was being asked.
   private readonly stored = new Set<number>();
+  // A lookup started in this process, from its saved row to the moment its task begins: its control and the hold it already took.
+  private readonly started = new Map<number, { controller: AbortController; hold: QuestionHold }>();
   private readonly arrivals = new Map<number, { trace: Trace; intake: string | undefined }>();
 
   constructor(given: BotDeps) {
@@ -364,6 +384,7 @@ export class Bot {
         giveUp: (ref) => this.giveUp(ref),
         uncertain: (ref) => this.uncertain(ref),
         done: (ref) => ledger.deleteUpdate(this.botId, ref.id),
+        lookups: this.lookupHost(),
       },
       { ...this.deps.kernelOptions, now: () => this.now, onFailure: fatal, onSummary: (summary) => ledger.setSetting("kernel_summary", JSON.stringify(summary)) },
     );
@@ -419,8 +440,8 @@ export class Bot {
     }
   }
 
-  // Commands whose effect is not undone by running them again. A 30-day or web lookup is not listed: its answer is a slow one that its own
-  // update's end does not wait for, so durable recovery of a lookup belongs to the part that puts lookups under the kernel.
+  // Commands whose effect is not undone by running them again. A 30-day or web lookup is not listed: it is a kernel task of its own,
+  // which a restart runs once more.
   private unrepeatableCommand(command: Command): string | undefined {
     if (command.kind === "sweep") return "the newsletter sweep";
     if (command.kind === "sweep-failed") return "the sweep of failed readings";
@@ -959,73 +980,9 @@ export class Bot {
     };
   }
 
-  // Runs beside the queue like a lookup does; it holds the engine, which a public lookup does not use.
+  // A 30-day lookup holds the engine, which a public lookup does not use.
   private beginLast30(message: TelegramMessage, topic: string, spec: ModelSpec, guard: Guard): void {
-    const { config } = this.deps;
-    const controller = new AbortController();
-    // A routine's web run waits while this one runs (chat first).
-    const hold = new QuestionHold(this.deps.ledger, "engine", () => this.now);
-    hold.take(WEB_HOLD_MS);
-    this.lookup = { controller };
-    const deadlineController = new AbortController();
-    const deadline = deadlineController.signal;
-    const totalMs = this.deps.last30?.totalMs ?? LAST30_LIMITS.totalMs;
-    // The deadline starts when the engine is free: time spent behind a routine's run is not the question's own.
-    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-    const startDeadline = () => {
-      deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The 30-day question passed its deadline", "TimeoutError")), totalMs);
-    };
-    const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
-    const chatId = message.chat.id;
-    const release = currentTrace()?.hold() ?? (() => {});
-    const done = (async () => {
-      let reply: string;
-      let facts: string[] = [];
-      try {
-        // Held for the whole run, not only the wait, so no routine starts while this question is using the engine; a hold that cannot be
-        // written for that whole window means the question does not start.
-        const ready = await hold.activate(totalMs + HOLD_MARGIN_MS, AbortSignal.any([controller.signal, ...(this.stopping ? [this.stopping] : [])]));
-        if (ready === "cancelled") return;
-        if (ready === "unreserved") throw new Error("I could not reserve the 30-day engine just now, so I did not start. Ask again in a moment");
-        startDeadline();
-        const out = await lastThirtyDays(
-          {
-            engine: this.deps.last30?.engine ?? engineClient(config.last30Socket, () => this.now),
-            ask: this.guardCall(modelAsk(this.model(spec, chatId)), guard, chatId, controller),
-            fetch: this.deps.last30?.fetch ?? this.deps.web?.fetch ?? fetch,
-            google: this.deps.last30?.google ?? googleAuth(config),
-            now: () => this.now,
-            totalMs,
-          },
-          topic,
-          signal,
-        );
-        reply = out.text;
-        facts = out.facts;
-      } catch (err) {
-        // Stopped by /new, a change of reader company or the service stopping: nothing is said.
-        if (!deadline.aborted && signal.aborted) return;
-        reply = deadline.aborted ? "That took longer than 3 minutes, so I stopped it and have no answer." : `That failed: ${errorText(err)}`;
-      }
-      if (controller.signal.aborted || !this.holds(guard, chatId)) return;
-      const sent = await this.deps.chat.sendMessage(chatId, reply, { plain: true, replyTo: message.message_id });
-      if (facts.length > 0) {
-        try {
-          this.memory.record(chatId, { snapshot: null, userMessage: message.message_id, replyMessage: sent, user: textOf(message), reply: factsReply(facts), at: this.now, subject: null }, guard);
-        } catch (err) {
-          log(`could not keep the 30-day answer in the conversation: ${errorText(err)}`);
-        }
-      }
-    })()
-      .catch((err) => log(`30-day question failed: ${errorText(err)}`))
-      .finally(() => {
-        clearTimeout(deadlineTimer);
-        if (this.lookup?.controller === controller) this.lookup = undefined;
-        hold.drop();
-        release();
-      });
-    this.running.add(done);
-    void done.finally(() => this.running.delete(done));
+    this.startLookup({ kind: "last30", chatId: message.chat.id, messageId: message.message_id, user: textOf(message), text: topic, model: spec.id, scope: guard.scope, ...(guard.reader === undefined ? {} : { reader: guard.reader }) }, guard);
   }
 
   // Wraps a call that sends fetched text to a model. The reader company is rechecked right before it, so a setting
@@ -1042,99 +999,223 @@ export class Bot {
     this.deps.shadow?.reset();
     this.lookup?.controller.abort();
     this.lookup = undefined;
+    // A lookup that has not started again after a restart is ended with the rest: nothing is sent and nothing is kept.
+    if (this.kernel) this.storage(() => this.deps.ledger.deleteLookups(this.botId));
   }
 
   // Runs beside the queue: later messages are answered in their own order while this one waits for the web.
   private beginLookup(message: TelegramMessage, text: string, spec: ModelSpec, guard: Guard, topic: string | undefined, failed: { label: string; url: string | undefined } | undefined, browse?: BrowseRequest): void {
-    const { config, ledger, web } = this.deps;
+    this.startLookup({ kind: "web", chatId: message.chat.id, messageId: message.message_id, user: text, text, ...(topic === undefined ? {} : { topic }), ...(failed ? { failed } : {}), ...(browse ? { browse } : {}), model: spec.id, scope: guard.scope, ...(guard.reader === undefined ? {} : { reader: guard.reader }) }, guard);
+  }
+
+  // A lookup starts. With the kernel it is saved first and then run by its own task, so a restart that cuts it off runs it once more; without
+  // it, it runs beside the queue as it always did. Its service is held at once, whichever way it runs.
+  private startLookup(job: LookupJob, guard: Guard): void {
     const controller = new AbortController();
-    const hold = new QuestionHold(this.deps.ledger, "browser", () => this.now);
+    const hold = new QuestionHold(this.deps.ledger, job.kind === "last30" ? "engine" : "browser", () => this.now);
     hold.take(WEB_HOLD_MS);
     this.lookup = { controller };
+    const trace = currentTrace();
+    if (this.kernel && trace) {
+      this.storage(() => this.deps.ledger.saveLookup(this.botId, trace.update, JSON.stringify({ job, epoch: guard.epoch })));
+      this.started.set(trace.update, { controller, hold });
+      void this.kernel.admitLookup(this.lookupRef(trace.update)).catch((err) => this.deps.fatal?.(err instanceof Error ? err : new Error(errorText(err))));
+      return;
+    }
+    const release = trace?.hold() ?? (() => {});
+    const done = this.runLookup(job, guard, controller, hold, trace, undefined, undefined).then(() => {}, (err) => log(`lookup failed: ${errorText(err)}`)).finally(release);
+    this.running.add(done);
+    void done.finally(() => this.running.delete(done));
+  }
+
+  private lookupRef(updateId: number): Ref {
+    return { key: `lookup:${this.botId}:${updateId}`, id: updateId };
+  }
+
+  // The kernel's lookup host: what the lookup tasks call.
+  private lookupHost(): LookupHost {
+    const { ledger } = this.deps;
+    const saved = (ref: Ref): { job: LookupJob; epoch: number } | undefined => {
+      const row = ledger.lookupRow(this.botId, ref.id);
+      if (!row) return undefined;
+      try {
+        return JSON.parse(row.body) as { job: LookupJob; epoch: number };
+      } catch {
+        ledger.deleteLookup(this.botId, ref.id);
+        return undefined;
+      }
+    };
+    return {
+      pending: (ref) => saved(ref) !== undefined,
+      // One cut-off is a run that began and did not end; a third start would be after two.
+      begin: (ref) => (ledger.beginLookupRun(this.botId, ref.id) >= 2 ? "give-up" : "run"),
+      run: async (ref) => {
+        const started = this.started.get(ref.id);
+        this.started.delete(ref.id);
+        const row = saved(ref);
+        if (!row) return "ended";
+        const { job } = row;
+        const spec = parseSpec(job.model);
+        if (!spec) return "ended";
+        // A lookup started in this process is held to the conversation it began in; one the last process left, to the conversation as it stands now,
+        // since a /new typed in between would have removed its row.
+        const guard: Guard = { epoch: started ? row.epoch : this.memory.epoch, scope: job.scope, ...(job.reader === undefined ? {} : { reader: job.reader }) };
+        const controller = started?.controller ?? new AbortController();
+        if (!started) this.lookup = { controller };
+        const hold = started?.hold ?? new QuestionHold(ledger, job.kind === "last30" ? "engine" : "browser", () => this.now);
+        if (!started) hold.take(WEB_HOLD_MS);
+        const checkpoint = ledger.lookupRow(this.botId, ref.id)?.checkpoint;
+        let resume: Progress | undefined;
+        if (checkpoint) {
+          try {
+            resume = JSON.parse(checkpoint) as Progress;
+          } catch {
+            resume = undefined;
+          }
+        }
+        const trace = new Trace(ref.id);
+        const result = await withTrace(trace, () => this.runLookup(job, guard, controller, hold, trace, resume, (progress) => {
+          // A lookup that /new ended has no row to write to: its checkpoint is not a storage error.
+          try {
+            ledger.checkpointLookup(this.botId, ref.id, JSON.stringify(progress));
+          } catch (err) {
+            this.kernel?.fail(err instanceof Error ? err : new Error(errorText(err)));
+          }
+        }));
+        trace.settle();
+        return result;
+      },
+      giveUp: async (ref) => {
+        const row = saved(ref);
+        if (!row) return true;
+        const trace = new Trace(ref.id);
+        receipt("cut_off", ref.id, { result: "gave_up" });
+        await withTrace(trace, () => this.deps.chat.sendMessage(row.job.chatId, "A restart cut off your lookup twice, so I did not answer it again. Ask again if you still want an answer.", { plain: true, replyTo: row.job.messageId }).catch((err) => log(errorText(err))));
+        trace.settle();
+        return !trace.unsent;
+      },
+      done: (ref) => ledger.deleteLookup(this.botId, ref.id),
+    };
+  }
+
+  // The lookup's words and answer. "stopped" only when the service ended it, which is no answer and no drop: the row stays for the next start.
+  private async runLookup(job: LookupJob, guard: Guard, controller: AbortController, hold: QuestionHold, trace: Trace | undefined, resume: Progress | undefined, checkpoint: ((progress: Progress) => void) | undefined): Promise<"ended" | "stopped"> {
+    const { config, ledger, web } = this.deps;
+    const last30 = job.kind === "last30";
+    const spec = parseSpec(job.model);
+    if (!spec) return "ended";
+    const chatId = job.chatId;
+    const totalMs = last30 ? this.deps.last30?.totalMs ?? LAST30_LIMITS.totalMs : this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs;
     // A held timer, not AbortSignal.timeout: that one never keeps the process alive, so a lookup waiting on a page that
     // never answers could be left pending with nothing else running to end it.
     const deadlineController = new AbortController();
     const deadline = deadlineController.signal;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    // The deadline starts when the service is free, on every run: time spent behind a routine's run is not the question's own, and a run
+    // the restart began again has its own time.
     const startDeadline = () => {
-      deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException("The lookup passed its deadline", "TimeoutError")), this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs);
+      deadlineTimer = setTimeout(() => deadlineController.abort(new DOMException(last30 ? "The 30-day question passed its deadline" : "The lookup passed its deadline", "TimeoutError")), totalMs);
     };
-    const signal = AbortSignal.any([controller.signal, deadline, ...(this.stopping ? [this.stopping] : [])]);
-    const chatId = message.chat.id;
-    const notice = setTimeout(() => {
-      if (!signal.aborted && this.holds(guard, chatId)) void this.deps.chat.sendMessage(chatId, "I am reading further.", { plain: true, replyTo: message.message_id }).catch(() => {});
+    const service = this.stopping ? [this.stopping] : [];
+    const signal = AbortSignal.any([controller.signal, deadline, ...service]);
+    // The service stopping is not the owner stopping it: only the first leaves the lookup for the next start.
+    const cutOff = () => !controller.signal.aborted && !deadline.aborted && this.stopping?.aborted === true;
+    const notice = last30 ? undefined : setTimeout(() => {
+      if (!signal.aborted && this.holds(guard, chatId)) void this.deps.chat.sendMessage(chatId, "I am reading further.", { plain: true, replyTo: job.messageId }).catch(() => {});
     }, 30_000);
-    // Its answer comes after the update was handled: the update's receipts end when it has been sent or dropped.
-    const trace = currentTrace();
-    const release = trace?.hold() ?? (() => {});
-    const done = (async () => {
+    let result: "ended" | "stopped" = "ended";
+    let ended: Ended = { result: "unanswered", opened: 0, failed: 0, slow: 0, plain: 0 };
+    // One receipt for the lookup, whichever way it ended first.
+    let noted = false;
+    const ending = (what: Ended["result"] | "deadline" | "dropped", counts: Ended = ended) => {
+      if (noted || !trace || last30) return;
+      noted = true;
+      receipt("lookup", trace.update, { result: what, opened: counts.opened, failed: counts.failed, slow: counts.slow, plain: counts.plain, browser: counts.opened - counts.plain });
+    };
+    const left = () => {
+      if (cutOff()) result = "stopped";
+    };
+    await (async () => {
       let reply: string;
       let facts: string[] = [];
       let subject: string | undefined;
-      let ended: Ended = { result: "unanswered", opened: 0, failed: 0, slow: 0, plain: 0 };
-      // One receipt for the lookup, whichever way it ended first.
-      let noted = false;
-      const ending = (result: Ended["result"] | "deadline" | "dropped", counts: Ended = ended) => {
-        if (noted || !trace) return;
-        noted = true;
-        receipt("lookup", trace.update, { result, opened: counts.opened, failed: counts.failed, slow: counts.slow, plain: counts.plain, browser: counts.opened - counts.plain });
-      };
       try {
-        // A hold written for the whole lookup, or no lookup beside a routine's run.
-        const ready = await hold.activate((this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs) + HOLD_MARGIN_MS, AbortSignal.any([controller.signal, ...(this.stopping ? [this.stopping] : [])]));
-        if (ready === "cancelled") return;
-        if (ready === "unreserved") throw new Error("I could not reserve the browser just now, so I did not look it up. Ask again in a moment");
+        // A hold written for the whole lookup, or no lookup beside a routine's run; a hold that cannot be written for that whole window means
+        // the lookup does not start.
+        const ready = await hold.activate(totalMs + HOLD_MARGIN_MS, AbortSignal.any([controller.signal, ...service]));
+        if (ready === "cancelled") return left();
+        if (ready === "unreserved") throw new Error(last30 ? "I could not reserve the 30-day engine just now, so I did not start. Ask again in a moment" : "I could not reserve the browser just now, so I did not look it up. Ask again in a moment");
         startDeadline();
-        const out = await research(
-          {
-            search: web?.search ?? braveSearch(config.braveKey!),
-            page: web?.researchPage ?? browserFetch(config.browserPublicSocket),
-            resolve: web?.resolve ?? resolveAll,
-            reserve: () => (ledger.reserveSearch(this.now, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.windowMs) ? { ok: true } : { ok: false, freeAt: ledger.nextSearchFree(this.now, RESEARCH_LIMITS.windowMs) }),
-            read: config.searchEvidence === "excerpts" ? this.guardCall(modelReader(this.model(spec, chatId)), guard, chatId, controller) : undefined,
-            now: () => this.now,
-            progress: async (query, searchNumber) => {
-              if ((searchNumber > 1 || browse?.url) && this.holds(guard, chatId) && !signal.aborted) await this.deps.chat.sendMessage(chatId, `Looking up “${query}”.`, { plain: true, replyTo: message.message_id });
+        if (last30) {
+          const out = await lastThirtyDays(
+            {
+              engine: this.deps.last30?.engine ?? engineClient(config.last30Socket, () => this.now),
+              ask: this.guardCall(modelAsk(this.model(spec, chatId)), guard, chatId, controller),
+              fetch: this.deps.last30?.fetch ?? web?.fetch ?? fetch,
+              google: this.deps.last30?.google ?? googleAuth(config),
+              now: () => this.now,
+              totalMs,
             },
-            ...(this.deps.pageMs === undefined ? {} : { pageMs: this.deps.pageMs }),
-            deadlineMs: this.deps.deadlineMs ?? RESEARCH_LIMITS.deadlineMs,
-          },
-          { text, topic, failed, ...browse },
-          signal,
-        );
-        reply = out.text;
-        facts = out.facts;
-        subject = out.subject;
-        ended = out.ended;
+            job.text,
+            signal,
+          );
+          reply = out.text;
+          facts = out.facts;
+        } else {
+          const out = await research(
+            {
+              search: web?.search ?? braveSearch(config.braveKey!),
+              page: web?.researchPage ?? browserFetch(config.browserPublicSocket),
+              resolve: web?.resolve ?? resolveAll,
+              reserve: () => (ledger.reserveSearch(this.now, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.windowMs) ? { ok: true } : { ok: false, freeAt: ledger.nextSearchFree(this.now, RESEARCH_LIMITS.windowMs) }),
+              read: config.searchEvidence === "excerpts" ? this.guardCall(modelReader(this.model(spec, chatId)), guard, chatId, controller) : undefined,
+              now: () => this.now,
+              progress: async (query, searchNumber) => {
+                if ((searchNumber > 1 || job.browse?.url) && this.holds(guard, chatId) && !signal.aborted) await this.deps.chat.sendMessage(chatId, `Looking up “${query}”.`, { plain: true, replyTo: job.messageId });
+              },
+              ...(this.deps.pageMs === undefined ? {} : { pageMs: this.deps.pageMs }),
+              deadlineMs: totalMs,
+              ...(resume ? { resume } : {}),
+              ...(checkpoint ? { checkpoint } : {}),
+            },
+            { text: job.text, topic: job.topic, failed: job.failed, ...job.browse },
+            signal,
+          );
+          reply = out.text;
+          facts = out.facts;
+          subject = out.subject;
+          ended = out.ended;
+        }
       } catch (err) {
         // Stopped by /new, a change of reader company or the service stopping: nothing is said.
-        if (!deadline.aborted && signal.aborted) return ending("dropped");
+        if (!deadline.aborted && signal.aborted) {
+          ending("dropped");
+          return left();
+        }
         if (deadline.aborted) ending("deadline");
         else ending("unanswered");
-        reply = deadline.aborted ? "That lookup took longer than 90 seconds, so I stopped it and have no answer." : `That lookup failed: ${errorText(err)}`;
+        reply = deadline.aborted ? (last30 ? "That took longer than 3 minutes, so I stopped it and have no answer." : "That lookup took longer than 90 seconds, so I stopped it and have no answer.") : `That ${last30 ? "" : "lookup "}failed: ${errorText(err)}`;
       }
       // A canceled job stays canceled even if the setting is switched back before its last source answers; the result can come from a path that never calls a model.
-      if (controller.signal.aborted || !this.holds(guard, chatId)) return ending("dropped");
+      if (controller.signal.aborted || !this.holds(guard, chatId)) return void ending("dropped");
       ending(ended.result);
-      const sent = await this.deps.chat.sendMessage(chatId, reply, { plain: true, replyTo: message.message_id });
+      const sent = await this.deps.chat.sendMessage(chatId, reply, { plain: true, replyTo: job.messageId });
       if (facts.length > 0) {
         try {
-          this.memory.record(chatId, { snapshot: null, userMessage: message.message_id, replyMessage: sent, user: text, reply: factsReply(facts), at: this.now, subject: subject ?? null }, guard);
+          this.memory.record(chatId, { snapshot: null, userMessage: job.messageId, replyMessage: sent, user: job.user, reply: factsReply(facts), at: this.now, subject: last30 ? null : subject ?? null }, guard);
         } catch (err) {
-          log(`could not keep the lookup in the conversation: ${errorText(err)}`);
+          log(`could not keep the ${last30 ? "30-day answer" : "lookup"} in the conversation: ${errorText(err)}`);
         }
       }
     })()
-      .catch((err) => log(`lookup failed: ${errorText(err)}`))
+      .catch((err) => log(`${last30 ? "30-day question" : "lookup"} failed: ${errorText(err)}`))
       .finally(() => {
         clearTimeout(notice);
         clearTimeout(deadlineTimer);
         if (this.lookup?.controller === controller) this.lookup = undefined;
         hold.drop();
-        release();
       });
-    this.running.add(done);
-    void done.finally(() => this.running.delete(done));
+    return result;
   }
 
   // Whether the conversation a slow answer began in is still the one held: no /new since, and the same gateway.
@@ -1293,6 +1374,11 @@ export class Bot {
     // The updates the last process saved and did not finish are recorded again if need be, then run in order.
     if (this.kernel) {
       for (const saved of this.deps.ledger.pendingUpdates(this.botId)) await this.kernel.admit({ key: this.key(saved.id), id: saved.id });
+      // The lookups it left run again once; the first of them holds the one place a lookup has, so a question typed meanwhile waits.
+      for (const id of this.deps.ledger.pendingLookups(this.botId)) {
+        this.lookup ??= { controller: new AbortController() };
+        await this.kernel.admitLookup(this.lookupRef(id));
+      }
       await this.kernel.resume();
     }
     let pause = 1_000;
