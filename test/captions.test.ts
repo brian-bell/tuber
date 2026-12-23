@@ -64,13 +64,20 @@ test("a model request for the frames that fails is tried once more, and a second
 
 // Intent: "one retry" is for a failure that may pass: a refusal, an unchecked Auto Router reply or a spent limit would meet the same answer again.
 test("a refusal of the frames is not tried again", async () => {
-  for (const refusal of ["400 the request was refused", "not used: anthropic/claude-opus-5.5 answered, which has not passed its check"]) {
+  for (const refusal of ["400 the request was refused", "Connection error.: not used: anthropic/claude-opus-5.5 answered, which has not passed its check", "Provider finish_reason: content_filter"]) {
     const refused = new StandInModel({ reply: [fauxAssistantMessage([], { stopReason: "error", errorMessage: refusal })] });
 
     await assert.rejects(read(refused), /nothing was staged/);
 
     assert.equal(refused.asked.length, 1, refusal);
   }
+});
+
+// Intent: a transcript is never staged from a reply that held no words, as pi reports a refusal-only stream.
+test("a reply that stops with no words is no answer and no transcript", async () => {
+  const empty = new StandInModel({ reply: [says('{"captions":true,"top":0.78,"bottom":0.95}'), says("")] });
+
+  await assert.rejects(read(empty), /nothing was staged/);
 });
 
 // Two answers as the model gave them for this video, cut to where they meet.

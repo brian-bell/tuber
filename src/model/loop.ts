@@ -83,6 +83,8 @@ export async function runLoop(model: Model, request: LoopRequest): Promise<LoopR
     request.signal.addEventListener("abort", stop, { once: true });
     let settled;
     try {
+      // A deadline that passed while the Harness was being set up fires no event for a listener added after it.
+      if (request.signal.aborted) throw request.signal.reason ?? new Error("the request was aborted");
       settled = await (await conversation.submit({ type: "input", content: request.message }, context)).wait(context);
     } finally {
       request.signal.removeEventListener("abort", stop);

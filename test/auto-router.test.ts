@@ -130,6 +130,21 @@ test("a refused reply is cancelled before one byte of its body is read", async (
   assert.equal(cancelled, true);
 });
 
+// Intent: the plan's "reads cf-aig-routed-model before any reply word": an error body is a reply word too.
+test("an error from an unchecked model, or with no routed model, is cancelled unread and reported by status alone", async () => {
+  const store = ledger();
+  PASSED(store, "anthropic/claude-haiku-5.5", true);
+  for (const [routed, expected] of [["anthropic/claude-opus-5.5", /anthropic\/claude-opus-5\.5 answered, which has not passed its check/], [null, /^(Connection error\.: )?429 the gateway did not answer/]] as const) {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({ start: (controller) => (controller.enqueue(new TextEncoder().encode('{"error":{"message":"SECRET WORDS"}}')), controller.close()), cancel: () => void (cancelled = true) });
+    globalThis.fetch = async () => new Response(body, { status: 429, headers: routed ? { "cf-aig-routed-model": routed } : {} });
+
+    await assert.rejects(ask(config(), store, "anthropic/auto"), (error: Error) => expected.test(error.message) && !error.message.includes("SECRET WORDS"));
+
+    assert.equal(cancelled, true, String(routed));
+  }
+});
+
 test("a reply that does not say which model answered is refused", async () => {
   const store = ledger();
   PASSED(store, "anthropic/claude-haiku-5.5", true);

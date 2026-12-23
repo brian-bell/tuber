@@ -117,3 +117,21 @@ test("a tool loop request carries the instructions and today's twelve tools and 
   assert.deepEqual(tools.map((tool) => tool.function.parameters), toolDescriptions().map((tool) => tool.schema));
   assert.deepEqual(names(sent.headers), ["authorization", ...GATEWAY, "content-type", "user-agent"].sort());
 });
+
+// Intent: the plan's wire contract "only Tuber's headers": pi's client takes an organization, a project and a key from its
+// environment, none of which belongs to the gateway Tuber talks to.
+test("headers pi's client takes from its environment never reach the gateway", async () => {
+  const before = { ...process.env };
+  Object.assign(process.env, { OPENAI_ORG_ID: "org-ambient", OPENAI_PROJECT_ID: "proj-ambient", OPENAI_API_KEY: "sk-ambient-000000" });
+  try {
+    const sent = await record();
+
+    assert.deepEqual(names(sent.headers), ["authorization", ...GATEWAY, "content-type", "user-agent"].sort());
+    assert.equal(sent.headers.get("authorization"), "Bearer cf-gateway-test-000000");
+  } finally {
+    for (const name of ["OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "OPENAI_API_KEY"]) {
+      if (before[name] === undefined) delete process.env[name];
+      else process.env[name] = before[name];
+    }
+  }
+});

@@ -140,14 +140,15 @@ function guardedFetch(hooks: AutoHooks, send: typeof fetch): typeof fetch {
     const headers = new Headers(init?.headers);
     for (const [name, value] of Object.entries(autoHeaders(checked, hooks.session()))) headers.set(name, value);
     const response = await send(input, { ...init, headers });
-    if (!response.ok) return response;
     const routed = response.headers.get("cf-aig-routed-model");
-    hooks.answered(routed);
-    if (!routed || !checked.some((spec) => spec.id.toLowerCase() === routed.toLowerCase())) {
-      await response.body?.cancel();
-      throw new Error(`not used: ${routed ? `${routed} answered, which has not passed its check` : "Cloudflare did not say which model answered"}`);
-    }
-    return response;
+    if (response.ok) hooks.answered(routed);
+    if (routed && checked.some((spec) => spec.id.toLowerCase() === routed.toLowerCase())) return response;
+    // An error body is words too: only a checked model's may reach the client. An error from the gateway
+    // itself is reported as its status alone, so a caller can tell a passing fault from a permanent one.
+    await response.body?.cancel();
+    if (routed) throw new Error(`not used: ${routed} answered, which has not passed its check`);
+    if (!response.ok) throw new Error(`${response.status} the gateway did not answer (its reply was not read)`);
+    throw new Error("not used: Cloudflare did not say which model answered");
   };
 }
 
@@ -160,16 +161,22 @@ export const CLIENT = {
   compat: { maxTokensField: "max_tokens", supportsReasoningEffort: true, supportsStore: false, supportsDeveloperRole: false },
   thinking: "low",
   attempts: 1,
-  removedHeaders: "x-stainless-",
+  sentHeaders: "accept, content-type, cf-aig-*, bearer of the gateway token",
   userAgent: "tuber",
 } as const;
 
-// pi's client sends x-stainless headers and its own user agent; Tuber sends neither. Applied closest to
+// What leaves is what Tuber names: the bearer of its own gateway token, the body's type, the stream, its
+// user agent and the gateway's own cf-aig headers. pi's client adds x-stainless headers and takes the
+// organization, project and custom headers of its environment; none of them is sent. Applied closest to
 // the network, so what a stand-in or the gateway sees is what leaves.
-function clientless(send: typeof fetch): typeof fetch {
+const SENT = new Set(["accept", "content-type"]);
+
+function clientless(send: typeof fetch, token: string): typeof fetch {
   return async (input, init) => {
-    const headers = new Headers(init?.headers);
-    for (const name of [...headers.keys()]) if (name.startsWith(CLIENT.removedHeaders)) headers.delete(name);
+    const given = new Headers(init?.headers);
+    const headers = new Headers();
+    for (const [name, value] of given) if (SENT.has(name) || name.startsWith("cf-aig-")) headers.set(name, value);
+    headers.set("authorization", `Bearer ${token}`);
     headers.set("user-agent", CLIENT.userAgent);
     return send(input, { ...init, headers });
   };
@@ -236,7 +243,7 @@ export function createModel(config: Config, spec: ModelSpec, fetchImpl?: typeof 
   if (!hasKey(config)) throw new Error("no Cloudflare AI Gateway token is set");
   if (spec.auto && config.trial) throw new Error("Auto Router is not used in a paid trial");
   if (spec.auto && !auto) throw new Error("Auto Router needs its pool and session");
-  const network = clientless(fetchImpl ?? fetch);
+  const network = clientless(fetchImpl ?? fetch, config.cloudflare.token!);
   const send = spec.auto && auto ? guardedFetch(auto, network) : network;
   return { model: clientFor(config, spec, send, DEFAULT_OUTPUT_TOKENS), reasoning: "low" };
 }

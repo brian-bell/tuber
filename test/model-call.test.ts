@@ -164,3 +164,15 @@ test("a repair pick that makes an invalid call and then a valid one takes the va
   assert.equal(await pick(new StandInModel({ reply: twice({ fix: "hn" }, { fix: "none" }) })), null);
   assert.equal(await pick(new StandInModel({ reply: twice({ fix: "nonsense" }, { fix: 3 }) })), null);
 });
+
+test("a loop whose time limit passes while it is being set up never reaches the model", async () => {
+  const model = new StandInModel({ reply: says("late") });
+  const controller = new AbortController();
+  // The limit is not passed at the start and has passed by the second look, as when it fires during setup.
+  let looks = 0;
+  Object.defineProperty(controller.signal, "aborted", { get: () => ++looks > 1 });
+  Object.defineProperty(controller.signal, "reason", { get: () => new DOMException("limit", "TimeoutError") });
+
+  await assert.rejects(runLoop({ model, reasoning }, { instructions: INSTRUCTIONS, message: "hi", tools: [], maxTurns: 4, maxTokens: 1_000, signal: controller.signal }), { name: "TimeoutError" });
+  assert.equal(model.asked.length, 0);
+});

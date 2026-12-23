@@ -325,7 +325,7 @@ test("plan check 6: a file the library refuses is set aside under a dated name, 
 });
 
 test("plan check 8: the model check set's version is the one the pi client gave it (changed once on purpose)", () => {
-  assert.equal(suiteVersion(), "d2cd249d4d6aa55d");
+  assert.equal(suiteVersion(), "2652534ca1a21186");
 });
 
 test("plan check 9: opening the kernel and running one task opens no connection and no listening socket", async () => {

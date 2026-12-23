@@ -54,14 +54,17 @@ async function look(model: Model, instructions: string, images: Buffer[], maxOut
   const result = await send().catch((error: unknown) => (mayPass(error) ? send() : Promise.reject(error)));
   if (result.cutOff) throw new Error("the model's answer was cut off");
   if (result.stopReason !== "stop") throw new Error(`the model did not answer (${result.stopReason})`);
+  // A reply that stopped normally with no words at all is a refusal pi dropped, not an answer.
+  if (!result.text.trim()) throw new Error("the model gave no answer");
   return result.text.trim();
 }
 
-// A failure of the service that a second request may get past: not the gateway's or the
-// checked pool's refusal, and not a client error other than a timeout, a conflict or a rate limit.
+// A failure of the service that a second request may get past: not the gateway's or the checked pool's
+// refusal, not a provider's content filter, and not a client error other than a timeout, a conflict or a
+// rate limit. pi puts "Connection error.: " before what a failed fetch threw.
 function mayPass(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  if (/^not used:|^Cloudflare did not say which model answered/.test(message)) return false;
+  const message = (error instanceof Error ? error.message : String(error)).replace(/^Connection error\.: /, "");
+  if (/^not used:|content_filter/.test(message)) return false;
   const status = /^(\d{3})\b/.exec(message)?.[1];
   return status === undefined || !status.startsWith("4") || ["408", "409", "429"].includes(status);
 }
