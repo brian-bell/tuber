@@ -177,6 +177,31 @@ test("a failed-reading sweep is marked as started only after the open delete que
   after.store.close();
 });
 
+test("a link whose fetch and reply finish before its queued close keeps its update saved until the close is done", async () => {
+  const dir = folder();
+  const l = library();
+  (await life(dir, l, { updates: typed("/delete rd_essay") })).store.close();
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  let link: TelegramUpdate | undefined;
+  let kept: boolean | undefined;
+  const after = await life(dir, l, {
+    at: T0 + MIN,
+    firstMessage: 200,
+    hold,
+    updates: (chat) => [chat.says("what is a kernel?"), (link = chat.says("https://example.com/post"))],
+    afterSend: async (store) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      kept = store.pendingUpdate("7001", link!.update_id) !== undefined;
+      release();
+    },
+  });
+  assert.equal(kept, true, "the link's update was still saved while the close waited behind the first message");
+  assert.equal(after.store.pendingUpdate("7001", link!.update_id), undefined, "and was removed once the close had finished");
+  assert.deepEqual(after.store.questions(), []);
+  after.store.close();
+});
+
 test("plan check 2: reopened 11 minutes after the question, its words are gone before the reply, a yes is told it expired and nothing is called", async () => {
   const dir = folder();
   const l = library();

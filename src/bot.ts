@@ -385,7 +385,8 @@ export class Bot {
         } catch { /* ended by guarded */ }
       });
       this.queue = closed;
-      done = this.respond(message, command, intake, false, closed);
+      // The update stays saved until its close has finished too, so a crash before it replays this message and closes the question then.
+      done = Promise.all([this.respond(message, command, intake, false, closed), closed]).then(() => undefined);
     } else {
       done = this.queue.then(() => this.respond(message, command, intake));
       this.queue = done;

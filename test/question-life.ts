@@ -62,6 +62,10 @@ export interface Over {
   onRun?: () => void;
   // Called for each address the routines fetch.
   onFetch?: (url: string) => void;
+  // The first model call of a turn waits for this, so a message behind it in the queue stays unclosed.
+  hold?: Promise<void>;
+  // Awaited after the first reply is sent.
+  afterSend?: (store: Ledger) => Promise<void>;
 }
 
 // One life of the bot over a state folder: it reads the given updates, then stops once nothing more arrives. The clock starts at `at` and runs on,
@@ -88,18 +92,25 @@ export async function life(dir: string, library: Library, over: Over = {}): Prom
   };
   const send = chat.sendMessage.bind(chat);
   let first = true;
+  let afterFirst = true;
   chat.sendMessage = async (chatId, text, options) => {
     if (first) {
       first = false;
       over.atSend?.(store);
     }
     if (over.refuse) throw new Error("Telegram refused");
-    return send(chatId, text, options);
+    const sent = await send(chatId, text, options);
+    if (afterFirst) {
+      afterFirst = false;
+      await over.afterSend?.(store);
+    }
+    return sent;
   };
   const tally = { plain: 0 };
   const prompts: string[] = [];
   const model = new MockLanguageModelV4({
     doGenerate: async ({ prompt }) => {
+      if (over.hold) await over.hold;
       prompts.push(JSON.stringify(prompt));
       const system = JSON.stringify(prompt[0]);
       if (system.includes("You write one short scheduled message")) {
