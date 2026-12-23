@@ -43,9 +43,10 @@ chat.getUpdates = async (_offset, signal) => {
 };
 const model = new MockLanguageModelV4({
   doGenerate: async ({ prompt }) => {
-    appendFileSync(join(dir, "calls.log"), "call\n");
+    const marker = JSON.stringify(prompt).match(/msg-\d+/g)?.at(-1) ?? "none";
+    appendFileSync(join(dir, "calls.log"), `call ${marker}\n`);
     if (mode === "hang") return new Promise<never>(() => {});
-    return says(`ok:${JSON.stringify(prompt).match(/msg-\d+/g)?.at(-1) ?? "none"}`);
+    return says(`ok:${marker}`);
   },
 });
 const bot = new Bot({

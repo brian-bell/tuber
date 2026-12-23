@@ -74,14 +74,18 @@ the tests; `npm run build` only builds.
   lock on `kernel.lock` for its whole life, and a second bot on the same state folder exits before it opens the file. `tuber-run` commands
   and timers never open it, and `status` reads its one line from `kernel_summary` in the ledger, which the bot writes. No message text, question
   detail, page passage or model word ever enters it, because pi durable cannot erase what it stores: it holds a task keyed
-  `telegram:<bot>:<update_id>` with that id and a count of model turns started, and nothing else. An owner update that is private and from the
-  owner is saved in the ledger's `pending_updates` row in the same write that moves the Telegram cursor, so no cursor passes an unsaved
-  update and one number is saved once; the kernel then records its task, and the row is deleted when the task ends. Ordering is as before: the
+  `telegram:<bot>:<update_id>` with that key and number, and nothing else. The ledger row, not the kernel, counts the runs a restart cut
+  off inside a model turn. An owner update that is private and from the
+  owner is saved, as the fields the bot reads and no quoted text, in the ledger's `pending_updates` row in the same write that moves the Telegram
+  cursor, so no cursor passes an unsaved update and one number is saved once; a number the cursor has passed is dropped before the build route; the kernel then records its task, and the row is deleted when the task ends. Ordering is as before: the
   tasks start in update-number order into the same queue. After a restart each unfinished task runs again from the row, in order:
-  repeatable steps run again and a reply may be sent a second time but never zero times, a model turn is started again once, and a turn
-  cut off twice sends the owner one line and starts no third. The kernel opens no network connection. A storage error ends the process and
-  systemd starts it again; a file the library refuses is set aside as `session.sqlite.refused-<date>` and a fresh one starts, with the
-  ledger's rows recorded again. On stop the bot still finishes running work, up to the unit's 330 seconds, before it closes the kernel. Questions
+  repeatable steps run again and a reply may be sent a second time but never zero times (an update whose reply Telegram refused keeps its row
+  and runs again a minute later), a model turn is started again once, and a run cut off inside a model turn twice sends the owner one line and
+  starts no third; a run cut off outside a model turn is not counted. A task of another bot token, or whose row is not the owner's private
+  message, is dropped without a notice. The kernel opens no network connection. A storage error ends the process and
+  systemd starts it again; a file the library refuses (not a database, corrupt) is set aside as `session.sqlite.refused-<date>` and a fresh one
+  starts, with the ledger's rows recorded again, while a disk or lock error is a storage error and sets nothing aside. At start, a file past
+  64 MiB with no unfinished task is replaced by a fresh one. On stop the bot still finishes running work, up to the unit's 330 seconds, before it closes the kernel; an update still waiting its turn then keeps its row for the next start. Questions
   waiting for a yes, routine runs and lookups are not kernel work yet: a restart still drops them.
 - Inbox items are never promoted by the agent.
 - A web page is opened only by the browser service, never in the process that

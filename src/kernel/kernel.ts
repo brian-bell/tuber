@@ -1,37 +1,49 @@
-import { existsSync, readdirSync, renameSync } from "node:fs";
+import { existsSync, rmSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createRegistry, defineExtension, defineTask, Harness, type Conversation } from "@earendil-works/pi-durable";
+import { createRegistry, defineExtension, defineTask, Harness, type Conversation, type TaskRuntime } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
 // Part durable-intake of TUBE-139's approved plan. The kernel keeps one record per Telegram update that the
-// bot has accepted: the update's key and number, and how many times a model turn was started for it. Nothing the
-// owner typed or a model wrote ever reaches this file, because pi durable can never erase what it has stored; the
-// text waits in a ledger row that the bot deletes when the update's task ends.
+// bot has accepted: the update's key and number, and nothing else. Nothing the owner typed or a model wrote ever
+// reaches this file, because pi durable can never erase what it has stored; the text waits in a ledger row that the
+// bot deletes when the update's task ends, and the ledger also counts the model turns a restart cut off.
 export const KERNEL_VERSION = "1.11.0";
 export const KERNEL_FILE = "session.sqlite";
-// A turn is started at most this many times: the first run, and one more after the restart that cut it off.
-export const MAX_TRIES = 2;
+// The file starts fresh at start when it has passed this size and holds no unfinished work.
+export const ROTATE_BYTES = 64 * 1024 * 1024;
+// How long a task whose reply Telegram did not accept waits before it runs again.
+export const RETRY_MS = 60_000;
+
+// An update as the kernel names it: the key is the durable identity (it holds the bot), the id the Telegram number that orders it.
+export interface Ref {
+  key: string;
+  id: number;
+}
 
 export interface KernelHost {
-  // Handles the update to its end, resolving once every reply it owes has been sent. Called again after a restart.
-  run(id: number): Promise<void>;
-  // Tells the owner, in one line, that the update was cut off twice and will not be answered again.
-  giveUp(id: number): Promise<void>;
-  // Whether the update still has its text row. A row already deleted means the update was answered.
-  pending(id: number): boolean;
-  // Deletes the update's text row; called once, before the task is recorded as ended.
-  done(id: number): void;
+  // Whether the update still has its saved row, and belongs to this bot's owner. A row already deleted means it was answered.
+  pending(ref: Ref): boolean;
+  // Called as a run starts, once its turn has come: whether to run it, or tell the owner it was cut off twice.
+  begin(ref: Ref): "run" | "give-up";
+  // Handles the update to its end. False when a reply it owed was not accepted by Telegram, so the update must run again.
+  run(ref: Ref): Promise<boolean>;
+  // Tells the owner, in one line, that the update was cut off twice. False when Telegram did not accept it.
+  giveUp(ref: Ref): Promise<boolean>;
+  // Removes the update's saved row and anything kept for it; called before the task is recorded as ended.
+  done(ref: Ref): void;
 }
 
 export interface KernelOptions {
   now?: () => number;
-  // Called with the error that ended the harness, which cannot be used again.
+  // Called with the error that ended the harness, or that a host callback raised; the bot ends the process.
   onFailure?: (err: Error) => void;
   // Called whenever the summary changes; the bot writes it to the ledger for `status`.
   onSummary?: (summary: KernelSummary) => void;
+  rotateBytes?: number;
+  retryMs?: number;
 }
 
 export interface KernelSummary {
@@ -43,8 +55,9 @@ export interface KernelSummary {
   setAside: number;
 }
 
-type Input = { key: string; id: number };
-type State = { phase: "run"; tries: number };
+type State = { phase: "run" };
+
+class Closed extends Error {}
 
 // Held for the life of the process by an exclusive transaction on a file of its own: the operating system lets go of
 // it when the process dies however it dies, so no stale lock is ever left, and pi durable never opens a file that
@@ -63,11 +76,23 @@ function lockState(dir: string): DatabaseSync {
 
 const stamp = (ms: number) => new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\..*/, "");
 
+// SQLite says "not a database" or "corrupt" for a file it cannot read, and the library throws its own errors for a file it will not
+// use. Anything the disk or the lock gives (no permission, no space, busy, cannot open) says nothing about the file and is a storage error.
+function refused(err: unknown): boolean {
+  const e = err as { errcode?: number; code?: string };
+  if (e.errcode !== undefined) return e.errcode === 26 || e.errcode === 11;
+  return e.code === undefined;
+}
+
+const sidecars = (dir: string, name: string) => ["", "-wal", "-shm", "-journal"].map((suffix) => join(dir, name + suffix)).filter((path) => existsSync(path));
+
+const bytes = (dir: string) => sidecars(dir, KERNEL_FILE).reduce((total, path) => total + statSync(path).size, 0);
+
 export class Kernel {
-  private readonly order: number[] = [];
-  private readonly waiting = new Map<number, () => void>();
+  private readonly order: Ref[] = [];
+  private readonly waiting = new Map<string, { resolve: () => void; reject: (err: Error) => void }>();
   private summaryState: KernelSummary;
-  private ended = false;
+  private closing = false;
   private admitting: Promise<unknown> = Promise.resolve();
   private onSummary: ((summary: KernelSummary) => void) | undefined;
 
@@ -75,9 +100,9 @@ export class Kernel {
     private readonly harness: Harness,
     private readonly root: Conversation,
     private readonly lock: DatabaseSync,
-    private readonly host: KernelHost,
     private readonly task: ReturnType<typeof makeTask>,
     summary: KernelSummary,
+    readonly fail: (err: Error) => void,
   ) {
     this.summaryState = summary;
   }
@@ -86,64 +111,50 @@ export class Kernel {
     const lock = lockState(dir);
     try {
       const now = options.now ?? Date.now;
-      const setAside: string[] = [];
-      const gaveUp = { n: 0 };
-      let kernel: Kernel | undefined;
-      const task = makeTask(host, {
-        turn: (id) => kernel!.turn(id),
-        dispatched: (id) => kernel!.dispatched(id),
-        gaveUp: () => {
-          gaveUp.n += 1;
-          kernel!.change({ gaveUp: gaveUp.n });
-        },
-        ended: () => kernel!.change({ unfinished: Math.max(0, kernel!.summaryState.unfinished - 1) }),
-      });
       const file = join(dir, KERNEL_FILE);
+      const fail = (err: Error) => options.onFailure?.(err);
+      let kernel: Kernel | undefined;
+      const task = makeTask(() => kernel!, host, options.retryMs ?? RETRY_MS);
       const attempt = async () => {
         const registry = createRegistry();
         registry.install(defineExtension({ name: "tuber.kernel", tasks: [task] }));
         const storage = await openNodeSqliteStorage(file);
         try {
-          const harness = await Harness.open(
-            storage,
-            {
-              models: createModels(),
-              registry,
-              // A task cut off by a crash is counted by its own checkpoint; the library's own limit would also count updates that only waited their turn.
-              settings: { restartLimit: Infinity },
-              onReport: (report) => {
-                if (report.kind === "storage_failed") options.onFailure?.(report.error as Error);
-              },
-            },
-            BACKGROUND_CONTEXT,
-          );
-          const root = await harness.root(BACKGROUND_CONTEXT);
-          return { harness, root };
+          // A failure while opening is classified below, never reported: the process must not end before a refused file is set aside.
+          const harness = await Harness.open(storage, { models: createModels(), registry, settings: { restartLimit: Infinity }, onReport: (report) => {
+            if (report.kind === "storage_failed" && kernel) fail(report.error as Error);
+          } }, BACKGROUND_CONTEXT);
+          return { harness, root: await harness.root(BACKGROUND_CONTEXT) };
         } catch (err) {
           await storage.close(BACKGROUND_CONTEXT).catch(() => {});
           throw err;
         }
       };
+      let setAside = 0;
       let opened: { harness: Harness; root: Conversation };
       try {
         opened = await attempt();
       } catch (first) {
-        // A file the library refuses (damaged, or written by a release this one cannot read) is kept for a person to look at; the
-        // owner's updates are not lost, because their text is still in the ledger and each is recorded again below.
-        if (!existsSync(file)) throw first;
+        if (!refused(first) || !existsSync(file)) throw first;
+        // Only the database and its own sidecars move: archives of earlier refused files stay where they are. The owner's updates are
+        // not lost, because their text is still in the ledger and each is recorded again.
         const suffix = `refused-${stamp(now())}`;
-        for (const name of readdirSync(dir)) {
-          if (name === KERNEL_FILE || name.startsWith(`${KERNEL_FILE}-`)) renameSync(join(dir, name), join(dir, `${name}.${suffix}`));
-        }
-        setAside.push(suffix);
+        for (const path of sidecars(dir, KERNEL_FILE)) renameSync(path, `${path}.${suffix}`);
+        setAside = 1;
         opened = await attempt();
       }
-      const summary: KernelSummary = { version: KERNEL_VERSION, opened: new Date(now()).toISOString(), resumed: 0, unfinished: 0, gaveUp: 0, setAside: setAside.length };
-      kernel = new Kernel(opened.harness, opened.root, lock, host, task, summary);
+      // Nothing is unfinished and the file has grown large: the work it holds is all done, so it starts fresh. Under the lock, so no other bot is writing it.
+      if (bytes(dir) > (options.rotateBytes ?? ROTATE_BYTES) && (await opened.harness.inspect(BACKGROUND_CONTEXT)).tasks.length === 0) {
+        await opened.harness.close(BACKGROUND_CONTEXT);
+        for (const path of sidecars(dir, KERNEL_FILE)) rmSync(path);
+        opened = await attempt();
+      }
+      const summary: KernelSummary = { version: KERNEL_VERSION, opened: new Date(now()).toISOString(), resumed: 0, unfinished: 0, gaveUp: 0, setAside };
+      kernel = new Kernel(opened.harness, opened.root, lock, task, summary, fail);
       kernel.onSummary = options.onSummary;
       kernel.change({});
       void opened.harness.closed.then((end) => {
-        if (end.kind === "failed" && !kernel!.ended) options.onFailure?.(end.error as Error);
+        if (end.kind === "failed" && !kernel!.closing) fail(end.error as Error);
       });
       return kernel;
     } catch (err) {
@@ -156,28 +167,28 @@ export class Kernel {
     return this.summaryState;
   }
 
-  private change(part: Partial<KernelSummary>): void {
+  change(part: Partial<KernelSummary>): void {
     this.summaryState = { ...this.summaryState, ...part };
     this.onSummary?.(this.summaryState);
   }
 
-  // The keys of the updates whose tasks have not ended.
-  async live(): Promise<{ key: string; id: number }[]> {
+  // The updates whose tasks have not ended.
+  async live(): Promise<Ref[]> {
     const { tasks } = await this.harness.inspect(BACKGROUND_CONTEXT);
     return tasks
       .filter((t) => t.record.kind === "tuber.update")
-      .map((t) => t.record.input as Input)
+      .map((t) => t.record.input as unknown as Ref)
       .sort((a, b) => a.id - b.id);
   }
 
   // Records the update's task once; a second call for the same key finds the first.
-  admit(key: string, id: number): Promise<void> {
+  admit(ref: Ref): Promise<void> {
     // The turn is reserved at once, in call order, so two updates admitted together still start in order.
-    this.enqueue(id);
+    this.enqueue(ref);
     const created = this.admitting.then(async () => {
-      if ((await this.live()).some((u) => u.key === key)) return;
+      if ((await this.live()).some((u) => u.key === ref.key)) return;
       await this.root.commit(async (tx) => {
-        await tx.createTask(this.task, { key, id }, { ownership: { kind: "conversation" } });
+        await tx.createTask(this.task, ref, { ownership: { kind: "conversation" } });
       }, BACKGROUND_CONTEXT);
       this.change({ unfinished: this.summaryState.unfinished + 1 });
     });
@@ -188,38 +199,41 @@ export class Kernel {
   // Lets the scheduler run the tasks the last process left, in the order of their update numbers.
   async resume(): Promise<number> {
     const left = await this.live();
-    for (const u of left) this.enqueue(u.id);
+    for (const ref of left) this.enqueue(ref);
     this.change({ resumed: left.length, unfinished: left.length });
     this.harness.resume();
     return left.length;
   }
 
-  async unfinished(): Promise<number> {
-    return (await this.live()).length;
+  // Waits for the ordering turn: an update starts only once every lower number of the same line has started.
+  /** Used by the update task. */
+  turn(ref: Ref): Promise<void> {
+    if (this.closing) return Promise.reject(new Closed());
+    if (this.order[0]?.key === ref.key || !this.order.some((r) => r.key === ref.key)) return Promise.resolve();
+    return new Promise((resolve, reject) => this.waiting.set(ref.key, { resolve, reject }));
   }
 
-  // Waits for the ordering turn: an update starts only once every lower number has started.
-  private turn(id: number): Promise<void> {
-    if (this.order[0] === id || !this.order.includes(id)) return Promise.resolve();
-    return new Promise((resolve) => this.waiting.set(id, resolve));
-  }
-
-  private dispatched(id: number): void {
-    const at = this.order.indexOf(id);
+  dispatched(ref: Ref): void {
+    const at = this.order.findIndex((r) => r.key === ref.key);
     if (at >= 0) this.order.splice(at, 1);
     const next = this.order[0];
-    if (next !== undefined) this.waiting.get(next)?.();
-    if (next !== undefined) this.waiting.delete(next);
+    if (next === undefined) return;
+    this.waiting.get(next.key)?.resolve();
+    this.waiting.delete(next.key);
   }
 
-  private enqueue(id: number): void {
-    if (this.order.includes(id)) return;
-    this.order.push(id);
-    this.order.sort((a, b) => a - b);
+  private enqueue(ref: Ref): void {
+    if (this.order.some((r) => r.key === ref.key)) return;
+    this.order.push(ref);
+    this.order.sort((a, b) => a.id - b.id);
   }
 
+  // A stop lets updates already started run to their end, and updates still waiting for their turn go back to waiting for the next start, rows intact.
   async close(): Promise<void> {
-    this.ended = true;
+    this.closing = true;
+    await this.admitting;
+    for (const waiter of this.waiting.values()) waiter.reject(new Closed());
+    this.waiting.clear();
     await this.harness.close(BACKGROUND_CONTEXT).catch(() => {});
     try {
       this.lock.exec("ROLLBACK");
@@ -228,38 +242,53 @@ export class Kernel {
   }
 }
 
-function makeTask(host: KernelHost, order: { turn(id: number): Promise<void>; dispatched(id: number): void; gaveUp(): void; ended(): void }) {
-  const finish = async (runtime: { commit: (change: () => { status: "terminal"; outcome: { status: "completed"; result: null } }, context: never) => Promise<unknown> }, context: unknown) => {
-    await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context as never);
-    order.ended();
+// The task reaches the kernel it runs in through `kernel()`, since the task is defined before the kernel exists.
+function makeTask(kernel: () => Kernel, host: KernelHost, retryMs: number) {
+  type Runtime = TaskRuntime<Ref, State, null, object>;
+  const finish = async (runtime: Runtime, context: Parameters<Runtime["commit"]>[1]) => {
+    await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
+    kernel().change({ unfinished: Math.max(0, kernel().summary.unfinished - 1) });
   };
-  return defineTask<Input, State, null>({
+  // A reply Telegram did not accept, or an error from the ledger, leaves the row where it is and the task asleep: it runs again later, or at the next start.
+  const later = (runtime: Runtime, context: Parameters<Runtime["commit"]>[1]) =>
+    runtime.commit(() => ({ status: "sleeping", until: runtime.now() + retryMs, checkpoint: { phase: "run" } }), context);
+  return defineTask<Ref, State, null>({
     name: "tuber.update",
     version: 1,
-    initial: () => ({ phase: "run", tries: 0 }),
+    initial: () => ({ phase: "run" }),
     phases: {
       run: async (task, runtime, context) => {
-        const { id } = task.input;
-        const tries = task.state.checkpoint.tries;
-        if (!host.pending(id)) {
-          order.dispatched(id);
-          return void (await finish(runtime, context));
+        const ref = task.input;
+        const k = kernel();
+        let ended = false;
+        try {
+          if (!host.pending(ref)) {
+            k.dispatched(ref);
+            return void (await finish(runtime, context));
+          }
+          await k.turn(ref);
+          let sent: boolean;
+          if (host.begin(ref) === "give-up") {
+            k.dispatched(ref);
+            sent = await host.giveUp(ref);
+            if (sent) k.change({ gaveUp: k.summary.gaveUp + 1 });
+          } else {
+            const handled = host.run(ref);
+            k.dispatched(ref);
+            sent = await handled;
+          }
+          if (sent) {
+            host.done(ref);
+            ended = true;
+          }
+        } catch (err) {
+          k.dispatched(ref);
+          // A stop while waiting its turn leaves the task as it is for the next start.
+          if (err instanceof Closed) return;
+          k.fail(err instanceof Error ? err : new Error(String(err)));
         }
-        await order.turn(id);
-        if (tries >= MAX_TRIES) {
-          order.gaveUp();
-          order.dispatched(id);
-          await host.giveUp(id);
-          host.done(id);
-          return void (await finish(runtime, context));
-        }
-        // Recorded before the turn starts, so a kill during it is counted, and one while the update only waited is not.
-        await runtime.commit(() => ({ status: "running", checkpoint: { phase: "run", tries: tries + 1 } }), context);
-        const handled = host.run(id);
-        order.dispatched(id);
-        await handled;
-        host.done(id);
-        await finish(runtime, context);
+        if (ended) return void (await finish(runtime, context));
+        await later(runtime, context);
       },
     },
     abort: async (_task, runtime, context) => {

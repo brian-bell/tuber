@@ -30,6 +30,11 @@ export class Trace {
 
   constructor(readonly update: number) {}
 
+  // Every send of the update failed and none was accepted: the owner has heard nothing of it.
+  get unsent(): boolean {
+    return this.failed > 0 && this.accepted === 0;
+  }
+
   get late(): boolean {
     return this.settled;
   }

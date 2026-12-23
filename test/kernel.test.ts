@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import dns from "node:dns";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -11,17 +11,21 @@ import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
-import { Kernel, KERNEL_VERSION } from "../src/kernel/kernel.js";
+import { Kernel, KERNEL_VERSION, type KernelHost, type Ref } from "../src/kernel/kernel.js";
 import { Ledger } from "../src/ledger.js";
 import { checkKey, suiteVersion } from "../src/model/checks.js";
 import { parseSpec } from "../src/model/providers.js";
-import { kernelLine } from "../src/status.js";
+import { kernelLine, statusReport } from "../src/status.js";
 import { loadConfig } from "../src/config.js";
 import { FakeChat, Library, OWNER } from "./fakes.js";
 import { says } from "./models.js";
 
 // Intent: the captain's ask in TUBE-139's approved plan, part durable-intake: "a message Telegram delivered is answered once even when the
 // bot is killed between its arrival and its reply". Each test names its numbered check from that plan.
+
+// A host that has nothing to do, with the parts a test cares about replaced.
+const quiet = (over: Partial<KernelHost> = {}): KernelHost => ({ pending: () => false, begin: () => "run", run: async () => true, giveUp: async () => true, done: () => {}, ...over });
+const ref = (id: number): Ref => ({ key: `telegram:1:${id}`, id });
 
 const CHILD = join(import.meta.dirname, "kernel-child.js");
 const folder = () => mkdtempSync(join(tmpdir(), "tuber-kernel-"));
@@ -126,7 +130,7 @@ test("plan check 1 (order): updates the killed process left are answered in arri
 });
 
 // An in-process bot over a state folder, for the checks that need no killed process.
-function inProcess(dir: string, updatesOf: (chat: FakeChat) => ReturnType<FakeChat["says"]>[][], answer = "pong") {
+function inProcess(dir: string, updatesOf: (chat: FakeChat) => ReturnType<FakeChat["says"]>[][], answer = "pong", kernelOptions: { retryMs?: number; rotateBytes?: number } = {}) {
   const settings = loadConfig({
     CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
     TUBER_CLOUDFLARE_AI_TOKEN: "cf-gateway-test-000000",
@@ -162,6 +166,7 @@ function inProcess(dir: string, updatesOf: (chat: FakeChat) => ReturnType<FakeCh
     ownerId: OWNER,
     modelFor: () => ({ model, reasoning: "low" as const }),
     kernelDir: dir,
+    kernelOptions,
     fatal: (err) => assert.fail(String(err)),
   });
   return { bot, chat, store, calls: () => modelCalls };
@@ -208,7 +213,7 @@ test("plan check 5: a second bot on the same state folder exits before it opens 
   const dir = folder();
   const held = new DatabaseSync(join(dir, "kernel.lock"));
   held.exec("BEGIN EXCLUSIVE");
-  const host = { pending: () => false, run: async () => {}, giveUp: async () => {}, done: () => {} };
+  const host = quiet();
   await assert.rejects(Kernel.open(dir, host), /another Tuber already holds the state folder/);
   assert.ok(!existsSync(join(dir, "session.sqlite")));
   held.exec("ROLLBACK");
@@ -220,7 +225,7 @@ test("plan check 5: a second bot on the same state folder exits before it opens 
 
 test("plan check 5: a first kernel's lock refuses a second Kernel.open in the same folder while it is open", async () => {
   const dir = folder();
-  const host = { pending: () => false, run: async () => {}, giveUp: async () => {}, done: () => {} };
+  const host = quiet();
   const first = await Kernel.open(dir, host);
   await assert.rejects(Kernel.open(dir, host), /another Tuber already holds the state folder/);
   await first.close();
@@ -266,13 +271,8 @@ test("plan check 9: opening the kernel and running one task opens no connection 
   try {
     const ran: number[] = [];
     const pending = new Set([7]);
-    const kernel = await Kernel.open(dir, {
-      pending: (id) => pending.has(id),
-      run: async (id) => void ran.push(id),
-      giveUp: async () => {},
-      done: (id) => void pending.delete(id),
-    });
-    await kernel.admit("telegram:1:7", 7);
+    const kernel = await Kernel.open(dir, quiet({ pending: (r) => pending.has(r.id), run: async (r) => (ran.push(r.id), true), done: (r) => void pending.delete(r.id) }));
+    await kernel.admit(ref(7));
     await kernel.resume();
     await until(() => ran.length === 1 && pending.size === 0, "the task");
     await kernel.close();
@@ -291,5 +291,229 @@ test("the status line shows the kernel's version once the bot has started it", a
   assert.equal(kernelLine(store), "kernel: pi durable not started");
   await listenUntil(bot, chat, 1);
   assert.match(kernelLine(store), new RegExp(`^kernel: pi durable ${KERNEL_VERSION.replace(/\./g, "\\.")}, started \\S+, 0 unfinished, 0 resumed at start, 0 cut off twice$`));
+  store.close();
+});
+
+
+// Intent: the review of TUBE-139's durable-intake change; each test below names the finding whose repair it guards.
+
+test("review: only a model turn that began is a cut-off, so an update waiting behind a hung one is answered, not given up", async () => {
+  const dir = folder();
+  deliver(dir, ["msg-1 first", "msg-2 second"]);
+  const first = start(dir, "hang");
+  await until(() => lines(dir, "calls.log").length === 1, "the first model call");
+  await kill(first);
+  const second = start(dir, "hang");
+  await until(() => lines(dir, "calls.log").length === 2, "the second model call");
+  await kill(second);
+
+  const third = start(dir, "answer");
+  await until(() => lines(dir, "sent.log").length === 2, "two lines");
+  await stopCleanly(third);
+
+  const sent = lines(dir, "sent.log");
+  assert.ok(sent.some((line) => /cut off my answer to your last message twice/.test(line)));
+  assert.ok(sent.some((line) => /ok:msg-2/.test(line)), "the update that never reached a model was answered");
+  assert.equal(lines(dir, "calls.log").filter((line) => line === "call msg-1").length, 2, "the cut-off update made no third call");
+});
+
+test("review: what a killed process leaves holds no message words in session.sqlite or its write-ahead file, and the saved update keeps no quoted text", async () => {
+  const dir = folder();
+  const marker = "zebra-marker-5b21e0d9";
+  const chat = new FakeChat();
+  const update = chat.says(`msg-1 ${marker}`);
+  update.message!.reply_to_message = { message_id: 3, text: "quoted-words-77c1" } as never;
+  writeFileSync(join(dir, "updates.json"), JSON.stringify([update]));
+  const child = start(dir, "hang");
+  await until(() => lines(dir, "calls.log").length === 1, "the model call");
+  await kill(child);
+
+  assert.ok(existsSync(join(dir, "session.sqlite-wal")), "the write-ahead file is there to be searched");
+  for (const name of readdirSync(dir).filter((n) => n.startsWith("session.sqlite") || n === "kernel.lock")) {
+    assert.ok(!readFileSync(join(dir, name)).includes(marker), `${name} holds the message`);
+  }
+  const store = Ledger.open(dir);
+  const row = JSON.parse(store.pendingUpdate("7001", update.update_id)!);
+  assert.equal(row.message.reply_to_message.message_id, 3);
+  assert.ok(!JSON.stringify(row).includes("quoted-words-77c1"));
+  assert.ok(JSON.stringify(row).includes(marker));
+  store.close();
+});
+
+test("review: a reply Telegram did not accept leaves the update recoverable, and it is answered when the send works", async () => {
+  const dir = folder();
+  const { bot, chat, store } = inProcess(dir, (c) => [[c.says("msg-1 hello")]], "pong", { retryMs: 50 });
+  // The answer and the "That failed" line that follows it are both refused: the owner has heard nothing.
+  let refused = 2;
+  const send = chat.sendMessage.bind(chat);
+  chat.sendMessage = async (chatId, text, options) => {
+    if (refused-- > 0) throw new Error("Telegram is down");
+    return send(chatId, text, options);
+  };
+  await listenUntil(bot, chat, 1);
+  assert.equal(chat.sent.length, 1);
+  assert.match(chat.sent[0]!.text, /pong/);
+  assert.deepEqual(store.pendingUpdates("7001"), []);
+  store.close();
+});
+
+test("review: an error from a host callback is reported, leaves the task alive and does not hold the ones behind it", async () => {
+  const dir = folder();
+  const failures: string[] = [];
+  const done: number[] = [];
+  let calls = 0;
+  const rows = new Set([3, 4]);
+  const kernel = await Kernel.open(
+    dir,
+    quiet({
+      pending: (r) => {
+        if (r.id === 3 && calls++ === 0) throw new Error("ledger is locked");
+        return rows.has(r.id);
+      },
+      run: async (r) => (done.push(r.id), true),
+      done: (r) => void rows.delete(r.id),
+    }),
+    { retryMs: 50, onFailure: (err) => failures.push(err.message) },
+  );
+  await kernel.admit(ref(3));
+  await kernel.admit(ref(4));
+  await kernel.resume();
+  await until(() => rows.size === 0, "both updates");
+  await kernel.close();
+  assert.deepEqual(failures, ["ledger is locked"]);
+  assert.deepEqual(done.sort(), [3, 4]);
+});
+
+test("review: a stop while an update still waits its turn finishes at once and the update runs at the next start", async () => {
+  const dir = folder();
+  const rows = new Set([5]);
+  const ran: number[] = [];
+  const hostFor = () => quiet({ pending: (r) => rows.has(r.id), run: async (r) => (ran.push(r.id), true), done: (r) => void rows.delete(r.id) });
+  const first = await Kernel.open(dir, hostFor());
+  // Update 3 holds the head of the line and never starts, so update 5 waits for its turn.
+  (first as unknown as { enqueue(r: Ref): void }).enqueue(ref(3));
+  await first.admit(ref(5));
+  await first.resume();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(ran, []);
+  await Promise.race([first.close(), new Promise((_, reject) => setTimeout(() => reject(new Error("close hung on the ordering wait")), 5_000))]);
+
+  const second = await Kernel.open(dir, hostFor());
+  await second.resume();
+  await until(() => ran.length === 1 && rows.size === 0, "the update at the next start");
+  await second.close();
+  assert.deepEqual(ran, [5]);
+});
+
+test("review: a task of another bot's token is dropped without a notice, and an update that is not the owner's private message is never replayed", async () => {
+  const dir = folder();
+  const settingsToken = "7001:test";
+  assert.ok(settingsToken);
+  const store = Ledger.open(dir);
+  const chat = new FakeChat();
+  const foreign = chat.says("msg-1 from an earlier bot");
+  store.admitUpdate("999", "telegram_offset:999", foreign.update_id, JSON.stringify(foreign));
+  const stranger = chat.says("msg-2 from a stranger", 4242);
+  store.admitUpdate("7001", "telegram_offset:7001", stranger.update_id, JSON.stringify(stranger));
+  // Cut off twice already, so a replay would send a notice to the stranger's chat.
+  store.database.prepare("UPDATE pending_updates SET cuts = 2").run();
+  store.close();
+  const seed = await Kernel.open(dir, quiet());
+  await seed.admit({ key: `telegram:999:${foreign.update_id}`, id: foreign.update_id });
+  await seed.admit({ key: `telegram:7001:${stranger.update_id}`, id: stranger.update_id });
+  await seed.close();
+
+  const { bot, chat: botChat, store: after } = inProcess(dir, () => []);
+  const stop = new AbortController();
+  botChat.getUpdates = async (_o, signal) => {
+    await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
+    return [];
+  };
+  await bot.openKernel();
+  const listening = bot.listen(stop.signal);
+  await until(() => {
+    const summary = JSON.parse(after.setting("kernel_summary") ?? "{}");
+    return summary.resumed === 2 && summary.unfinished === 0;
+  }, "both tasks to end");
+  stop.abort();
+  await listening;
+  assert.deepEqual(botChat.sent, []);
+  assert.deepEqual(after.pendingUpdates("999"), []);
+  assert.deepEqual(after.pendingUpdates("7001"), []);
+  after.close();
+});
+
+test("review: a storage error while opening is not a refused file: nothing is set aside, and an earlier archive stays as it was", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root can read a file with no permissions");
+  const dir = folder();
+  writeFileSync(join(dir, "session.sqlite"), "locked away");
+  chmodSync(join(dir, "session.sqlite"), 0);
+  await assert.rejects(Kernel.open(dir, quiet()));
+  chmodSync(join(dir, "session.sqlite"), 0o600);
+  assert.deepEqual(readdirSync(dir).filter((n) => n.includes("refused")), []);
+  assert.equal(readFileSync(join(dir, "session.sqlite"), "utf8"), "locked away");
+
+  writeFileSync(join(dir, "session.sqlite"), "not a database");
+  writeFileSync(join(dir, "session.sqlite.refused-20200101T000000"), "an older archive");
+  const reopened = await Kernel.open(dir, quiet());
+  await reopened.close();
+  assert.equal(readFileSync(join(dir, "session.sqlite.refused-20200101T000000"), "utf8"), "an older archive");
+  assert.equal(readdirSync(dir).filter((n) => n.startsWith("session.sqlite.refused-")).length, 2);
+  assert.equal(readFileSync(join(dir, readdirSync(dir).find((n) => /^session\.sqlite\.refused-(?!20200101)/.test(n))!), "utf8"), "not a database");
+});
+
+test("review: an idle file past the size limit starts fresh at open, and one with unfinished work does not", async () => {
+  const dir = folder();
+  const rows = new Set([7]);
+  const settled = await Kernel.open(dir, quiet({ pending: (r) => rows.has(r.id), done: (r) => void rows.delete(r.id) }));
+  await settled.admit(ref(7));
+  await settled.resume();
+  await until(() => rows.size === 0, "the task");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await settled.close();
+  assert.ok(readFileSync(join(dir, "session.sqlite")).includes("telegram:1:7"), "the finished task is kept in the file");
+
+  const open = await Kernel.open(dir, quiet(), { rotateBytes: 1 });
+  await open.admit(ref(8));
+  await open.close();
+  assert.ok(!readFileSync(join(dir, "session.sqlite")).includes("telegram:1:7"), "the idle file was replaced");
+  assert.equal(readdirSync(dir).filter((n) => n.includes("refused")).length, 0);
+
+  const busy = await Kernel.open(dir, quiet(), { rotateBytes: 1 });
+  assert.equal((await busy.live()).length, 1);
+  await busy.close();
+});
+
+
+test("review: updates admitted out of order start in update-number order", async () => {
+  const dir = folder();
+  const rows = new Set([4, 9]);
+  const ran: number[] = [];
+  const kernel = await Kernel.open(dir, quiet({ pending: (r) => rows.has(r.id), run: async (r) => (ran.push(r.id), true), done: (r) => void rows.delete(r.id) }));
+  await kernel.admit(ref(9));
+  await kernel.admit(ref(4));
+  await kernel.resume();
+  await until(() => rows.size === 0, "both updates");
+  await kernel.close();
+  assert.deepEqual(ran, [4, 9]);
+});
+
+test("plan check 2: the ledger saves one update number once, and a number the cursor has passed moves nothing", () => {
+  const store = Ledger.open(folder());
+  const cursor = "telegram_offset:7001";
+  assert.equal(store.admitUpdate("7001", cursor, 10, "{}"), true);
+  assert.equal(store.admitUpdate("7001", cursor, 10, "{}"), false);
+  assert.equal(store.admitUpdate("7001", cursor, 8, "{}"), false);
+  assert.equal(store.setting(cursor), "11");
+  assert.deepEqual(store.pendingUpdates("7001"), [{ id: 10, body: "{}" }]);
+  store.close();
+});
+
+test("the status report carries the kernel line", async () => {
+  const dir = folder();
+  const { bot, chat, store } = inProcess(dir, (c) => [[c.says("msg-1 hello")]]);
+  await listenUntil(bot, chat, 1);
+  const report = await statusReport(loadConfig({ TUBER_STATE_DIR: dir }), store, new Library());
+  assert.ok(report.split("\n").includes(kernelLine(store)));
   store.close();
 });

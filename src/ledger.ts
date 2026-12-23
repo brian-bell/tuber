@@ -105,7 +105,7 @@ export class Ledger {
       ${CHAT_SCHEMA}
       CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
       CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL, routine INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS pending_updates (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (bot, update_id));
+      CREATE TABLE IF NOT EXISTS pending_updates (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, turn_open INTEGER NOT NULL DEFAULT 0, cuts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (bot, update_id));
       CREATE TABLE IF NOT EXISTS briefing_log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, day TEXT NOT NULL, sent_at TEXT NOT NULL, kind TEXT NOT NULL, entry TEXT NOT NULL);
     `);
     // Which searches a routine made. A column with a default, so the previous release's insert of `at` alone still works and counts as a chat
@@ -179,6 +179,22 @@ export class Ledger {
       this.db.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  // A cursor already past the update's number means Telegram delivered it again.
+  updateSeen(cursor: string, updateId: number): boolean {
+    return Number(this.setting(cursor) ?? 0) > updateId;
+  }
+
+  // A run of the update starts: if the run before it was inside a model turn when a restart cut it off, that is one cut-off. Returns how many.
+  beginRun(bot: string, updateId: number): number {
+    this.db.prepare("UPDATE pending_updates SET cuts = cuts + turn_open, turn_open = 0 WHERE bot = ? AND update_id = ?").run(bot, updateId);
+    const row = this.db.prepare("SELECT cuts FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
+    return row ? Number(row.cuts) : 0;
+  }
+
+  turnBegun(bot: string, updateId: number): void {
+    this.db.prepare("UPDATE pending_updates SET turn_open = 1 WHERE bot = ? AND update_id = ?").run(bot, updateId);
   }
 
   pendingUpdate(bot: string, updateId: number): string | undefined {

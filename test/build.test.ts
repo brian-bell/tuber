@@ -210,6 +210,42 @@ test("plan check 7: a /build update the kernel runs again after a restart starts
   assert.deepEqual(reopened.pendingUpdates("424242"), []);
 });
 
+// Intent: the review of TUBE-139's durable-intake change: a redelivered update is dropped before the build route sees it, so one the queue refused
+// when it was full does not make a job once there is room.
+test("a redelivered /build update the full queue refused makes no job when room appears", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuber-ledger-"));
+  const w = setup({ ledger: Ledger.open(dir), kernelDir: dir });
+  for (let i = 0; i < BUILD_LIMITS.waiting; i++) await w.bot.handle(w.chat.says(`/build job number ${i} of the full queue`));
+  assert.equal(jobs(w.store), BUILD_LIMITS.waiting);
+  const overflow = w.chat.says("/build one more than fits");
+  let release!: () => void;
+  const room = new Promise<void>((resolve) => (release = resolve));
+  let polls = 0;
+  w.chat.getUpdates = async (_offset, signal) => {
+    polls++;
+    if (polls === 1) return [overflow];
+    if (polls === 2) {
+      await room;
+      return [overflow];
+    }
+    await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
+    return [];
+  };
+  const stop = new AbortController();
+  await w.bot.openKernel();
+  const listening = w.bot.listen(stop.signal);
+  for (let i = 0; i < 200 && !w.chat.texts.some((text) => /builds are already waiting/.test(text)); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(w.chat.texts.some((text) => /builds are already waiting/.test(text)), "the full queue refused the update");
+  const waiting = w.store.database.prepare("SELECT id FROM build_jobs ORDER BY rowid LIMIT 1").get()!;
+  assert.equal(w.queue.cancel(String(waiting.id), OWNER, Date.now()).kind, "cancelled");
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  stop.abort();
+  await listening;
+  assert.equal(jobs(w.store), BUILD_LIMITS.waiting, "the redelivered update made no job");
+  assert.equal(w.chat.texts.filter((text) => /builds are already waiting/.test(text)).length, 1);
+});
+
 test("a request longer than the limit makes no job", async () => {
   const { bot, chat, store } = setup();
 

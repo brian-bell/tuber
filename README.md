@@ -1115,7 +1115,11 @@ journalctl -u 'tuber.service' --since '30 minutes ago' --grep '^tuber_chat '
 - `event=lookup result=… opened=N failed=N slow=N plain=N browser=N` says how a lookup ended: `answered`, `unanswered` (pages opened
   but nothing the reader could state), `no_pages`, `no_results`, `refused`, `limit`, `search_failed`, `deadline`
   or `dropped`; the counts are pages opened, pages that failed, and pages that were still loading when their time ran out.
-- `event=cursor result=advanced` says the saved cursor passed the update.
+- `event=cursor result=advanced|repeated` says the saved cursor passed the update, or that Telegram delivered a number the cursor had already passed
+  and it was dropped before anything handled it.
+- `event=cut_off result=gave_up` says a restart cut the update's model turn off twice, so the owner got one line instead of an answer; the `send` and
+  `end` lines that follow it say whether Telegram accepted that line. An update whose reply Telegram refused is run again a minute later, and
+  its later `send` lines show the second try.
 - `event=send result=accepted|failed timing=immediate|late` is one send to Telegram,
   `late` once the update's own handling had ended (a lookup's answer).
 - `event=end result=replied|send_failed|no_reply replies=N failed=N` closes the update

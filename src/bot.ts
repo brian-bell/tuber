@@ -24,7 +24,7 @@ import { ChatMemory, type Guard } from "./chat/memory.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
 import { asksForLookup, asksForReplacement, BRIEFING_WORD, BROWSE_CAPABILITY, isOperational, last30Topic, mayAct } from "./chat/route.js";
 import { existsSync } from "node:fs";
-import { Kernel } from "./kernel/kernel.js";
+import { Kernel, type Ref } from "./kernel/kernel.js";
 import { googleAuth } from "./google.js";
 import { engineClient, type RunEngine } from "./last30/engine.js";
 import { LAST30_LIMITS } from "./last30/limits.js";
@@ -117,6 +117,8 @@ export interface BotDeps {
   kernelDir?: string;
   // Called when the kernel's storage fails, which cannot be used again; the service ends so systemd starts it afresh.
   fatal?: (err: Error) => void;
+  // Tests shorten how long the kernel waits to run again an update whose reply was not accepted, and the size at which an idle file starts fresh.
+  kernelOptions?: { retryMs?: number; rotateBytes?: number };
 }
 
 // How long a question in chat holds the browser and the 30-day engine against a routine, if its process dies; it is released when the answer is sent.
@@ -223,6 +225,9 @@ export class Bot {
 
   // A call made for a chat's conversation uses that conversation's session id; any other job gets one of its own.
   private model(spec: ModelSpec, chatId?: number): Model {
+    // A model turn of an update has begun: if a restart cuts this run off, the ledger row says it was in a turn.
+    const trace = currentTrace();
+    if (trace) this.deps.ledger.turnBegun(this.botId, trace.update);
     if (this.deps.modelFor) return this.deps.modelFor(spec);
     const { config, ledger } = this.deps;
     return makeModel(config, ledger, spec, chatId === undefined ? undefined : ledger.chatSession(chatScope(config, ledger, chatId)));
@@ -321,34 +326,60 @@ export class Bot {
     this.kernel = await Kernel.open(
       kernelDir,
       {
-        pending: (id) => ledger.pendingUpdate(this.botId, id) !== undefined,
-        run: (id) => this.runUpdate(id),
-        giveUp: (id) => this.giveUp(id),
-        done: (id) => ledger.deleteUpdate(this.botId, id),
+        pending: (ref) => this.savedUpdate(ref) !== undefined,
+        begin: (ref) => (ledger.beginRun(this.botId, ref.id) >= 2 ? "give-up" : "run"),
+        run: (ref) => this.runUpdate(ref),
+        giveUp: (ref) => this.giveUp(ref),
+        done: (ref) => ledger.deleteUpdate(this.botId, ref.id),
       },
-      { now: () => this.now, onFailure: fatal, onSummary: (summary) => ledger.setSetting("kernel_summary", JSON.stringify(summary)) },
+      { ...this.deps.kernelOptions, now: () => this.now, onFailure: fatal, onSummary: (summary) => ledger.setSetting("kernel_summary", JSON.stringify(summary)) },
     );
   }
 
-  // Not async: the update must be in the queue's order before the kernel starts the next one.
-  private runUpdate(id: number): Promise<void> {
-    const body = this.deps.ledger.pendingUpdate(this.botId, id);
-    if (body === undefined) return Promise.resolve();
-    const update = JSON.parse(body) as TelegramUpdate;
-    const arrival = this.arrivals.get(id);
-    this.arrivals.delete(id);
-    // An update the last process left has not yet been seen by this one.
-    const trace = arrival?.trace ?? this.receive(update);
-    return withTrace(trace, () => this.handle(update, arrival ? arrival.intake : this.admit(update)));
+  // The saved update of a task, when it is this bot's and the owner's own private message. A task of an earlier bot token, or a row that can
+  // no longer be read or is not the owner's, has nothing to answer: its row is dropped, so no replay reaches a chat the owner never wrote from.
+  private savedUpdate(ref: Ref): TelegramUpdate | undefined {
+    const { ledger } = this.deps;
+    const match = /^telegram:([^:]*):(\d+)$/.exec(ref.key);
+    const bot = match?.[1] ?? "";
+    const body = ledger.pendingUpdate(bot, ref.id);
+    if (body === undefined) return undefined;
+    let update: TelegramUpdate | undefined;
+    try {
+      update = JSON.parse(body) as TelegramUpdate;
+    } catch {
+      update = undefined;
+    }
+    if (bot !== this.botId || !update || !this.kernelWorthy(update)) {
+      ledger.deleteUpdate(bot, ref.id);
+      return undefined;
+    }
+    return update;
   }
 
-  private async giveUp(id: number): Promise<void> {
-    const body = this.deps.ledger.pendingUpdate(this.botId, id);
-    const chatId = body === undefined ? undefined : (JSON.parse(body) as TelegramUpdate).message?.chat.id;
-    receipt("cut_off", id, { result: "gave_up" });
-    if (chatId !== undefined) {
-      await this.deps.chat.sendMessage(chatId, "A restart cut off my answer to your last message twice, so I did not answer it again. Send it again if you still want an answer.");
-    }
+  // Not async: the update must be in the queue's order before the kernel starts the next one.
+  private runUpdate(ref: Ref): Promise<boolean> {
+    const update = this.savedUpdate(ref);
+    if (!update) return Promise.resolve(true);
+    const arrival = this.arrivals.get(ref.id);
+    this.arrivals.delete(ref.id);
+    // An update the last process left has not yet been seen by this one.
+    const trace = arrival?.trace ?? this.receive(update);
+    return withTrace(trace, () => this.handle(update, arrival ? arrival.intake : this.admit(update))).then(() => !trace.unsent);
+  }
+
+  // The one line, with a receipt of its send and its end like any other answer.
+  private async giveUp(ref: Ref): Promise<boolean> {
+    const update = this.savedUpdate(ref);
+    const chatId = update?.message?.chat.id;
+    if (chatId === undefined) return true;
+    const trace = new Trace(ref.id);
+    receipt("cut_off", ref.id, { result: "gave_up" });
+    await withTrace(trace, () =>
+      this.deps.chat.sendMessage(chatId, "A restart cut off my answer to your last message twice, so I did not answer it again. Send it again if you still want an answer.").catch((err) => log(errorText(err))),
+    );
+    trace.settle();
+    return !trace.unsent;
   }
 
   idle(): Promise<unknown> {
@@ -1132,7 +1163,7 @@ export class Bot {
     let offset = Number(this.deps.ledger.setting(cursor) ?? 0);
     // The updates the last process saved and did not finish are recorded again if need be, then run in order.
     if (this.kernel) {
-      for (const saved of this.deps.ledger.pendingUpdates(this.botId)) await this.kernel.admit(this.key(saved.id), saved.id);
+      for (const saved of this.deps.ledger.pendingUpdates(this.botId)) await this.kernel.admit({ key: this.key(saved.id), id: saved.id });
       await this.kernel.resume();
     }
     let pause = 1_000;
@@ -1152,11 +1183,16 @@ export class Bot {
         for (const update of updates) {
           // A build command is saved first, so neither cursor passes an update
           // whose effect was not written; a failure here polls the update again.
-          // Then the cursor, before handling: a crash must not replay a "yes"
-          // after restart.
+          // Then the cursor, before handling. With the kernel, one write saves the update and moves the cursor, so a "yes" is
+          // answered once: a restart runs an unfinished update again from its saved copy, never from Telegram.
           // Its first receipt is written before either, so an update that never gets further still shows it arrived.
           const trace = this.receive(update);
           withTrace(trace, () => {
+            // A number the cursor has passed is a redelivery: it is dropped before the build route can see it.
+            if (this.kernel && this.kernelWorthy(update) && this.deps.ledger.updateSeen(cursor, update.update_id)) {
+              receipt("cursor", update.update_id, { result: "repeated" });
+              return trace.settle();
+            }
             let intake: string | undefined;
             try {
               intake = this.admit(update);
@@ -1167,12 +1203,12 @@ export class Bot {
             // The live offset moves only once the saved cursor has.
             if (this.kernel && this.kernelWorthy(update)) {
               // One write saves the words and moves the cursor; the kernel then records the update by its number alone.
-              const fresh = this.deps.ledger.admitUpdate(this.botId, cursor, update.update_id, JSON.stringify(update));
+              const fresh = this.deps.ledger.admitUpdate(this.botId, cursor, update.update_id, JSON.stringify(savedForm(update)));
               offset = update.update_id + 1;
               receipt("cursor", update.update_id, { result: fresh ? "advanced" : "repeated" });
               if (!fresh) return trace.settle();
               this.arrivals.set(update.update_id, { trace, intake });
-              void this.kernel.admit(this.key(update.update_id), update.update_id).catch((err) => this.deps.fatal?.(err instanceof Error ? err : new Error(errorText(err))));
+              void this.kernel.admit({ key: this.key(update.update_id), id: update.update_id }).catch((err) => this.deps.fatal?.(err instanceof Error ? err : new Error(errorText(err))));
               return;
             }
             this.deps.ledger.setSetting(cursor, String(update.update_id + 1));
@@ -1202,6 +1238,29 @@ export class Bot {
     const message = update.message;
     return message !== undefined && message.chat.type === "private" && message.from?.id === this.deps.ownerId;
   }
+}
+
+// What the bot reads of an update, and no more: a reply's quoted words and every other field stay out of the ledger.
+function savedForm(update: TelegramUpdate): TelegramUpdate {
+  const m = update.message;
+  if (!m) return { update_id: update.update_id };
+  return {
+    update_id: update.update_id,
+    message: {
+      message_id: m.message_id,
+      chat: { id: m.chat.id, type: m.chat.type },
+      ...(m.from ? { from: { id: m.from.id } } : {}),
+      ...(m.text === undefined ? {} : { text: m.text }),
+      ...(m.caption === undefined ? {} : { caption: m.caption }),
+      ...(m.entities ? { entities: m.entities.map((e) => ({ type: e.type, ...(e.url ? { url: e.url } : {}) })) } : {}),
+      ...(m.caption_entities ? { caption_entities: m.caption_entities.map((e) => ({ type: e.type, ...(e.url ? { url: e.url } : {}) })) } : {}),
+      // Only whether these are set is read.
+      ...(m.forward_origin === undefined ? {} : { forward_origin: true }),
+      ...(m.forward_date === undefined ? {} : { forward_date: m.forward_date }),
+      ...(m.via_bot === undefined ? {} : { via_bot: true }),
+      ...(m.reply_to_message ? { reply_to_message: { message_id: m.reply_to_message.message_id } } : {}),
+    },
+  };
 }
 
 const isTyped = (message: TelegramMessage): boolean => message.forward_origin === undefined && message.forward_date === undefined && message.via_bot === undefined;
