@@ -56,7 +56,7 @@ const GAME_PAGES: Record<string, string> = { [RECAP]: F("penguins-recap.html"), 
 
 // A stand-in for the search, the browser service and the reader. The reader answers from the passages it is shown, in the words a
 // model would use, so what is under test is what code keeps of them.
-function sportsWeb(over: { claim?: (question: string, evidence: string) => { text: string; phrase: string }[]; stopAfter?: number } = {}) {
+function sportsWeb(over: { claim?: (question: string, evidence: string) => { text: string; phrase: string; also?: string[] }[]; stopAfter?: number } = {}) {
   const searched: string[] = [];
   const read: string[] = [];
   const idOf = (evidence: string, phrase: string): string => {
@@ -64,9 +64,9 @@ function sportsWeb(over: { claim?: (question: string, evidence: string) => { tex
     // A model that cites a passage it was not shown names an id that does not exist.
     return line ? line.slice(0, line.indexOf(":")) : "S9.9";
   };
-  const answer = (question: string, evidence: string) => {
+  const answer = (question: string, evidence: string): { text: string; phrase: string; also?: string[] }[] => {
     if (question.includes("Penguins") && question.includes("final score")) return [{ text: "The Penguins lost 4-3 to the Buffalo Sabres at home.", phrase: "4-3 Pittsburgh" }];
-    if (question.includes("Timberwolves") && question.includes("Do the")) return [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on FanDuel Sports Network North.", phrase: "8:00 PM ET" }];
+    if (question.includes("Timberwolves") && question.includes("Do the")) return [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on FanDuel Sports Network North.", phrase: "8:00 PM ET", also: ["FanDuel Sports Network North"] }];
     return [];
   };
   const web: SportsWeb = {
@@ -81,7 +81,7 @@ function sportsWeb(over: { claim?: (question: string, evidence: string) => { tex
     read: async (prompt) => {
       read.push(prompt);
       const question = /^Question: (.*)$/m.exec(prompt)![1]!;
-      return JSON.stringify({ claims: (over.claim ?? answer)(question, prompt).map((claim) => ({ text: claim.text, spans: [idOf(prompt, claim.phrase)] })), conflicts: [], links: [] });
+      return JSON.stringify({ claims: (over.claim ?? answer)(question, prompt).map((claim) => ({ text: claim.text, spans: [idOf(prompt, claim.phrase), ...(claim.also ?? []).map((phrase) => idOf(prompt, phrase))] })), conflicts: [], links: [] });
     },
     reserve: () => (searched.length <= (over.stopAfter ?? 99) ? { ok: true } : { ok: false, freeAt: undefined, why: "routines have used their share of this month's searches, or every search is used" }),
     now: () => MORNING.getTime(),
@@ -733,4 +733,12 @@ test("an exchange about one digest is not restored by naming another, even when 
   const plainAsk = select(memory, ledger, "k", { chatId: OWNER, messageId: 601, replyTo: undefined, text: "what is a good book?", now: at + 60_000 });
   assert.ok("snapshots" in plainAsk);
   assert.doesNotMatch(render(plainAsk), /Rain this afternoon|Gone digest facts/);
+});
+
+// Intent: the owner's choice "Keep game details; mark the channel unconfirmed when evidence is missing" for a channel no cited passage names.
+test("a game keeps its opponent and start, and a TV channel that no cited page names is said to be unconfirmed", async () => {
+  const unnamed = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on ESPN.", phrase: "8:00 PM ET" }] });
+  assert.deepEqual((await sportsPart([WOLVES], unnamed.web, undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);
+  const none = sportsWeb({ claim: (question) => !question.includes("Do the") ? [] : [{ text: "The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET.", phrase: "8:00 PM ET" }] });
+  assert.deepEqual((await sportsPart([WOLVES], none.web, undefined, MORNING)).lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET; TV channel not confirmed."]);
 });

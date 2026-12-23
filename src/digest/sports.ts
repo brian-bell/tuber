@@ -111,6 +111,16 @@ function publicPage(address: string): string {
   return `${url.origin}${url.pathname}`;
 }
 
+// A game's channel is kept only when a passage it cites names it; otherwise the game stays and the channel is said to be unconfirmed.
+const CHANNEL = /,?\s*(?:and\s+)?(?:on|via|watch on|broadcast on)\s+([A-Z0-9][^.;,]{1,50}?)(?=[.;,]|$)/;
+function channelChecked(text: string, cited: string): string {
+  const said = text.replace(/\bUSA Net\b/g, "USA Network");
+  const match = CHANNEL.exec(said);
+  const channel = match?.[1]?.trim();
+  if (match && channel && !SPANISH_TV.test(channel) && cited.toLowerCase().replace(/\bUSA Net\b/g, "usa network").includes(channel.toLowerCase())) return said;
+  return `${(match ? said.replace(match[0], "") : said).replace(/[.\s]+$/, "")}; TV channel not confirmed.`;
+}
+
 const usable = (results: SearchResult[]): string[] => {
   const seen = new Set<string>();
   return results.flatMap((result) => {
@@ -150,7 +160,7 @@ async function lookup(web: SportsWeb, ask: Ask, signal: AbortSignal): Promise<Ou
   try {
     const raw = parseReaderOutput(await web.read(evidence.text, signal));
     const cited = (spans: string[]) => spans.map((id) => evidence.spans.get(id.trim())?.text ?? "").join("\n");
-    const standing = raw.claims.filter((claim) => tied(claim.text, cited(claim.spans), ask));
+    const standing = raw.claims.filter((claim) => tied(claim.text, cited(claim.spans), ask)).map((claim) => (ask.kind === "game" ? { ...claim, text: channelChecked(claim.text, cited(claim.spans)) } : claim));
     const kept = verifyReading({ claims: standing, conflicts: [] }, evidence).claims.slice(0, 2);
     // A reader that stated something no passage could be tied to the game leaves the game unconfirmed, not off.
     if (raw.claims.length > 0 && kept.length === 0) return "unconfirmed";
