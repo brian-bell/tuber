@@ -34,6 +34,8 @@ export interface Chosen {
   forgotten: boolean;
   // The message asks about what could not be read, so those outcomes travel too.
   asksAboutSources: boolean;
+  // The message asks where a digest's fact came from, so the public pages it stands on are carried.
+  asksWhere?: boolean;
   terms: string[];
   // The newest recent briefing, which stays whatever exchanges are dropped.
   newest?: number;
@@ -90,28 +92,29 @@ export function select(turns: Turn[], ledger: Ledger, scope: string, incoming: I
   // Any message of a delivery finds it.
   const snapshotAt = (id: number | null) => (id === null ? undefined : snapshots.find((snapshot) => snapshot.messageId === id || snapshot.ids?.includes(id)));
   const asksAboutSources = ASKS_SOURCES.test(text);
+  const asksWhere = /\b(?:where|came from|come from|how do you know|according to|links?|pages?|cite|citations?|proof)\b/i.test(text);
   // A morning digest holds the owner's calendar, so it is carried only when the message replies to it or names it, never as the newest.
   const unnamedOnly = snapshots.filter((snapshot) => snapshot.kind !== "digest");
   const recent = unnamedOnly.filter((snapshot) => now - Date.parse(snapshot.sentAt) <= RECENT_MS);
   const newestOf = (list: BriefingSnapshot[]) => list.reduce((a, b) => (Date.parse(b.sentAt) > Date.parse(a.sentAt) ? b : a));
   const newest = recent.length > 0 ? newestOf(recent) : undefined;
   // The briefing the conversation last picked, which "the digest" keeps meaning unless a newer one was sent since.
-  const isDigestTurn = (turn: { snapshot: number | null }) => snapshotAt(turn.snapshot)?.kind === "digest";
+  const isDigestTurn = (turn: { snapshot: number | null; digest?: boolean }) => turn.digest === true || snapshotAt(turn.snapshot)?.kind === "digest";
   const lastPick = [...turns].reverse().find((turn) => snapshotAt(turn.snapshot) && !isDigestTurn(turn));
   // A digest picked earlier is not carried into a message that does not name it, and a newer digest does not end the conversation's hold on another briefing.
   const activeBriefing = lastPick && !unnamedOnly.some((snapshot) => Date.parse(snapshot.sentAt) > lastPick.at) ? [snapshotAt(lastPick.snapshot)].find((snapshot) => snapshot?.kind !== "digest") : undefined;
 
   // An exchange about a digest, with the digest's words in its reply, is carried only into a message that is about that digest.
-  const base: Omit<Chosen, "snapshots" | "picked"> = { forgotten: false, asksAboutSources, terms: own, turns: turns.filter((turn) => !isDigestTurn(turn)) };
+  const base: Omit<Chosen, "snapshots" | "picked"> = { forgotten: false, asksAboutSources, asksWhere, terms: own, turns: turns.filter((turn) => !isDigestTurn(turn)) };
   // A briefing asked about by name, day or reply is the one carried.
-  const aboutBriefing = (snapshot: BriefingSnapshot): Chosen => ({ ...base, ...(snapshot.kind === "digest" ? { turns } : {}), snapshots: [snapshot], picked: snapshot });
+  const aboutBriefing = (snapshot: BriefingSnapshot): Chosen => ({ ...base, ...(snapshot.kind === "digest" ? { turns: turns.filter((turn) => !isDigestTurn(turn) || turn.snapshot === snapshot.messageId) } : {}), snapshots: [snapshot], picked: snapshot });
   // Otherwise the newest, and with it any older one a carried exchange picked, so what was asked of it stays answerable.
   const running = (extra: Partial<Chosen> = {}): Chosen => {
     const older = base.turns.flatMap((turn) => snapshotAt(turn.snapshot) ?? []).filter((snapshot) => snapshot.kind !== "digest" || snapshot.messageId === extra.picked?.messageId).filter((snapshot, at, all) => snapshot.messageId !== newest?.messageId && all.findLastIndex((other) => other.messageId === snapshot.messageId) === at);
     // The briefing the message is about is always among those carried, even when three older ones were asked about.
     const about = extra.picked && extra.picked.messageId !== newest?.messageId ? extra.picked : undefined;
     const kept = about ? [...older.filter((snapshot) => snapshot.messageId !== about.messageId).slice(-1), about] : older.slice(-2);
-    return { ...base, ...(extra.target && isDigestTurn(extra.target) ? { turns } : {}), snapshots: [...kept, ...(newest ? [newest] : [])], picked: undefined, ...(newest ? { newest: newest.messageId } : {}), ...extra };
+    return { ...base, ...(extra.target && isDigestTurn(extra.target) ? { turns: turns.filter((turn) => !isDigestTurn(turn) || turn.snapshot === extra.target!.snapshot) } : {}), snapshots: [...kept, ...(newest ? [newest] : [])], picked: undefined, ...(newest ? { newest: newest.messageId } : {}), ...extra };
   };
 
   if (incoming.pick) return aboutBriefing(incoming.pick);
@@ -203,7 +206,7 @@ export function render(chosen: Chosen): string {
     // the sources the message names. They come before the claims, so they are cut last.
     const named = (source: BriefingSnapshot["sources"][number]) => overlap(chosen.terms, terms(`${source.id} ${source.label}`)) > 0;
     const outcomes = snapshot.sources
-      .filter((source) => chosen.asksAboutSources || snapshot.kind === "digest" || named(source))
+      .filter((source) => chosen.asksAboutSources || (snapshot.kind === "digest" && chosen.asksWhere) || named(source))
       // The source the message names first, then those that did not work.
       .sort((a, b) => Number(named(b)) - Number(named(a)) || Number(a.status === "read") - Number(b.status === "read"))
       .map((source) => {

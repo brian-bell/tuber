@@ -105,6 +105,12 @@ function tied(text: string, cited: string, ask: Ask): boolean {
   return ask.kind === "final" ? SCORE.test(text) : EASTERN_START.test(text) && !SPANISH_TV.test(text);
 }
 
+// A page is named by its address without a query or fragment: those can carry a tracking or access value, and the path names the page.
+function publicPage(address: string): string {
+  const url = new URL(address);
+  return `${url.origin}${url.pathname}`;
+}
+
 const usable = (results: SearchResult[]): string[] => {
   const seen = new Set<string>();
   return results.flatMap((result) => {
@@ -148,7 +154,7 @@ async function lookup(web: SportsWeb, ask: Ask, signal: AbortSignal): Promise<Ou
     const kept = verifyReading({ claims: standing, conflicts: [] }, evidence).claims.slice(0, 2);
     // A reader that stated something no passage could be tied to the game leaves the game unconfirmed, not off.
     if (raw.claims.length > 0 && kept.length === 0) return "unconfirmed";
-    return { lines: kept.map((claim) => ({ text: claim.text, urls: claim.pages.map((n) => opened[n - 1]!.url) })) };
+    return { lines: kept.map((claim) => ({ text: claim.text, urls: claim.pages.map((n) => publicPage(opened[n - 1]!.url)) })) };
   } catch (err) {
     if (signal.aborted) return "unconfirmed";
     log(`a digest sports reader failed: ${errorText(err)}`);

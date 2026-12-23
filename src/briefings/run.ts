@@ -100,19 +100,6 @@ export interface Composed extends Rendered {
 const REASON_CHARS = 120;
 
 // A source's address as it is recorded: without credentials, query or fragment, which can hold secrets.
-// A public page's address as it was opened, without a sign-in or a fragment: its query can be what names the page.
-function pageAddress(address: string): string {
-  try {
-    const url = new URL(address);
-    url.username = "";
-    url.password = "";
-    url.hash = "";
-    return url.toString();
-  } catch {
-    return "";
-  }
-}
-
 export function plainAddress(address: string): string {
   try {
     const url = new URL(address);
@@ -165,6 +152,8 @@ function searchDeps(deps: BriefDeps): SearchDeps | { blocked: string } {
 // The titles earlier briefings of this routine were made from, newest first, so the writer can tell a page about the same work.
 export const EARLIER_TITLES = 60;
 const TITLE_CHARS = 160;
+// A retry of an unsent digest reuses the morning's Sports for this long, never into another day's slot.
+const MEMO_MS = 6 * 3_600_000;
 
 // A morning digest: one plain message, sent every run. What is kept of it names no event: the log says how many there were, and chat
 // recall keeps only the weather and sports lines code wrote.
@@ -174,16 +163,23 @@ async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Comp
   const hold = "web" in sports && def.sources.some((source) => source.kind === "team") ? <T,>(run: () => Promise<T>) => holdingService(deps.ledger, "browser", () => deps.now().getTime(), run) : undefined;
   // Only the Sports lookup holds the public browser; a question or another routine using it leaves this run for the next poll.
   const day = etParts(deps.now()).date;
-  const memoKey = `digest-sports:${def.name}:${day}`;
+  const memoKey = `digest-sports:${def.name}`;
+  // What the morning's lookup found is kept only for the retry of an unsent slot of this same save, and only for a few hours: a replaced or
+  // edited routine, an explicit run, or a run with search off never reads it.
+  const retrying = deps.ledger.slot(def.name, day)?.state === "trying";
   const memo = {
     get: (): SportsPart | undefined => {
+      if (!retrying || !("web" in sports)) return undefined;
       try {
-        return JSON.parse(deps.ledger.setting(memoKey) ?? "") as SportsPart;
+        const kept = JSON.parse(deps.ledger.setting(memoKey) ?? "") as { day?: string; rev?: string; at: number; part: SportsPart };
+        return kept.day === day && kept.rev === def.rev && deps.now().getTime() - kept.at < MEMO_MS ? kept.part : undefined;
       } catch {
         return undefined;
       }
     },
-    set: (part: SportsPart) => deps.ledger.setSetting(memoKey, JSON.stringify(part)),
+    set: (part: SportsPart) => {
+      deps.ledger.whileUnchanged(def, () => deps.ledger.setSetting(memoKey, JSON.stringify({ day, rev: def.rev, at: deps.now().getTime(), part })));
+    },
   };
   const digest = await composeDigest(def, { fetch: deps.read.fetch, google: deps.google, writer: deps.writer, sports, ...(hold ? { hold } : {}), memo, now: deps.now });
   const lead = `${digest.events} event${digest.events === 1 ? "" : "s"} on ${digest.calendars} calendar${digest.calendars === 1 ? "" : "s"}`;
@@ -201,7 +197,7 @@ async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Comp
     kind: "digest",
     notReached: [],
     failed: [],
-    sources: pages.map((url) => ({ id: idOf(url), label: new URL(url).hostname, url: pageAddress(url), at: deps.now().toISOString(), status: "read" as const })),
+    sources: pages.map((url) => ({ id: idOf(url), label: new URL(url).hostname, url: plainAddress(url), at: deps.now().toISOString(), status: "read" as const })),
     ...(digest.note ? { note: `the Calendar part is code's own lines: ${digest.note}` } : {}),
   };
 }

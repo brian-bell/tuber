@@ -140,7 +140,7 @@ a team name; none is opened as a page, and a routine cannot mix these with feed 
   marks every overlap of two timed events and every answer still pending. With a ready model (never in a paid trial)
   code lists every event itself and the writer adds an opening line and a short remark beside an event, and code drops any
   of them whose time or number is not in the items it cites; otherwise code's own lines go out. A day too long for one
-  message loses rows from the end of Calendar or Sports, with a line saying how many, and keeps the overlap and answer notices. This is the one place a model reads your
+  message loses rows from the end of Calendar or Sports, with a line saying how many, then excess overlap notices (counted), and keeps failed reads and answers still pending longest. This is the one place a model reads your
   calendar, so event titles and times reach the gateway and the model's company. An empty day is one line.
 - **Weather** is the National Weather Service's forecast for the point: conditions, high and low, rain or snow at 30%
   or more (with the hours at 50% or more), wind at 20 mph or gusts at 30 mph, then sunset and the moon, which Tuber

@@ -42,12 +42,15 @@ export interface Digest {
   note?: string;
 }
 
-const MONTH_DAY = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}\b/gi;
+const MONTH_DAY = /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b/gi;
 const CLOCK = /\b(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?m\b\.?/gi;
 const NOON = /\b(noon|midnight)\b/gi;
-// Words that would change what an event is or ask the owner to act. A remark may use one only where the event's own title does, so prose cannot
-// reverse, cancel or add to what code's row says.
-const CLAIMS = /\b(?:off|no|not|never|none|cancel\w*|closed|free|skip\w*|instead|delay\w*|postpone\w*|moved?|reschedul\w*|early|late|optional|ignore|disregard|must|should|please|call|pay|bring|send|reply|accept|decline|confirm)\b/gi;
+// A remark is emphasis, not a fact: every word of it that says something (four letters or more) must be one of the event's own words or a plain
+// word about the day, so prose cannot add what an event is ("virtual school day"), reverse it or ask the owner to act. Words that act or negate
+// are refused even where a title has them: code's row already says what the event is.
+const ACTS = /\b(?:off|no|not|never|none|cancel\w*|closed|free|skip\w*|instead|delay\w*|postpone\w*|moved?|reschedul\w*|early|late|optional|ignore|disregard|must|should|please|call|pay|bring|send|reply|accept|decline|confirm)\b/i;
+const PLAIN = new Set("today this that then with from your have will here there when they them their before after until during later tonight morning afternoon evening heads busy quiet ahead plan time start starts starting ends ending runs running day days long short over also just only first next last both each same".split(" "));
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z']{4,}/g) ?? [];
 const NUMBER = /\d+(?:[.,:]\d+)*/g;
 // "one" is left out because it is ordinary prose; the rest are counts a model could invent.
 const NUMBER_WORD = /\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen|twice|thrice)\b/gi;
@@ -60,12 +63,19 @@ export function grounded(text: string, cited: CalItem[], today: string): boolean
   for (const match of text.matchAll(CLOCK)) if (!times.has(normalClock(match[1]!, match[2], match[3]!))) return false;
   for (const match of text.matchAll(NOON)) if (!times.has(match[1]!.toLowerCase() === "noon" ? "12:00 PM" : "12:00 AM")) return false;
   let rest = text.replace(CLOCK, " ").replace(NOON, " ");
-  // A date stands only as a whole: today's own, or one written the same way in a cited item. Its day number is never a bare number.
-  const dayKey = (day: string): string => `${day.slice(0, 3).toLowerCase()} ${Number(/\d+$/.exec(day)![0])}`;
-  const todayKey = dayKey(etShort(today));
   const haystack = cited.map((item) => `${item.title} ${item.calendar}`).join("\n");
+  // The whole date, year included when one is written, is one value: today's own, or the same date written in a cited item.
+  const dayKey = (day: string): string => {
+    const [, name, number, year] = /^([a-z]{3})[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$/i.exec(day.trim())!;
+    return `${name!.toLowerCase()} ${Number(number)}${year ? ` ${year}` : ""}`;
+  };
+  const todayKey = dayKey(etShort(today));
   const heldDays = new Set((haystack.match(MONTH_DAY) ?? []).map(dayKey));
-  for (const day of rest.match(MONTH_DAY) ?? []) if (dayKey(day) !== todayKey && !heldDays.has(dayKey(day))) return false;
+  for (const day of rest.match(MONTH_DAY) ?? []) {
+    const key = dayKey(day);
+    const isToday = key.split(" ").slice(0, 2).join(" ") === todayKey && (key.split(" ")[2] === undefined || key.split(" ")[2] === today.slice(0, 4));
+    if (!isToday && !heldDays.has(key)) return false;
+  }
   rest = rest.replace(MONTH_DAY, " ");
   const held = new Set(haystack.match(NUMBER) ?? []);
   for (const number of rest.match(NUMBER) ?? []) if (!held.has(number)) return false;
@@ -107,7 +117,11 @@ export function keepWritten(raw: string, items: CalItem[], today: string): Writt
     const plain = text.replace(/\s+/g, " ").trim();
     return unlinked(withoutAddresses(plain)) === plain ? plain : "";
   };
-  const owned = (text: string, cited: CalItem[]) => (text.match(CLAIMS) ?? []).every((word) => cited.some((item) => new RegExp(`\\b${word}\\b`, "i").test(`${item.title} ${item.calendar}`)));
+  const owned = (text: string, cited: CalItem[]) => {
+    if (ACTS.test(text)) return false;
+    const own = new Set(cited.flatMap((item) => wordsOf(`${item.title} ${item.calendar}`)));
+    return wordsOf(text).every((word) => own.has(word) || PLAIN.has(word));
+  };
   const remarks = new Map<CalItem, string>();
   for (const line of output.lines) {
     const text = clean(line.text);
@@ -188,10 +202,10 @@ const NOTICE = 240;
 // the opening, then shortens notices; the headings and every notice stay for as long as they can. `shown` is what was kept, so nothing
 // left out is indexed for a reply.
 function fit(head: string, opening: string, sections: Section[]): { text: string; shown: Record<string, string[]> } {
-  const kept = sections.map((section) => ({ ...section, lines: section.lines.length ? [...section.lines] : [NO_PART[section.name]], left: 0, notices: 0 }));
+  const kept = sections.map((section) => ({ ...section, lines: section.lines.length ? [...section.lines] : [NO_PART[section.name]], left: 0, notices: 0, clashes: 0 }));
   let lead = opening;
   const build = (): string =>
-    [head, ...(lead ? ["", lead] : []), ...kept.flatMap((part) => ["", [part.name, ...part.lines, ...(part.left > 0 ? [`…and ${part.left} more.`] : []), ...(part.notices > 0 ? [`…and ${part.notices} more notices.`] : [])].join("\n")])].join("\n");
+    [head, ...(lead ? ["", lead] : []), ...kept.flatMap((part) => ["", [part.name, ...part.lines, ...(part.left > 0 ? [`…and ${part.left} more.`] : []), ...(part.clashes > 0 ? [`…and ${part.clashes} more overlaps.`] : []), ...(part.notices > 0 ? [`…and ${part.notices} more notices.`] : [])].join("\n")])].join("\n");
   const rowsOf = (part: (typeof kept)[number]) => part.lines.filter(part.row).length;
   // A heading such as "Yesterday:" with no row under it goes with its rows.
   const tidy = (part: (typeof kept)[number]) => {
@@ -210,6 +224,14 @@ function fit(head: string, opening: string, sections: Section[]): { text: string
     } else {
       // Only notices are left: the last of the Calendar's go, counted, so Weather and Sports are never what gives way.
       const calendar = kept.find((part) => part.name === "Calendar")!;
+      // Excess overlaps go first and are counted, so a failed read or an answer still pending is the last notice to give way.
+      const clash = calendar.lines.findLastIndex((line) => line.startsWith("Overlap: "));
+      if (clash >= 0) {
+        calendar.lines.splice(clash, 1);
+        calendar.clashes += 1;
+        text = build();
+        continue;
+      }
       if (calendar.lines.length <= 1) break;
       calendar.lines.pop();
       calendar.notices += 1;

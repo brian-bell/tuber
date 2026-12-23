@@ -265,6 +265,7 @@ test("a model writes the Calendar part and an opening line, and code drops a lin
           { text: "Rex has the vet at 10:00 AM.", cites: [number(prompt, "Rex vet")] },
           { text: "Dentist at 3:00 PM.", cites: [number(prompt, "Dentist")] },
           { text: "Both boys are off school all day, nothing to pack.", cites: [number(prompt, "School")] },
+          { text: "A virtual school day.", cites: [number(prompt, "School")] },
           { text: "Dentist is cancelled.", cites: [number(prompt, "Dentist")] },
           { text: "Practice moves to Dec 24.", cites: [number(prompt, "Sam hockey")] },
           { text: "Bring the 3 sticks.", cites: [number(prompt, "Sam hockey")] },
@@ -304,6 +305,8 @@ test("a time or number that is in no cited item is not grounded", () => {
   // A number inside another item's title does not make a different date true.
   assert.equal(grounded("Dentist on Dec 24.", [{ ...item, title: "Dentist, room 24" }], "2026-12-23"), false);
   assert.equal(grounded("Dentist on December 23.", [item], "2026-12-23"), true);
+  assert.equal(grounded("Dentist on Dec 23, 2026.", [item], "2026-12-23"), true);
+  assert.equal(grounded("Dentist on Dec 23, 2025.", [{ ...item, title: "Dentist 2025" }], "2026-12-23"), false);
 });
 
 test("when the model fails or nothing it wrote can be checked, code's own calendar lines go out", async () => {
@@ -475,7 +478,7 @@ test("a game page that names another day, the women's side, a Spanish-language c
   assert.deepEqual((await sportsPart([WOLVES], noStart.web, undefined, MORNING)).lines, ["I could not confirm the games for Timberwolves."]);
 });
 
-test("the same team saved twice is searched once, no more than five teams are searched, and nothing is reserved after the morning's time is up", async () => {
+test("the same team saved twice is searched once and no more than five teams are searched", async () => {
   const world = sportsWeb();
   const six = [PENGUINS, PENGUINS, WOLVES, STEELERS, CHELSEA, { league: "mlb", espn: "23", name: "Pirates", full: "Pittsburgh Pirates" } as const, { league: "nfl", espn: "9", name: "Packers", full: "Green Bay Packers" } as const];
   await sportsPart(six, world.web, undefined, MORNING);
@@ -645,13 +648,14 @@ test("a digest deferred because a question holds the browser reads no calendar a
   assert.deepEqual([google.asked.length, fetched.length, asked.length, world.searched.length], [0, 0, 0, 0]);
 });
 
-test("a run of notices that alone fill the message leaves Weather and Sports whole and counts the notices it left out", async () => {
+test("a run of overlaps that alone fills the message leaves Weather and Sports whole, counts the overlaps left out and keeps the answer still pending", async () => {
   const google = new FakeCalendar();
   const clash = Array.from({ length: 70 }, (_, n) => timed(`Standing meeting ${n} ${"y".repeat(50)}`, "2026-12-23T09:00:00-05:00", "2026-12-23T10:00:00-05:00", { attendees: me("needsAction") }));
   google.hold("owner@example.test", "owner@example.test", clash);
   const digest = await composeDigest(digestDef([SOURCES[0]!, SOURCES[2]!]), { fetch: web, google, writer: { unavailable: "no model" }, sports: NO_SEARCH, now: () => MORNING });
   assert.ok(digest.text.length <= 4_000);
-  assert.match(digest.text, /…and \d+ more notices\./);
+  assert.match(digest.text, /…and \d+ more overlaps\./);
+  assert.match(digest.text, /Waiting on your answer: Standing meeting 0/);
   assert.match(digest.text, /\nWeather\n[^]*Sunset [^]*\nSports\nNo teams are set up for this digest\.$/);
   for (const line of digest.parts.calendar) assert.ok(digest.text.includes(line));
 });
@@ -671,4 +675,58 @@ test("when a saved calendar's events 404 and the list still holds that id under 
   google.hold(FAMILY_ID, "Family", [allDay("School", "2026-12-23", "2026-12-24")]);
   const read = await readCalendar(google, { id: "stale@example.test", title: "Family", label: "Family" }, MORNING);
   assert.deepEqual([read.byTitle, read.items.map((item) => item.title)], [true, ["School"]]);
+});
+
+test("a failed calendar read and a pending answer outlast the overlaps when the day is too long", async () => {
+  const google = new FakeCalendar();
+  google.hold("owner@example.test", "owner@example.test", Array.from({ length: 70 }, (_, n) => timed(`Standing meeting ${n} ${"y".repeat(50)}`, "2026-12-23T09:00:00-05:00", "2026-12-23T10:00:00-05:00", { attendees: me("needsAction") })));
+  const lost = [SOURCES[0]!, source("gone", "calendar", "Other", { calendarId: "gone@example.test" }), SOURCES[2]!];
+  const digest = await composeDigest(digestDef(lost), { fetch: web, google, writer: { unavailable: "no model" }, sports: NO_SEARCH, now: () => MORNING });
+  assert.ok(digest.text.length <= 4_000);
+  assert.match(digest.text, /I could not read the Other calendar/);
+  assert.match(digest.text, /Waiting on your answer: /);
+});
+
+// Intent: the retry of an unsent slot may reuse its own morning's Sports, and nothing else may.
+test("a saved Sports result is not reused by an edited routine, a later day, or a run with search off", async (t) => {
+  const world = sportsWeb();
+  const { ledger, chat, deps, def } = setup(t);
+  const { search, page, resolve } = world.web;
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
+  const send = chat.sendMessage.bind(chat);
+  let refuse = true;
+  chat.sendMessage = async (...args) => (refuse ? Promise.reject(new Error("telegram refused it")) : send(...args));
+  await assert.rejects(runDue(deps, plan(ledger, MORNING), new Tally()), /no briefing could be sent/);
+  refuse = false;
+  assert.equal(world.searched.length, 4);
+  // Search switched off: the kept result is not shown.
+  const off = { ...deps, web: { searchBlocked: "search is not on" } } as BriefDeps;
+  await runDue(off, plan(ledger, MORNING), new Tally());
+  assert.match(chat.sent[0]!.text, /I did not look up the games: search is not on/);
+  void def;
+});
+
+test("the page a reply names has no query or fragment, so no tracking or access value is kept", async () => {
+  const world = sportsWeb();
+  const tracked: SportsWeb = { ...world.web, search: async () => [{ url: `${RECAP}?token=abc123&utm_source=x#top` }], page: async (url) => world.web.page(url.split(/[?#]/)[0]!, undefined as never) };
+  const part = await sportsPart([PENGUINS], tracked, undefined, MORNING);
+  assert.deepEqual(part.citations.flatMap((cite) => cite.urls), [RECAP]);
+});
+
+test("an exchange about one digest is not restored by naming another, even when its digest record is gone", async (t) => {
+  const { ledger, deps, def } = setup(t, digestDef(SOURCES.filter((entry) => entry.kind === "forecast")));
+  await runNow(deps, def, new Tally());
+  const sentAt = ledger.snapshots(OWNER, "k", "1970-01-01T00:00:00Z")[0]!;
+  const memory = ChatMemory.ram();
+  const at = MORNING.getTime() + 3_600_000;
+  memory.record(OWNER, { snapshot: 9999, digest: true, userMessage: 400, replyMessage: 401, user: "what about the other digest?", reply: "Gone digest facts.", at });
+  memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 500, replyMessage: 501, user: "is it raining?", reply: "Rain this afternoon.", at });
+  const named = select(memory, ledger, "k", { chatId: OWNER, messageId: 600, replyTo: undefined, text: "what was in the morning digest?", now: at + 60_000 });
+  assert.ok("snapshots" in named);
+  const text = render(named);
+  assert.match(text, /Rain this afternoon/);
+  assert.doesNotMatch(text, /Gone digest facts/);
+  const plainAsk = select(memory, ledger, "k", { chatId: OWNER, messageId: 601, replyTo: undefined, text: "what is a good book?", now: at + 60_000 });
+  assert.ok("snapshots" in plainAsk);
+  assert.doesNotMatch(render(plainAsk), /Rain this afternoon|Gone digest facts/);
 });
