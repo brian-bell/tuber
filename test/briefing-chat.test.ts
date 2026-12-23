@@ -147,7 +147,7 @@ test("a yes that is forwarded or typed before the question changes nothing, and 
 
   // A yes numbered before the question was sent is refused: it was typed first.
   const gate = new ChangeGate();
-  gate.ask("Q", [], async () => "applied");
+  await gate.ask("Q", [], { kind: "run", name: "rust" });
   gate.asked(50);
   assert.match((await gate.answer("yes", 49, true))!, /came before/);
   void bot;
@@ -157,7 +157,7 @@ test("a yes that is forwarded or typed before the question changes nothing, and 
 test("a question that is not answered within ten minutes does not apply", async () => {
   let now = 0;
   const gate = new ChangeGate(() => now);
-  gate.ask("Q", [], async () => "applied");
+  await gate.ask("Q", [], { kind: "run", name: "rust" });
   gate.asked(1);
   now = 10 * 60_000 + 1;
 
