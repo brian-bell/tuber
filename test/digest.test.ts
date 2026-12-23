@@ -322,6 +322,19 @@ test("a time or number that is in no cited item is not grounded", () => {
   assert.equal(grounded("Dentist is on 12/23/2026.", [item], "2026-12-23"), true);
 });
 
+// Intent: a time or number the model writes belongs to the event it sits beside, and a date is one whole token of a cited title.
+test("a lead gives each time to the event that has it, and a numeric date matches a whole token of a title", () => {
+  const vet = { title: "Vet visit", allDay: false, start: new Date("2026-12-23T15:00:00Z"), end: new Date("2026-12-23T16:00:00Z"), calendar: "Primary", pending: false };
+  const dentist = { title: "Dentist", allDay: false, start: new Date("2026-12-23T21:00:00Z"), end: new Date("2026-12-23T22:00:00Z"), calendar: "Primary", pending: false };
+  const lead = (text: string, cites: number[]) => JSON.stringify({ lead: text, leadCites: cites, lines: [] });
+  assert.equal(keepWritten(lead("Dentist at 10 AM today.", [1, 2]), [vet, dentist], "2026-12-23"), undefined);
+  assert.ok(keepWritten(lead("Dentist at 4 PM today. Vet visit at 10 AM.", [1, 2]), [vet, dentist], "2026-12-23"));
+  assert.ok(keepWritten(lead("Dentist and vet visit today.", [1, 2]), [vet, dentist], "2026-12-23"));
+  const dated = { ...dentist, title: "Dentist 11/20" };
+  assert.equal(grounded("Dentist 1/2.", [dated], "2026-12-23"), false);
+  assert.equal(grounded("Dentist 11/20.", [dated], "2026-12-23"), true);
+});
+
 // Intent: whether an event fills the day is its row's to say, even where the title itself holds the word.
 test("a timed event is never called all day by a remark, whatever words its title holds", () => {
   const timed = { title: "All hands", allDay: false, start: new Date("2026-12-23T15:00:00Z"), end: new Date("2026-12-23T16:00:00Z"), calendar: "Primary", pending: false };

@@ -83,7 +83,9 @@ export function grounded(text: string, cited: CalItem[], today: string): boolean
   // A numeric date is one value too: today's own, or the same date written in a cited item, never two title numbers read apart.
   const [todayYear, todayMonth, todayDay] = today.split("-").map(Number) as [number, number, number];
   const todayForms = new Set([`${todayMonth}/${todayDay}`, `${todayMonth}/${todayDay}/${todayYear}`, `${todayMonth}/${todayDay}/${todayYear % 100}`, today]);
-  for (const date of rest.match(NUMERIC_DATE) ?? []) if (!todayForms.has(date.replace(/\/0(\d)/g, "/$1").replace(/^0(\d)/, "$1")) && !haystack.includes(date)) return false;
+  const plainDate = (date: string) => date.replace(/\/0(\d)/g, "/$1").replace(/^0(\d)/, "$1");
+  const heldDates = new Set((haystack.match(NUMERIC_DATE) ?? []).map(plainDate));
+  for (const date of rest.match(NUMERIC_DATE) ?? []) if (!todayForms.has(plainDate(date)) && !heldDates.has(plainDate(date))) return false;
   rest = rest.replace(NUMERIC_DATE, " ");
   // A year that stands apart from a date ("Dec 23 of 2025") must be this year, whatever a title says.
   for (const year of rest.match(/\b(?:19|20)\d{2}\b/g) ?? []) if (year !== today.slice(0, 4)) return false;
@@ -146,7 +148,12 @@ export function keepWritten(raw: string, items: CalItem[], today: string): Writt
   const lead = clean(output.lead);
   const leadCites = [...new Set(output.leadCites)];
   const leadItems = leadCites.map((n) => ordered[n - 1]!);
-  const leadText = lead && valid(leadCites) && grounded(lead, leadItems, today) && owned(lead, leadItems) ? lead : "";
+  // A clause that gives a time, date or count stands on one cited item alone: pooling the citations would let one event's time sit beside
+  // another's name. A clause with no such fact may use all of them.
+  const clauses = lead.replace(/\b([ap])\.m\./gi, "$1m").split(/[;!?]|\.(?=\s|$)/).map((part) => part.trim()).filter(Boolean);
+  const factual = (clause: string) => /\d|\b(?:noon|midnight)\b/i.test(clause) || (clause.match(NUMBER_WORD) ?? []).length > 0;
+  const standing = (clause: string) => factual(clause) ? leadItems.some((item) => grounded(clause, [item], today) && owned(clause, [item])) : grounded(clause, leadItems, today) && owned(clause, leadItems);
+  const leadText = lead && valid(leadCites) && grounded(lead, leadItems, today) && owned(lead, leadItems) && clauses.every(standing) ? lead : "";
   return leadText || remarks.size > 0 ? { lead: leadText, remarks } : undefined;
 }
 
