@@ -12,7 +12,7 @@ import { choose, CHOOSER_INSTRUCTIONS, CHOOSER_OUTPUT_TOKENS } from "../research
 import { chosenQuery } from "../research/query.js";
 import { errorText } from "../log.js";
 import { runLoop } from "./loop.js";
-import { poolOf, type Model, type ModelSpec } from "./providers.js";
+import { CLIENT, poolOf, type Model, type ModelSpec } from "./providers.js";
 import { loopTools, INSTRUCTIONS, toolDescriptions, type ToolHandlers, type ToolName } from "./tools.js";
 
 export interface CheckCase {
@@ -262,7 +262,7 @@ export const CHOOSER_CASES: { message: string; previous?: string; look: boolean 
 ];
 const LINK_PICK_PROMPT = "Question: where is historical uptime?\n[S1] GitHub Status\nS1.1: All Systems Operational.\nLinks:\nL1: View historical uptime.\nL2: Contact support.";
 
-export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CHAT_INSTRUCTIONS, route: string = ROUTE_POLICY): string {
+export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CHAT_INSTRUCTIONS, route: string = ROUTE_POLICY, client: unknown = CLIENT): string {
   return createHash("sha256")
     // The chat route's words are part of the set: a model answers chat only once it has passed under them.
     .update(
@@ -272,6 +272,8 @@ export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CH
         chat,
         webChat: [CHAT_WEB_INSTRUCTIONS, CHAT_UNSEARCHED_INSTRUCTIONS],
         tools: toolDescriptions(),
+        // A pass recorded through another client proves nothing about a streamed reply through this one.
+        client,
         route: { rules: route, cases: ROUTE_CASES, query: QUERY_POLICY, chooser: CHOOSER_INSTRUCTIONS, chooserTokens: CHOOSER_OUTPUT_TOKENS, choices: CHOOSER_CASES, linkPick: LINK_PICK_PROMPT },
         talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
         // The reader that may see fetched public text, its cases and the evidence it is given.

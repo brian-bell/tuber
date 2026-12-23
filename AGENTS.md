@@ -153,8 +153,8 @@ together.
 Each test file names the rule it tests. `test/fakes.ts` stands in for
 reading-lite, Telegram and Gmail; keep its behaviour matching theirs. `test/models.ts` stands in for a model through pi's faux provider and for the gateway through a fetch that answers a recorded stream (`test/gateway.ts`); keep both matching what pi's client sends and reads.
 
-A change to the check cases, the instructions or a tool definition changes the
-check set's version, so every model must pass it again.
+A change to the check cases, the instructions, a tool definition or the client that
+carries a request changes the check set's version, so every model must pass it again.
 
 Change the skill runner (`src/skills/host.ts`, `src/skills/sandbox.ts`) or
 `deploy/systemd/tuber-skill*` and also run `npm run check:skill-unit`. It is not

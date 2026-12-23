@@ -15,6 +15,7 @@ import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { Ledger, SNAPSHOT_KEEP } from "../src/ledger.js";
 import { renderBriefing, renderList } from "../src/briefings/render.js";
+import { CLIENT } from "../src/model/providers.js";
 import { CHECK_CASES, checkKey, checkResult, suiteVersion } from "../src/model/checks.js";
 import { parseSpec } from "../src/model/providers.js";
 import type { ModelSpec } from "../src/model/providers.js";
@@ -555,6 +556,8 @@ test("the check set is versioned by the chat instructions, the routing policy an
   assert.notEqual(suiteVersion(CHECK_CASES, ""), now);
   assert.notEqual(suiteVersion(CHECK_CASES, CHAT_INSTRUCTIONS, ROUTE_POLICY.replace("asksToLookUp", "asksToLookUpAnything")), now);
   assert.notEqual(suiteVersion(CHECK_CASES.slice(1)), now);
+  assert.notEqual(suiteVersion(CHECK_CASES, CHAT_INSTRUCTIONS, ROUTE_POLICY, { ...CLIENT, streamed: false }), now);
+  assert.notEqual(suiteVersion(CHECK_CASES, CHAT_INSTRUCTIONS, ROUTE_POLICY, { ...CLIENT, compat: { ...CLIENT.compat, maxTokensField: "max_completion_tokens" } }), now);
   assert.equal(suiteVersion(), now);
 });
 
