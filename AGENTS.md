@@ -57,10 +57,10 @@ the tests; `npm run build` only builds.
   so the previous release reads the row. A source is saved
   only when it is an https address on a public host that answers with dated items, a Brave search address, saved as its words
   without a search, or one of the morning digest's three kinds, each an
-  address that code maps to a JSON service and never opens as a page: a Google calendar (`calendar.google.com/calendar/embed?src=<id>`, with an
+  address that code maps to a service or a team name and never opens as a page: a Google calendar (`calendar.google.com/calendar/embed?src=<id>`, with an
   optional `title=` naming the calendar to read when the id stops resolving), an NWS point forecast (`forecast.weather.gov/MapClick.php?lat=&lon=`)
-  and a team (an ESPN team page, read from `api-web.nhle.com` for the NHL, `statsapi.mlb.com` for MLB and ESPN's schedule JSON for the NFL, the NBA
-  and soccer). A routine whose sources are all of these kinds sends the digest below; one that mixes them with the others is refused.
+  and a team (an ESPN team page, used only to check the team exists on ESPN's team service and to save its name, which the Sports search is written
+  with). A routine whose sources are all of these kinds sends the digest below; one that mixes them with the others is refused.
   Lookups (`latest_version`, `release_notes`, `advisories`) are answered as code
   wrote them; the tool route's model sees only identifiers, titles, versions, dates and links.
 - yt-dlp, Deno and ffmpeg run with no token or key in their environment.
@@ -123,8 +123,15 @@ the tests; `npm run build` only builds.
   `saved`; no captions or a failure that may pass keep it there.
 - A model asked about an email sees its sender and subject, nothing else.
 - The morning digest is one plain message with Calendar, Weather and Sports in that order, sent every run, light days included, with no link and no
-  list of sources. Code writes Weather and Sports, the headings and the order: the forecast from the National Weather Service's JSON, sunset and moon
-  phase computed in code, and the games from the leagues' schedule JSON, with no search and no model. The Calendar part is written by the briefings'
+  list of sources. Code writes Weather, the headings and the order: the forecast from the National Weather Service's JSON, and sunset and moon
+  phase computed in code. The Sports part is looked up on the web at the digest's time, only with `TUBER_SEARCH=on`, a Brave key and a usable model, never in a
+  paid trial: for each team two searches, one for yesterday's final and one for today's game, with words code writes from the team's name and the date (never
+  anything the owner typed), at most 2 a team and 10 a morning, taken from the routines' share of 300 of the month's 900 searches and refused when it is spent.
+  The browser service opens at most two public pages for each search, one team after another and only while the browser service is free of a question or
+  another routine's run, a tool-free reader sees at most 8 KiB of passages for one lookup, and code keeps a statement only when every figure, score and time
+  in it stands in a passage it cites, with no address in it and none written for the message. The words of a kept statement are what is sent; nothing the
+  reader said is kept except them. A team nothing was found for is left out as if it were off, so "Nobody plays." can be a miss; one whose search, page or
+  reader failed is named as unconfirmed, and a spent share or a search that cannot run is said in one line, and the rest of the digest goes out. The Calendar part is written by the briefings'
   writer (never in a trial, and only once its check passed) from calendar items alone, and a model writing it sees each event's title, its times, its
   calendar's title and the owner's own pending answer, nothing else: never a description, a location, a guest, a link or an attachment. It returns an
   opening line and lines citing item numbers, and code keeps a line only when every time and number in it stands in a cited item, with every address

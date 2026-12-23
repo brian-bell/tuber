@@ -125,14 +125,14 @@ feeds that replace it are used.
 
 A routine whose sources are all of the digest's three kinds sends a morning digest instead of a briefing: one plain
 message, every time it goes out (weekends and light days included), with **Calendar**, **Weather** and **Sports**
-in that order, no links and no list of sources. You paste each source as an address and Tuber maps it to a JSON
-service; none is opened as a page, and a routine cannot mix these with feed or page sources.
+in that order, no links and no list of sources. You paste each source as an address and Tuber maps it to a service or
+a team name; none is opened as a page, and a routine cannot mix these with feed or page sources.
 
 | Source | Address | Read from |
 | --- | --- | --- |
 | A Google calendar | `https://calendar.google.com/calendar/embed?src=<calendar id>` and, optionally, `&title=<its name>` | the Calendar API, with your Google sign-in. If the id stops resolving, the one calendar with that title is read instead, and the digest says so |
 | A forecast | `https://forecast.weather.gov/MapClick.php?lat=40.6848&lon=-80.107` | api.weather.gov |
-| A team | an ESPN team page, such as `https://www.espn.com/nhl/team/_/name/pit/pittsburgh-penguins` or `https://www.espn.com/soccer/team/_/id/363/chelsea` | the NHL (`api-web.nhle.com`) and MLB (`statsapi.mlb.com`) for their local channels; ESPN's schedule JSON for the NFL, the NBA and soccer |
+| A team | an ESPN team page, such as `https://www.espn.com/nhl/team/_/name/pit/pittsburgh-penguins` or `https://www.espn.com/soccer/team/_/id/363/chelsea` | ESPN's team service, to check the team and save its name; the games are then searched for on the web, below |
 
 - **Calendar** is today's events (New York time) from every calendar listed. Each item holds only a title, its times
   or all-day, the calendar's title and whether your own answer is still pending; never a description, a location, a
@@ -144,9 +144,15 @@ service; none is opened as a page, and a routine cannot mix these with feed or p
 - **Weather** is the National Weather Service's forecast for the point: conditions, high and low, rain or snow at 30%
   or more (with the hours at 50% or more), wind at 20 mph or gusts at 30 mph, then sunset and the moon, which Tuber
   computes itself. A forecast that cannot be read is said in one line and the sunset and moon stay.
-- **Sports** is yesterday's finals (games that started on yesterday's New York date, with the score and home or away)
-  and today's games (opponent, home or away, start time in ET and TV, national first, then the team's own channel).
-  Teams that are off are left out, and with no game at all it says "Nobody plays." Nothing is searched.
+- **Sports** is yesterday's finals (score, opponent and home or away) and today's games (opponent, home or away,
+  start time in ET and TV), looked up on the web with Brave search: two searches for each team, one for yesterday and one
+  for today, so five teams spend 10 a morning, which is all of the routines' 300 searches in 30 days. It needs
+  `TUBER_SEARCH=on` with a Brave key and a usable model, never in a paid trial; otherwise it says why in one line.
+  Tuber opens at most two public pages for each search, only through the browser service, and a tool-free model reads short
+  passages of them; code keeps a statement only when every score and time in it stands in the passages it cites, and
+  the message has no links. Teams that are off are left out, and with no game at all it says "Nobody plays." A game the
+  search did not find is a game missed, so that line can be wrong; a team whose search or pages failed is named as
+  unconfirmed.
 
 A part that cannot be read says so in one line and the rest goes out. Without the calendar permission the Calendar part
 says to sign in to Google again with setup. The log, the status record and the reply index keep how many events there

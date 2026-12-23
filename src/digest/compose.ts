@@ -1,4 +1,4 @@
-// The morning digest: one plain message of up to three parts, in order: Calendar, Weather, Sports. Code writes Weather and Sports, the
+// The morning digest: one plain message of up to three parts, in order: Calendar, Weather, Sports. Code writes Weather, and the Sports lines come from checked web statements; code writes the
 // headings and the order. A model, when one is ready, writes only the Calendar part and an opening line, and code keeps a line of it only
 // when it cites calendar items and every time and number in it stands in a cited item. Without a model, or when nothing it wrote is
 // kept, code's own calendar lines go out. The message has no link and no list of sources, and it is sent whatever the day holds.
@@ -8,7 +8,7 @@ import type { BriefingDef, SourceDef } from "../briefings/types.js";
 import { parseDigestOutput, withoutAddresses, type Write } from "../briefings/writer.js";
 import { calendarLines, clockOf, markLines, overlaps, readCalendar, sorted, timesOf, type CalendarRead, type CalendarReader, type CalItem } from "./calendar.js";
 import { teamOf } from "./sources.js";
-import { sportsPart, type Team } from "./teams.js";
+import { sportsPart, type SportsWeb } from "./sports.js";
 import { weatherPart } from "./weather.js";
 import { GoogleError } from "../google.js";
 
@@ -18,6 +18,8 @@ export interface DigestDeps {
   fetch: typeof fetch;
   google: CalendarReader | undefined;
   writer: { write: Write } | { unavailable: string };
+  // How the games may be searched for, or why they may not.
+  sports: { web: SportsWeb } | { unavailable: string };
   now: () => Date;
 }
 
@@ -165,7 +167,7 @@ export async function composeDigest(def: BriefingDef, deps: DigestDeps): Promise
     forecast
       ? weatherPart({ lat: Number(forecast.params?.lat), lon: Number(forecast.params?.lon) }, deps.fetch, now)
       : undefined,
-    teams.length ? sportsPart(teams as Team[], deps.fetch, now) : undefined,
+    teams.length ? sportsPart(teams, "web" in deps.sports ? deps.sports.web : undefined, "unavailable" in deps.sports ? deps.sports.unavailable : undefined, now) : undefined,
   ]);
   const sections = [
     ...(calendar ? [{ name: "Calendar", lines: calendar.lines }] : []),

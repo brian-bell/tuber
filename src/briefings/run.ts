@@ -13,7 +13,7 @@ import { Deferred, holdingService } from "./admission.js";
 import { openPage } from "../research/pages.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
 import type { SearchDeps } from "./readers.js";
-import { webStep, type RoutineWeb } from "./web.js";
+import { routineReserve, webStep, type RoutineWeb } from "./web.js";
 import { escapeHtml, renderBriefing, renderList, renderLookup, renderPlain, type Cited, type Rendered } from "./render.js";
 import { addDays, etLong, etParts, etShort, OPENS_BEFORE_MIN, parseClock, scheduledOn } from "./time.js";
 import type { BriefingDef, BriefingSlot } from "./types.js";
@@ -152,7 +152,12 @@ const TITLE_CHARS = 160;
 // A morning digest: one plain message, sent every run. What is kept of it names no event: the log says how many there were, and chat
 // recall keeps only the weather and sports lines code wrote.
 async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
-  const digest = await composeDigest(def, { fetch: deps.read.fetch, google: deps.google, writer: deps.writer, now: deps.now });
+  const lookup = deps.web?.lookup;
+  const sports = deps.web?.searchBlocked || !lookup?.read ? { unavailable: deps.web?.searchBlocked ?? (lookup ? "pages are not read on this install" : "search is not set up here") } : { web: { ...lookup, reserve: routineReserve(deps.ledger, () => deps.now().getTime()), now: () => deps.now().getTime() } };
+  const needsBrowser = "web" in sports && def.sources.some((source) => source.kind === "team");
+  const compose = () => composeDigest(def, { fetch: deps.read.fetch, google: deps.google, writer: deps.writer, sports, now: deps.now });
+  // A question or another routine using the browser leaves this run for the next poll, as for a routine's web run.
+  const digest = needsBrowser ? await holdingService(deps.ledger, "browser", () => deps.now().getTime(), compose) : await compose();
   const lead = `${digest.events} event${digest.events === 1 ? "" : "s"} on ${digest.calendars} calendar${digest.calendars === 1 ? "" : "s"}`;
   const lines = [...(digest.parts.weather ?? []).map((line) => `Weather: ${line}`), ...(digest.parts.sports ?? []).map((line) => `Sports: ${line}`)];
   return {

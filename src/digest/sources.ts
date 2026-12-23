@@ -1,7 +1,7 @@
-// The three source kinds of a morning digest. Each is an address the owner pastes that code maps to a JSON service: the address is
+// The three source kinds of a morning digest. Each is an address the owner pastes that code maps to a service or a team name: the address is
 // parsed and never opened as a page, and nothing on it can be read as an instruction.
 import { gridOf, ForecastError } from "./weather.js";
-import { ESPN_PATH, type League, type Team } from "./teams.js";
+import type { League, Team } from "./sports.js";
 import { findCalendar, type CalendarReader } from "./calendar.js";
 import { GoogleError } from "../google.js";
 import { USER_AGENT } from "../sources/web.js";
@@ -76,8 +76,6 @@ export interface DigestProbeDeps {
   google?: CalendarReader | undefined;
 }
 
-const NHL_CODES: Record<string, string> = { TB: "TBL", NJ: "NJD", LA: "LAK", SJ: "SJS" };
-
 async function json(url: string, send: typeof fetch): Promise<unknown> {
   try {
     const res = await send(url, { headers: { "user-agent": USER_AGENT, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
@@ -110,30 +108,16 @@ export async function probeDigest(parsed: Parsed, deps: DigestProbeDeps): Promis
     return { label: "Forecast", kind: "forecast", url: parsed.url, official: false, params: parsed.params };
   }
   const league = parsed.params.league as League;
-  const path = league === "nhl" ? "hockey/nhl" : league === "mlb" ? "baseball/mlb" : ESPN_PATH[league];
-  const body = (await json(`https://site.api.espn.com/apis/site/v2/sports/${path}/teams/${encodeURIComponent(parsed.params.key!)}`, deps.fetch)) as { team?: { id?: string; abbreviation?: string; displayName?: string; name?: string; shortDisplayName?: string } };
+  const path = league === "nhl" ? "hockey/nhl" : league === "mlb" ? "baseball/mlb" : league === "nfl" ? "football/nfl" : league === "nba" ? "basketball/nba" : "soccer/all";
+  const body = (await json(`https://site.api.espn.com/apis/site/v2/sports/${path}/teams/${encodeURIComponent(parsed.params.key!)}`, deps.fetch)) as { team?: { id?: string; displayName?: string; name?: string; shortDisplayName?: string } };
   const team = body.team;
   if (!team?.id || !team.displayName) throw new DigestSourceError("ESPN has no such team");
-  const params: Record<string, string> = { league, espn: team.id, name: team.name ?? team.shortDisplayName ?? team.displayName };
-  if (league === "nhl") {
-    const abbr = (team.abbreviation ?? parsed.params.key!).toUpperCase();
-    const code = NHL_CODES[abbr] ?? abbr;
-    await json(`https://api-web.nhle.com/v1/club-schedule/${code}/week/now`, deps.fetch).catch(() => {
-      throw new DigestSourceError("the NHL's schedule has no such team");
-    });
-    params.nhl = code;
-  }
-  if (league === "mlb") {
-    const list = (await json("https://statsapi.mlb.com/api/v1/teams?sportId=1", deps.fetch)) as { teams?: { id?: number; name?: string }[] };
-    const found = list.teams?.find((entry) => entry.name === team.displayName);
-    if (!found?.id) throw new DigestSourceError("MLB's schedule has no such team");
-    params.mlb = String(found.id);
-  }
+  const params: Record<string, string> = { league, espn: team.id, name: team.name ?? team.shortDisplayName ?? team.displayName, full: team.displayName };
   return { label: team.displayName, kind: "team", url: parsed.url, official: false, params };
 }
 
 export function teamOf(source: SourceDef): Team | undefined {
   const p = source.params ?? {};
   if (source.kind !== "team" || !p.league || !p.espn || !p.name) return undefined;
-  return { league: p.league as League, espn: p.espn, name: p.name, ...(p.nhl ? { nhl: p.nhl } : {}), ...(p.mlb ? { mlb: Number(p.mlb) } : {}) };
+  return { league: p.league as League, espn: p.espn, name: p.name, full: p.full ?? source.label };
 }
