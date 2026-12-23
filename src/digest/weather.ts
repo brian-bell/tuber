@@ -92,6 +92,17 @@ export const clockET = (at: Date): string => clockFormat.format(at).replace(/\u2
 const hourFormat = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric" });
 const hourET = (at: Date): string => hourFormat.format(at).replace(/\u202f/g, " ");
 
+// Hours that run on into each other are one span: 1 PM to 3 PM and 7 PM to 9 PM stay two.
+function spansOf(hours: { start: Date; end: Date }[]): string {
+  const spans: { start: Date; end: Date }[] = [];
+  for (const hour of hours) {
+    const last = spans.at(-1);
+    if (last && last.end.getTime() === hour.start.getTime()) last.end = hour.end;
+    else spans.push({ start: hour.start, end: hour.end });
+  }
+  return spans.length ? ` ${spans.map((span) => `from ${hourET(span.start)} to ${hourET(span.end)}`).join(" and ")}` : "";
+}
+
 const lower = (text: string): string => (text ? text.charAt(0).toLowerCase() + text.slice(1) : text);
 
 // "13 to 17 mph" and "gusts as high as 33 mph": the strongest sustained and gust speeds the periods give.
@@ -120,13 +131,17 @@ export function forecastLines(forecast: Forecast): string[] {
   ].filter(Boolean);
   const lines = [`${first.join(", ")}.`];
   const periods = [day, night].filter((period): period is Period => period !== undefined);
-  const chance = Math.max(0, ...periods.map((period) => period.probabilityOfPrecipitation?.value ?? 0));
-  const text = periods.map((period) => `${period.shortForecast ?? ""} ${period.detailedForecast ?? ""}`).join(" ");
-  const kind = /snow|flurr/i.test(text) ? "Snow" : /sleet|freezing rain|wintry/i.test(text) ? "Wintry mix" : "Rain";
+  const kindOf = (period: Period) => {
+    const text = `${period.shortForecast ?? ""} ${period.detailedForecast ?? ""}`;
+    return /snow|flurr/i.test(text) ? "Snow" : /sleet|freezing rain|wintry/i.test(text) ? "Wintry mix" : "Rain";
+  };
   const notes: string[] = [];
-  if (chance >= RAIN_NOTABLE) {
-    const span = forecast.wet.length ? ` from ${hourET(forecast.wet[0]!.start)} to ${hourET(forecast.wet.at(-1)!.end)}` : "";
-    notes.push(`${kind} ${chance >= 70 ? "likely" : "possible"} (${chance}%)${span}`);
+  // Each period keeps its own chance and its own kind of precipitation, and only the hours inside it are given as times.
+  for (const [period, tonight] of [[day, false], [night, true]] as const) {
+    const chance = period?.probabilityOfPrecipitation?.value ?? 0;
+    if (!period || chance < RAIN_NOTABLE) continue;
+    const inside = forecast.wet.filter((hour) => hour.start.getTime() >= Date.parse(period.startTime) && hour.start.getTime() < Date.parse(period.endTime));
+    notes.push(`${kindOf(period)} ${chance >= 70 ? "likely" : "possible"} (${chance}%)${tonight ? " tonight" : ""}${spansOf(inside)}`);
   }
   const wind = windOf(periods);
   if (wind.sustained >= WIND_NOTABLE || wind.gust >= GUST_NOTABLE) {

@@ -6,7 +6,7 @@ import { errorText, log } from "../log.js";
 import { etLong, etParts, etShort } from "../briefings/time.js";
 import type { BriefingDef, SourceDef } from "../briefings/types.js";
 import { parseDigestOutput, withoutAddresses, type Write } from "../briefings/writer.js";
-import { calendarLines, clockOf, markLines, overlaps, readCalendar, sorted, timesOf, type CalendarRead, type CalendarReader, type CalItem } from "./calendar.js";
+import { calendarLines, clockOf, markLines, overlaps, readCalendar, sorted, timesOf, unlinked, type CalendarRead, type CalendarReader, type CalItem } from "./calendar.js";
 import { teamOf } from "./sources.js";
 import { sportsPart, type SportsWeb } from "./sports.js";
 import { weatherPart } from "./weather.js";
@@ -20,13 +20,18 @@ export interface DigestDeps {
   writer: { write: Write } | { unavailable: string };
   // How the games may be searched for, or why they may not.
   sports: { web: SportsWeb } | { unavailable: string };
+  // Holds the public browser for the Sports part alone; absent where nothing else shares it.
+  hold?: <T>(run: () => Promise<T>) => Promise<T>;
   now: () => Date;
 }
 
 export interface Digest {
   // The whole message, as plain text.
   text: string;
-  parts: { calendar?: string[]; weather?: string[]; sports?: string[] };
+  // The lines each part sent, never lines left out to fit the message.
+  parts: { calendar: string[]; weather: string[]; sports: string[] };
+  // The public pages the sent Sports rows stand on, for a reply that asks where one came from; never in the message.
+  citations: { text: string; urls: string[] }[];
   // How many events the calendars held and how many calendars were read, never what the events were called.
   events: number;
   calendars: number;
@@ -37,28 +42,31 @@ export interface Digest {
 
 const MONTH_DAY = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}\b/gi;
 const CLOCK = /\b(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?m\b\.?/gi;
+const NOON = /\b(noon|midnight)\b/gi;
 const NUMBER = /\d+(?:[.,:]\d+)*/g;
 // "one" is left out because it is ordinary prose; the rest are counts a model could invent.
 const NUMBER_WORD = /\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen|twice|thrice)\b/gi;
 
 const normalClock = (hour: string, minute: string | undefined, half: string): string => `${Number(hour)}:${minute ?? "00"} ${half.toUpperCase()}M`;
 
-// True when every time, date and number in `text` stands in the cited items (or is today's own date).
+// True when every time, date, number and spelled-out count in `text` is whole in the cited items (or is today's own date).
 export function grounded(text: string, cited: CalItem[], today: string): boolean {
   const times = new Set(cited.flatMap((item) => (item.allDay ? [] : [clockOf(item.start), clockOf(item.end)])));
   const haystack = cited.map((item) => `${item.title} ${item.calendar}`).join("\n");
   for (const match of text.matchAll(CLOCK)) if (!times.has(normalClock(match[1]!, match[2], match[3]!))) return false;
+  for (const match of text.matchAll(NOON)) if (!times.has(match[1]!.toLowerCase() === "noon" ? "12:00 PM" : "12:00 AM")) return false;
   let rest = text.replace(CLOCK, " ").replace(new RegExp(etShort(today), "g"), " ");
   rest = rest.replace(MONTH_DAY, (day) => (day === etShort(today) ? " " : day));
-  for (const number of rest.match(NUMBER) ?? []) if (!haystack.includes(number)) return false;
-  const lower = haystack.toLowerCase();
-  for (const word of rest.match(NUMBER_WORD) ?? []) if (!lower.includes(word.toLowerCase())) return false;
+  const held = new Set(haystack.match(NUMBER) ?? []);
+  for (const number of rest.match(NUMBER) ?? []) if (!held.has(number)) return false;
+  for (const word of rest.match(NUMBER_WORD) ?? []) if (!new RegExp(`\\b${word}\\b`, "i").test(haystack)) return false;
   return true;
 }
 
 export interface Written {
   lead: string;
-  lines: string[];
+  // A remark for the event it is about, shown beside code's own row for it.
+  remarks: Map<CalItem, string>;
 }
 
 export function digestPrompt(def: BriefingDef, items: CalItem[], now: Date): string {
@@ -78,20 +86,25 @@ export function digestPrompt(def: BriefingDef, items: CalItem[], now: Date): str
   ].join("\n");
 }
 
-// What the model wrote, kept only where it holds up. Undefined when nothing does.
+// What the model wrote, kept only where it holds up: the opening and each remark must cite items, and every time and number in them must
+// stand in what they cite. Undefined when nothing does.
 export function keepWritten(raw: string, items: CalItem[], today: string): Written | undefined {
   const ordered = sorted(items);
   const output = parseDigestOutput(raw);
-  const all = (text: string) => grounded(text, ordered, today);
-  const lines = output.lines.flatMap((line) => {
-    const text = withoutAddresses(line.text.replace(/\s+/g, " ").trim());
+  const valid = (cites: number[]) => cites.length > 0 && cites.every((n) => Number.isInteger(n) && n >= 1 && n <= ordered.length);
+  const clean = (text: string) => withoutAddresses(text.replace(/\s+/g, " ").trim());
+  const remarks = new Map<CalItem, string>();
+  for (const line of output.lines) {
+    const text = clean(line.text);
     const cites = [...new Set(line.cites)];
-    if (!text || cites.length === 0 || cites.some((n) => !Number.isInteger(n) || n < 1 || n > ordered.length)) return [];
-    return grounded(text, cites.map((n) => ordered[n - 1]!), today) ? [text] : [];
-  });
-  const lead = withoutAddresses(output.lead.replace(/\s+/g, " ").trim());
-  const leadText = lead && all(lead) ? lead : "";
-  return lines.length > 0 ? { lead: leadText, lines } : undefined;
+    if (!text || cites.length !== 1 || !valid(cites)) continue;
+    const item = ordered[cites[0]! - 1]!;
+    if (!remarks.has(item) && grounded(text, [item], today)) remarks.set(item, text);
+  }
+  const lead = clean(output.lead);
+  const leadCites = [...new Set(output.leadCites)];
+  const leadText = lead && valid(leadCites) && grounded(lead, leadCites.map((n) => ordered[n - 1]!), today) ? lead : "";
+  return leadText || remarks.size > 0 ? { lead: leadText, remarks } : undefined;
 }
 
 const reasonOf = (err: unknown): string =>
@@ -117,7 +130,7 @@ async function calendarPart(def: BriefingDef, deps: DigestDeps, now: Date): Prom
       reads.push(await readCalendar(deps.google, { id: source.params?.calendarId ?? "", title: source.params?.title, label: source.label }, now));
     } catch (err) {
       log(`the ${def.name} digest could not read a calendar: ${errorText(err)}`);
-      failed.push(`I could not read the ${source.label} calendar (${reasonOf(err)}).`);
+      failed.push(`I could not read the ${unlinked(source.label) || "calendar"} calendar (${reasonOf(err)}).`);
     }
   }
   const items = reads.flatMap((read) => read.items);
@@ -130,7 +143,7 @@ async function calendarPart(def: BriefingDef, deps: DigestDeps, now: Date): Prom
   if ("unavailable" in deps.writer) return { ...base, lines: own(), opening: "", written: false, note: deps.writer.unavailable };
   try {
     const kept = keepWritten(await deps.writer.write(digestPrompt(def, items, now), "digest"), items, etParts(now).date);
-    if (kept) return { ...base, lines: [...kept.lines.map((line) => `• ${line}`), ...tail], opening: kept.lead, written: true };
+    if (kept) return { ...base, lines: [...calendarLines(items, reads.length > 1, kept.remarks), ...tail], opening: kept.lead, written: true };
     return { ...base, lines: own(), opening: "", written: false, note: "nothing the model wrote could be checked against the calendar" };
   } catch (err) {
     log(`the ${def.name} digest writer failed: ${errorText(err)}`);
@@ -140,44 +153,74 @@ async function calendarPart(def: BriefingDef, deps: DigestDeps, now: Date): Prom
 
 const heading = (def: BriefingDef, now: Date): string => `${def.title} — ${etLong(etParts(now).date)}`;
 
-// The message, shortened from the end of the calendar and sports lists until it fits one Telegram message.
-function assemble(head: string, opening: string, sections: { name: string; lines: string[] }[]): string {
-  const build = (cut: number): string => {
-    const body = sections.map((section) => {
-      const room = section.lines.length - (cut > 0 && section.name !== "Weather" ? Math.min(cut, Math.max(0, section.lines.length - 2)) : 0);
-      const lines = section.lines.slice(0, room);
-      const left = section.lines.length - lines.length;
-      return [section.name, ...lines, ...(left > 0 ? [`…and ${left} more.`] : [])].join("\n");
-    });
-    return [head, ...(opening ? ["", opening] : []), ...body.flatMap((part) => ["", part])].join("\n");
-  };
-  let cut = 0;
-  let text = build(cut);
-  while (text.length > DIGEST_LIMIT && cut < 200) text = build(++cut);
-  return text;
+const NO_PART = {
+  Calendar: "No calendar is set up for this digest.",
+  Weather: "No forecast is set up for this digest.",
+  Sports: "No teams are set up for this digest.",
+} as const;
+
+interface Section {
+  name: keyof typeof NO_PART;
+  lines: string[];
+  // Whether a line may be left out to fit; notices (overlaps, answers waiting, failures) never are, until nothing else is left.
+  row: (line: string) => boolean;
 }
+
+const NOTICE = 240;
+
+// One message of at most DIGEST_LIMIT characters. It leaves out rows from the end of whichever of Calendar and Sports holds most, then
+// the opening, then shortens notices; the headings and every notice stay for as long as they can. `shown` is what was kept, so nothing
+// left out is indexed for a reply.
+function fit(head: string, opening: string, sections: Section[]): { text: string; shown: Record<string, string[]> } {
+  const kept = sections.map((section) => ({ ...section, lines: section.lines.length ? [...section.lines] : [NO_PART[section.name]], left: 0 }));
+  let lead = opening;
+  const build = (): string =>
+    [head, ...(lead ? ["", lead] : []), ...kept.flatMap((part) => ["", [part.name, ...part.lines, ...(part.left > 0 ? [`…and ${part.left} more.`] : [])].join("\n")])].join("\n");
+  const rowsOf = (part: (typeof kept)[number]) => part.lines.filter(part.row).length;
+  // A heading such as "Yesterday:" with no row under it goes with its rows.
+  const tidy = (part: (typeof kept)[number]) => {
+    part.lines = part.lines.filter((line, at) => !(part.name === "Sports" && line.endsWith(":") && !part.row(part.lines[at + 1] ?? "")));
+  };
+  let text = build();
+  while (text.length > DIGEST_LIMIT) {
+    const room = kept.filter((part) => part.name !== "Weather" && rowsOf(part) > 0).sort((x, y) => rowsOf(y) - rowsOf(x))[0];
+    if (room) {
+      room.lines.splice(room.lines.map(room.row).lastIndexOf(true), 1);
+      room.left += 1;
+      tidy(room);
+    } else if (lead) lead = "";
+    else if (kept.some((part) => part.lines.some((line) => line.length > NOTICE))) {
+      for (const part of kept) part.lines = part.lines.map((line) => (line.length > NOTICE ? `${line.slice(0, NOTICE - 1)}…` : line));
+    } else break;
+    text = build();
+  }
+  if (text.length > DIGEST_LIMIT) text = text.slice(0, DIGEST_LIMIT - 1) + "…";
+  return { text, shown: Object.fromEntries(kept.map((part) => [part.name, part.lines.filter((line, at) => !(part.lines.length === 1 && at === 0 && line === NO_PART[part.name]) )])) };
+}
+
 
 export async function composeDigest(def: BriefingDef, deps: DigestDeps): Promise<Digest> {
   const now = deps.now();
   const hasCalendar = sources(def, "calendar").length > 0;
   const forecast = sources(def, "forecast")[0];
   const teams = sources(def, "team").flatMap((source) => teamOf(source) ?? []);
+  const web = "web" in deps.sports ? deps.sports.web : undefined;
+  const why = "unavailable" in deps.sports ? deps.sports.unavailable : undefined;
+  const lookUp = () => sportsPart(teams, web, why, now);
   const [calendar, weather, sports] = await Promise.all([
     hasCalendar ? calendarPart(def, deps, now) : undefined,
-    forecast
-      ? weatherPart({ lat: Number(forecast.params?.lat), lon: Number(forecast.params?.lon) }, deps.fetch, now)
-      : undefined,
-    teams.length ? sportsPart(teams, "web" in deps.sports ? deps.sports.web : undefined, "unavailable" in deps.sports ? deps.sports.unavailable : undefined, now) : undefined,
+    forecast ? weatherPart({ lat: Number(forecast.params?.lat), lon: Number(forecast.params?.lon) }, deps.fetch, now) : undefined,
+    teams.length ? (web && deps.hold ? deps.hold(lookUp) : lookUp()) : undefined,
   ]);
-  const sections = [
-    ...(calendar ? [{ name: "Calendar", lines: calendar.lines }] : []),
-    ...(weather ? [{ name: "Weather", lines: weather.lines }] : []),
-    ...(sports ? [{ name: "Sports", lines: sports }] : []),
-  ];
-  const opening = calendar?.opening ?? "";
+  const { text, shown } = fit(heading(def, now), calendar?.opening ?? "", [
+    { name: "Calendar", lines: calendar?.lines ?? [], row: (line) => line.startsWith("• ") },
+    { name: "Weather", lines: weather?.lines ?? [], row: () => false },
+    { name: "Sports", lines: sports?.lines ?? [], row: (line) => line.startsWith("• ") },
+  ]);
   return {
-    text: assemble(heading(def, now), opening, sections),
-    parts: { ...(calendar ? { calendar: calendar.lines } : {}), ...(weather ? { weather: weather.lines } : {}), ...(sports ? { sports } : {}) },
+    text,
+    parts: { calendar: shown.Calendar ?? [], weather: shown.Weather ?? [], sports: shown.Sports ?? [] },
+    citations: (sports?.citations ?? []).filter((cite) => (shown.Sports ?? []).includes(cite.text)),
     events: calendar?.events ?? 0,
     calendars: calendar?.calendars ?? 0,
     written: calendar?.written ?? false,

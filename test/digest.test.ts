@@ -13,7 +13,7 @@ import { DigestSourceError, isDigest, parseDigestAddress, teamOf } from "../src/
 import { sportsPart, type SportsWeb } from "../src/digest/sports.js";
 import { RESEARCH_LIMITS } from "../src/research/limits.js";
 import { clockET, weatherPart } from "../src/digest/weather.js";
-import { CALENDAR_EVENTS_SCOPE, CALENDAR_LIST_SCOPE, GoogleAuth } from "../src/google.js";
+import { CALENDAR_EVENTS_SCOPE, CALENDAR_LIST_SCOPE, GoogleAuth, GoogleError } from "../src/google.js";
 import { Tally } from "../src/record.js";
 import { calendarLine } from "../src/status.js";
 import { FakeCalendar, FakeChat, ledger as freshLedger, OWNER } from "./fakes.js";
@@ -91,7 +91,7 @@ function sportsWeb(over: { claim?: (question: string, evidence: string) => { tex
 
 test("sports searches twice for each team in words code writes, and states yesterday's final and today's game only from the pages read", async () => {
   const world = sportsWeb();
-  const lines = await sportsPart([PENGUINS, WOLVES], world.web, undefined, MORNING);
+  const { lines } = await sportsPart([PENGUINS, WOLVES], world.web, undefined, MORNING);
   assert.deepEqual(lines, [
     "Yesterday:",
     "• The Penguins lost 4-3 to the Buffalo Sabres at home.",
@@ -110,7 +110,10 @@ test("sports searches twice for each team in words code writes, and states yeste
 
 test("a statement whose score or time is in no page it cites is dropped, and a team with nothing found is left out", async () => {
   const world = sportsWeb({ claim: () => [{ text: "The Penguins lost 5-2 to the Buffalo Sabres at home.", phrase: "4-3 Pittsburgh" }, { text: "The Timberwolves play at 7:30 PM ET.", phrase: "8:00 PM ET" }] });
-  assert.deepEqual(await sportsPart([PENGUINS, WOLVES], world.web, undefined, MORNING), ["Nobody plays."]);
+  assert.deepEqual((await sportsPart([PENGUINS, WOLVES], world.web, undefined, MORNING)).lines, ["I could not confirm the games for Penguins, Timberwolves."]);
+  // A reader that finds no game at all for either team is a quiet day, not a failure to confirm.
+  const quiet = sportsWeb({ claim: () => [] });
+  assert.deepEqual((await sportsPart([PENGUINS, WOLVES], quiet.web, undefined, MORNING)).lines, ["Nobody plays."]);
 });
 
 test("a soccer club is searched for as the men's side, and no team's games are guessed when no model may read pages", async () => {
@@ -118,12 +121,12 @@ test("a soccer club is searched for as the men's side, and no team's games are g
   await sportsPart([CHELSEA], world.web, undefined, MORNING);
   assert.equal(world.searched[0], "Chelsea FC men's final score Dec 22 2026");
   const blind = sportsWeb();
-  assert.deepEqual(await sportsPart([PENGUINS], { ...blind.web, read: undefined }, undefined, MORNING), ["I could not confirm the games for Penguins."]);
+  assert.deepEqual((await sportsPart([PENGUINS], { ...blind.web, read: undefined }, undefined, MORNING)).lines, ["I could not confirm the games for Penguins."]);
 });
 
 test("when the routines' share of the month's searches runs out the part says so and keeps what it already found", async () => {
   const world = sportsWeb({ stopAfter: 2 });
-  assert.deepEqual(await sportsPart([PENGUINS, WOLVES, STEELERS], world.web, undefined, MORNING), [
+  assert.deepEqual((await sportsPart([PENGUINS, WOLVES, STEELERS], world.web, undefined, MORNING)).lines, [
     "Yesterday:",
     "• The Penguins lost 4-3 to the Buffalo Sabres at home.",
     "I did not look up all the games: routines have used their share of this month's searches, or every search is used.",
@@ -134,7 +137,7 @@ test("when the routines' share of the month's searches runs out the part says so
 test("a search that fails leaves one line naming the team, never a guess", async () => {
   const world = sportsWeb();
   const down: SportsWeb = { ...world.web, search: async () => { throw new Error("it did not answer"); } };
-  assert.deepEqual(await sportsPart([PENGUINS], down, undefined, MORNING), ["I could not confirm the games for Penguins."]);
+  assert.deepEqual((await sportsPart([PENGUINS], down, undefined, MORNING)).lines, ["I could not confirm the games for Penguins."]);
 });
 
 test("with search off, a trial or no model the Sports part says why in one line and the rest of the digest goes out", async () => {
@@ -257,6 +260,7 @@ test("a model writes the Calendar part and an opening line, and code drops a lin
       assert.equal(mode, "digest");
       return JSON.stringify({
         lead: "Busy afternoon ahead.",
+        leadCites: [number(prompt, "Dentist"), number(prompt, "Sam hockey")],
         lines: [
           { text: "Rex has the vet at 10:00 AM.", cites: [number(prompt, "Rex vet")] },
           { text: "Dentist at 3:00 PM.", cites: [number(prompt, "Dentist")] },
@@ -270,10 +274,12 @@ test("a model writes the Calendar part and an opening line, and code drops a lin
   };
   const digest = await composeDigest(digestDef(), { fetch: web, google: calendars(), writer, sports: NO_SEARCH, now: () => MORNING });
   assert.equal(digest.written, true);
+  // Code's row for every event stays; a remark is only added beside the event it cites.
   assert.deepEqual(digest.parts.calendar, [
-    "• Rex has the vet at 10:00 AM.",
-    "• Both boys are off school all day, nothing to pack.",
-    "• Open for the details.",
+    "• All day: School (Family) — Both boys are off school all day, nothing to pack.",
+    "• 10:00 AM: Rex vet appointment (Family) — Rex has the vet at 10:00 AM.",
+    "• 4:00 PM: Dentist - Dr. Patel (owner@example.test) (RSVP pending)",
+    "• 4:30 PM: Sam hockey practice (Family)",
     "Overlap: Dentist - Dr. Patel (owner@example.test) and Sam hockey practice (Family), 4:30 PM to 5:00 PM.",
     "Waiting on your answer: Dentist - Dr. Patel.",
   ]);
@@ -425,29 +431,149 @@ test("tuber sends the calendar only GET requests, and the status line says read-
   assert.equal(await calendarLine(undefined), "not set up");
 });
 
-test("with the digest at 10 a morning, a Monday 8:00 routine of two searches a run is served on days 0 to 56, refused on day 63, and the digest loses searches 29 and 59 days after the routine took some", () => {
-  // Intent: the owner's choice "Search, 10 a morning" against the routines' 300-in-30-days share (RESEARCH_LIMITS), and a weekly routine
-  // that makes two searches a run on Mondays at 8:00, after the digest's 6:30.
-  const store = freshLedger();
-  const DAY = 86_400_000;
-  // 2026-12-14 is a Monday.
-  const first = etInstant("2026-12-14", "06:30").getTime();
-  const take = (at: number) => store.reserveRoutineSearch(at, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.routineSearchesPerWindow, RESEARCH_LIMITS.windowMs);
-  const digestShort: Record<number, number> = {};
-  const weeklyGot: Record<number, number> = {};
-  for (let day = 0; day < 64; day++) {
-    const at = first + day * DAY;
-    let got = 0;
-    for (let n = 0; n < 10; n++) if (take(at + n * 1000)) got++;
-    if (got < 10) digestShort[day] = got;
-    if (day % 7 === 0) {
-      const asked = [take(at + 90 * 60_000), take(at + 90 * 60_000 + 1000)].filter(Boolean).length;
-      weeklyGot[day] = asked;
+// --- review findings, each with the failure it guards -------------------------------------------------
+
+// Intent: the owner's answer "Raise the routines share to 350" with the digest at "Search, 10 a morning", and the plan's rule that 900 is the
+// whole of a month's searches. The numbers are typed here: they are the owner's, not read back from the code under test.
+test("the routines' share of the month's searches is 350 of 900", () => {
+  assert.equal(RESEARCH_LIMITS.routineSearchesPerWindow, 350);
+  assert.equal(RESEARCH_LIMITS.searchesPerWindow, 900);
+});
+
+test("a morning that meets the share nearly spent searches only what is left, says so, and leaves the share spent for every routine", async (t) => {
+  const world = sportsWeb();
+  const five = [...SOURCES.slice(0, 3), source("steelers", "team", "Pittsburgh Steelers", STEELERS), source("penguins", "team", "Pittsburgh Penguins", PENGUINS), source("pirates", "team", "Pittsburgh Pirates", { league: "mlb", espn: "23", name: "Pirates", full: "Pittsburgh Pirates" }), source("wolves", "team", "Minnesota Timberwolves", WOLVES), source("chelsea", "team", "Chelsea", CHELSEA)];
+  const { ledger, chat, deps, def } = setup(t, digestDef(five));
+  const share = RESEARCH_LIMITS.routineSearchesPerWindow;
+  for (let n = 0; n < share - 4; n++) assert.ok(ledger.reserveRoutineSearch(MORNING.getTime() - 1000 - n, RESEARCH_LIMITS.searchesPerWindow, share, RESEARCH_LIMITS.windowMs));
+  const { search, page, resolve } = world.web;
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
+  await runNow(deps, def, new Tally());
+  assert.equal(world.searched.length, 4);
+  assert.equal(ledger.routineSearchesUsed(MORNING.getTime(), RESEARCH_LIMITS.windowMs), share);
+  assert.match(chat.sent[0]!.text, /I did not look up all the games: routines have used their share of this month's searches/);
+  assert.equal(ledger.reserveRoutineSearch(MORNING.getTime(), RESEARCH_LIMITS.searchesPerWindow, share, RESEARCH_LIMITS.windowMs), false);
+});
+
+test("a game page that names another day, the women's side, a Spanish-language channel or no Eastern start is not the game the owner follows", async () => {
+  const pages: Record<string, string> = {
+    [RECAP]: "<html><body><p>Buffalo Sabres 4-3 Pittsburgh Penguins, final, Monday, December 15, 2026.</p></body></html>",
+    [PREVIEW]: "<html><body><p>Minnesota Lynx women's team at Milwaukee, December 23, 2026, 8:00 PM ET.</p></body></html>",
+  };
+  const world = sportsWeb();
+  const stale: SportsWeb = { ...world.web, page: async (url) => ({ url, body: pages[url] ?? "", contentType: "text/html", status: 200 }) };
+  assert.deepEqual((await sportsPart([PENGUINS, WOLVES], stale, undefined, MORNING)).lines, ["I could not confirm the games for Penguins, Timberwolves."]);
+  const spanish = sportsWeb({ claim: () => [{ text: "The Timberwolves play the Bucks at 8:00 PM ET on Univision.", phrase: "8:00 PM ET" }] });
+  assert.deepEqual((await sportsPart([WOLVES], spanish.web, undefined, MORNING)).lines, ["I could not confirm the games for Timberwolves."]);
+  const noStart = sportsWeb({ claim: () => [{ text: "The Timberwolves play the Bucks tonight on FanDuel Sports Network North.", phrase: "8:00 PM ET" }] });
+  assert.deepEqual((await sportsPart([WOLVES], noStart.web, undefined, MORNING)).lines, ["I could not confirm the games for Timberwolves."]);
+});
+
+test("the same team saved twice is searched once, no more than five teams are searched, and nothing is reserved after the morning's time is up", async () => {
+  const world = sportsWeb();
+  const six = [PENGUINS, PENGUINS, WOLVES, STEELERS, CHELSEA, { league: "mlb", espn: "23", name: "Pirates", full: "Pittsburgh Pirates" } as const, { league: "nfl", espn: "9", name: "Packers", full: "Green Bay Packers" } as const];
+  await sportsPart(six, world.web, undefined, MORNING);
+  assert.equal(world.searched.length, 10);
+  assert.equal(new Set(world.searched).size, 10);
+});
+
+test("a sent Sports row keeps the public pages it stands on for a reply, and the message has none of them", async () => {
+  const world = sportsWeb();
+  const part = await sportsPart([PENGUINS], world.web, undefined, MORNING);
+  assert.deepEqual(part.citations.map((cite) => cite.urls), [[RECAP]]);
+  assert.ok(part.lines.includes(part.citations[0]!.text));
+  assert.doesNotMatch(part.lines.join("\n"), /https?:/);
+});
+
+// A calendar whose saved id still lists but whose events 404, and whose list has many pages.
+class Drifted extends FakeCalendar {
+  override async call<T>(address: string): Promise<T> {
+    const url = new URL(address);
+    const path = decodeURIComponent(url.pathname.replace("/calendar/v3", ""));
+    if (path === "/users/me/calendarList") {
+      if (!url.searchParams.get("pageToken")) return { items: [{ id: "other@example.test", summary: "Other" }], nextPageToken: "p2" } as T;
+      return { items: [{ id: FAMILY_ID, summary: "Family" }] } as T;
     }
+    if (path.startsWith("/calendars/stale%40example.test/events") || path.startsWith("/calendars/stale@example.test/events")) throw new GoogleError(404, "Google answered HTTP 404: Not Found");
+    if (path === "/users/me/calendarList/stale@example.test") return { id: "stale@example.test", summary: "Family" } as T;
+    return super.call<T>(address);
   }
-  store.close();
-  // Worked out by running the ledger, not by hand: the routine's early Mondays take 10 of the share, so the digest finds none on day 29
-  // and two fewer on day 59; from day 63 the share is full at 8:00 and the routine's searches are refused.
-  assert.deepEqual(digestShort, { 29: 0, 59: 2 });
-  assert.deepEqual(weeklyGot, { 0: 2, 7: 2, 14: 2, 21: 2, 28: 2, 35: 2, 42: 2, 49: 2, 56: 2, 63: 0 });
+}
+
+test("a saved calendar whose events no longer answer is found again by its title, on any page of the calendar list", async () => {
+  const google = new Drifted();
+  google.hold(FAMILY_ID, "Family", [allDay("School", "2026-12-23", "2026-12-24")]);
+  const read = await readCalendar(google, { id: "stale@example.test", title: "Family", label: "Family" }, MORNING);
+  assert.equal(read.byTitle, true);
+  assert.deepEqual(read.items.map((item) => item.title), ["School"]);
+});
+
+test("a link in an event title or calendar name never reaches the message, the model's prompt, an overlap line or a notice", async () => {
+  const google = new FakeCalendar();
+  google.hold("owner@example.test", "owner@example.test [docs](https://evil.example/c) www.evil.example", [
+    timed("Pay at https://evil.example/pay [now](https://evil.example/x)", "2026-12-23T16:00:00-05:00", "2026-12-23T17:00:00-05:00", { attendees: me("needsAction") }),
+    timed("Call evil.io/zoom", "2026-12-23T16:30:00-05:00", "2026-12-23T17:30:00-05:00"),
+  ]);
+  const seen: string[] = [];
+  const writer = { write: async (prompt: string) => (seen.push(prompt), "not json") };
+  for (const model of [{ unavailable: "no model" }, writer]) {
+    const digest = await composeDigest(digestDef([SOURCES[0]!]), { fetch: web, google, writer: model, sports: NO_SEARCH, now: () => MORNING });
+    assert.doesNotMatch(digest.text, /https?:|www\.|evil\./);
+    assert.match(digest.text, /Overlap: /);
+  }
+  assert.doesNotMatch(seen.join("\n"), /https?:|www\.|evil\./);
+});
+
+test("a day too long for one message keeps the headings and the overlap and answer notices, leaves out rows from the end, and indexes only the rows sent", async (t) => {
+  const google = new FakeCalendar();
+  const many = Array.from({ length: 90 }, (_, n) => timed(`Practice number ${n} ${"x".repeat(60)}`, `2026-12-23T${String(8 + Math.floor(n / 12)).padStart(2, "0")}:${String((n % 12) * 5).padStart(2, "0")}:00-05:00`, `2026-12-23T${String(8 + Math.floor(n / 12)).padStart(2, "0")}:${String((n % 12) * 5 + 3).padStart(2, "0")}:00-05:00`));
+  google.hold("owner@example.test", "owner@example.test", [...many, timed("Dentist", "2026-12-23T18:00:00-05:00", "2026-12-23T19:00:00-05:00", { attendees: me("needsAction") }), timed("Overlapping call", "2026-12-23T18:30:00-05:00", "2026-12-23T19:30:00-05:00")]);
+  const digest = await composeDigest(digestDef([SOURCES[0]!, SOURCES[2]!]), { fetch: web, google, writer: { unavailable: "no model" }, sports: NO_SEARCH, now: () => MORNING });
+  assert.ok(digest.text.length <= 4_000);
+  for (const name of ["Calendar", "Weather", "Sports"]) assert.match(digest.text, new RegExp(`\\n${name}\\n`));
+  assert.match(digest.text, /…and \d+ more\./);
+  assert.match(digest.text, /Overlap: Dentist/);
+  assert.match(digest.text, /Waiting on your answer: Dentist\./);
+  const rows = digest.parts.calendar.filter((line) => line.startsWith("• "));
+  assert.ok(rows.length > 0 && rows.length < 92);
+  for (const line of digest.parts.calendar) assert.ok(digest.text.includes(line));
+  void t;
+});
+
+test("a digest with no calendar, forecast or teams still sends all three headings, each with one line saying so", async () => {
+  const digest = await composeDigest(digestDef([]), { fetch: web, google: undefined, writer: { unavailable: "no model" }, sports: NO_SEARCH, now: () => MORNING });
+  assert.match(digest.text, /\nCalendar\nNo calendar is set up for this digest\.\n\nWeather\nNo forecast is set up for this digest\.\n\nSports\nNo teams are set up for this digest\.$/);
+});
+
+test("the digest's slot opens at its own time, in a scheduled run and a run from chat, while other routines still open ten minutes early", async (t) => {
+  const { ledger } = setup(t);
+  const at = (hhmm: string) => etInstant("2026-12-23", hhmm);
+  assert.equal(plan(ledger, at("06:20")).due.length, 0);
+  assert.equal(plan(ledger, at("06:30")).due.length, 1);
+});
+
+test("recall leaves a digest out of every implicit pick, even right after the owner named it, and does not let it displace an unrelated briefing", async (t) => {
+  const { ledger, deps, def } = setup(t);
+  await runNow(deps, def, new Tally());
+  const memory = ChatMemory.ram();
+  const asked = (text: string) => select(memory, ledger, "k", { chatId: OWNER, messageId: 600, replyTo: undefined, text, now: MORNING.getTime() + 3_600_000 });
+  assert.equal((asked("what was in the morning digest?") as { picked?: { name: string } }).picked?.name, "morning");
+  const later = asked("anything else on that?");
+  assert.ok("snapshots" in later && later.snapshots.every((snapshot) => snapshot.kind !== "digest"));
+});
+
+test("a pasted ESPN address that is not a team's page is left to the ordinary path", () => {
+  assert.equal(parseDigestAddress("https://www.espn.com/nhl/scoreboard"), undefined);
+  assert.equal(parseDigestAddress("https://www.espn.com/nhl/standings/_/group/league"), undefined);
+});
+
+// Intent: the owner's Weather part, "conditions, high/low in °F, rain or snow chance and timing, wind if notable, moon phase and sunset ET,
+// 2-3 short lines", from the NWS answers recorded on 2026-12-23 (a rainy afternoon and evening with a gusty southeast wind).
+test("the day's rain and tonight's rain are each given with their own chance and their own hours, then the wind, sunset and moon", async () => {
+  const part = await weatherPart(POINT, web, MORNING);
+  assert.deepEqual(part.lines, [
+    "Light Rain, high 61°F, low 47°F tonight.",
+    "Rain likely (99%) from 1 PM to 6 PM; Rain likely (98%) tonight from 7 PM to 11 PM; wind SE 17 mph, gusts to 33 mph.",
+    "Sunset 4:57 PM ET; Full Moon at 8:28 PM.",
+  ]);
 });

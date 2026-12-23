@@ -64,7 +64,7 @@ A routine with no sources may also look things up on the web at its time. If its
 "What is the weather in Boston right now?", it runs the same public lookup as a typed question: at most two searches and eight
 pages, only with `TUBER_SEARCH=on`, a Brave key and a ready model, never in a paid trial, and every statement checked against
 the pages it cites. If its prompt asks for the last 30 days, it runs the 30-day engine (when it is on and installed). Routines
-together spend at most 300 of the 900 searches allowed in 30 days, so your own questions keep the rest; the 30-day engine spends
+together spend at most 350 of the 900 searches allowed in 30 days, so your own questions keep the rest; the 30-day engine spends
 none. A run that cannot look anything up sends one line saying why. Chat comes first: while a question you typed is being looked up or researched, a routine's run that needs the same service waits for the next poll without using an attempt, and a `/routine run` then says so and does nothing. A question you type while a routine's run is using the same service (the browser for a lookup, the engine for a 30-day answer) waits for it; one that needs the other service does not wait. A web answer is one message; if it would pass Telegram's limit, whole statements are left out from the end with a line saying so, and if even the first cannot fit, a notice says nothing was sent. These runs start in the `tuber-brief` service (the timer) or in the bot (the typed `/routine run`, which runs at once and goes on beside the command queue, or "run the Go routine" in words, after your typed yes); both use the `tuber`
 account, the same environment file and the group-owned browser and engine sockets, so updating needs no `deploy/setup.sh` run. Routines are kept in the ledger, so adding or changing one needs no
 update of the repository.
@@ -138,15 +138,16 @@ a team name; none is opened as a page, and a routine cannot mix these with feed 
   or all-day, the calendar's title and whether your own answer is still pending; never a description, a location, a
   guest, a link or an attachment, and cancelled and declined events and working-location entries are left out. Code
   marks every overlap of two timed events and every answer still pending. With a ready model (never in a paid trial)
-  the writer turns the items into a short conversational part and an opening line, and code drops any line whose time
-  or number is not in the items it cites; otherwise code's own lines go out. This is the one place a model reads your
+  code lists every event itself and the writer adds an opening line and a short remark beside an event, and code drops any
+  of them whose time or number is not in the items it cites; otherwise code's own lines go out. A day too long for one
+  message loses rows from the end of Calendar or Sports, with a line saying how many, and keeps the overlap and answer notices. This is the one place a model reads your
   calendar, so event titles and times reach the gateway and the model's company. An empty day is one line.
 - **Weather** is the National Weather Service's forecast for the point: conditions, high and low, rain or snow at 30%
   or more (with the hours at 50% or more), wind at 20 mph or gusts at 30 mph, then sunset and the moon, which Tuber
   computes itself. A forecast that cannot be read is said in one line and the sunset and moon stay.
 - **Sports** is yesterday's finals (score, opponent and home or away) and today's games (opponent, home or away,
   start time in ET and TV), looked up on the web with Brave search: two searches for each team, one for yesterday and one
-  for today, so five teams spend 10 a morning, which is all of the routines' 300 searches in 30 days. It needs
+  for today, so five teams spend 10 a morning, which is 300 of the routines' 350 searches in 30 days. It needs
   `TUBER_SEARCH=on` with a Brave key and a usable model, never in a paid trial; otherwise it says why in one line.
   Tuber opens at most two public pages for each search, only through the browser service, and a tool-free model reads short
   passages of them; code keeps a statement only when every score and time in it stands in the passages it cites, and
@@ -209,7 +210,7 @@ A Brave search address, such as `https://search.brave.com/search?q=LLM+evaluatio
 its words, which get the same checks as a typed question's search words: no link, email, id, key or long
 number, and at most 12 words. Saving it searches nothing. At each run, with `TUBER_SEARCH=on`, a Brave key and
 a ready model, and never in a paid trial, code makes that one search for pages Brave first saw in the window,
-from the routines' 300 searches, and waits for the next poll while a question you typed holds the browser. It
+from the routines' 350 searches, and waits for the next poll while a question you typed holds the browser. It
 opens at most four results through the public-only browser, never a link the routine's briefings gave in the
 last 30 days, and keeps a page only when the page gives its own publication date inside the window. Brave sees
 only the saved words. When it cannot search, the briefing says so on its not-reached line and goes out from the

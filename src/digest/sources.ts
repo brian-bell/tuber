@@ -57,18 +57,11 @@ export function parseDigestAddress(raw: string): Parsed | undefined {
     if (us) return { kind: "team", url: url.toString(), params: { league: us[1]!.toLowerCase(), key: us[2]!.toLowerCase() } };
     const soccer = /^\/soccer\/(?:team|club)\/_\/id\/(\d+)(?:\/|$)/i.exec(url.pathname);
     if (soccer) return { kind: "team", url: url.toString(), params: { league: "soccer", key: soccer[1]! } };
-    throw new DigestSourceError("that ESPN address is not a team page for the NFL, NBA, NHL, MLB or a soccer club");
+    // Any other ESPN address, a feed for one, goes the ordinary way.
+    return undefined;
   }
   return undefined;
 }
-
-export const isDigestAddress = (raw: string): boolean => {
-  try {
-    return parseDigestAddress(raw) !== undefined;
-  } catch {
-    return true;
-  }
-};
 
 export interface DigestProbeDeps {
   fetch: typeof fetch;

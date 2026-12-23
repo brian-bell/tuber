@@ -56,6 +56,9 @@ export interface Plan {
   missed: Due[];
 }
 
+// A morning digest is served from its own time: it reads the weather and the games as of that morning, so its slot does not open early.
+const opensAt = (def: BriefingDef): number => parseClock(def.time) - (isDigest(def) ? 0 : OPENS_BEFORE_MIN);
+
 export function plan(ledger: Ledger, now: Date): Plan {
   const today = etParts(now);
   const seeded = ledger.setting("briefings_seeded") ?? today.date;
@@ -63,7 +66,7 @@ export function plan(ledger: Ledger, now: Date): Plan {
   const missed: Due[] = [];
   for (const def of ledger.briefings()) {
     if (!def.enabled) continue;
-    const open = today.minutes >= parseClock(def.time) - OPENS_BEFORE_MIN;
+    const open = today.minutes >= opensAt(def);
     const state = ledger.slot(def.name, today.date)?.state;
     if (scheduledOn(def, today.date) && open && (state === undefined || state === "trying")) due.push({ def, day: today.date });
     for (const back of [1, 2]) {
@@ -154,21 +157,25 @@ const TITLE_CHARS = 160;
 async function composeDigestRun(deps: BriefDeps, def: BriefingDef): Promise<Composed> {
   const lookup = deps.web?.lookup;
   const sports = deps.web?.searchBlocked || !lookup?.read ? { unavailable: deps.web?.searchBlocked ?? (lookup ? "pages are not read on this install" : "search is not set up here") } : { web: { ...lookup, reserve: routineReserve(deps.ledger, () => deps.now().getTime()), now: () => deps.now().getTime() } };
-  const needsBrowser = "web" in sports && def.sources.some((source) => source.kind === "team");
-  const compose = () => composeDigest(def, { fetch: deps.read.fetch, google: deps.google, writer: deps.writer, sports, now: deps.now });
-  // A question or another routine using the browser leaves this run for the next poll, as for a routine's web run.
-  const digest = needsBrowser ? await holdingService(deps.ledger, "browser", () => deps.now().getTime(), compose) : await compose();
+  const hold = "web" in sports && def.sources.some((source) => source.kind === "team") ? <T,>(run: () => Promise<T>) => holdingService(deps.ledger, "browser", () => deps.now().getTime(), run) : undefined;
+  // Only the Sports lookup holds the public browser; a question or another routine using it leaves this run for the next poll.
+  const digest = await composeDigest(def, { fetch: deps.read.fetch, google: deps.google, writer: deps.writer, sports, ...(hold ? { hold } : {}), now: deps.now });
   const lead = `${digest.events} event${digest.events === 1 ? "" : "s"} on ${digest.calendars} calendar${digest.calendars === 1 ? "" : "s"}`;
-  const lines = [...(digest.parts.weather ?? []).map((line) => `Weather: ${line}`), ...(digest.parts.sports ?? []).map((line) => `Sports: ${line}`)];
+  const pages = [...new Set(digest.citations.flatMap((cite) => cite.urls))];
+  const idOf = (url: string) => `page-${pages.indexOf(url) + 1}`;
   return {
     plain: digest.text,
     html: escapeHtml(digest.text),
     entry: { lead, versions: [], links: [], ids: [] },
-    claims: [{ text: `Calendar: ${lead}`, from: [] }, ...lines.map((text) => ({ text, from: [] as string[] }))],
+    claims: [
+      { text: `Calendar: ${lead}`, from: [] },
+      ...digest.parts.weather.map((line) => ({ text: `Weather: ${line}`, from: [] as string[] })),
+      ...digest.parts.sports.map((line) => ({ text: `Sports: ${line}`, from: (digest.citations.find((cite) => cite.text === line)?.urls ?? []).map(idOf) })),
+    ],
     kind: "digest",
     notReached: [],
     failed: [],
-    sources: [],
+    sources: pages.map((url) => ({ id: idOf(url), label: new URL(url).hostname, url: plainAddress(url), at: deps.now().toISOString(), status: "read" as const })),
     ...(digest.note ? { note: `the Calendar part is code's own lines: ${digest.note}` } : {}),
   };
 }
@@ -338,7 +345,7 @@ export async function runNow(deps: BriefDeps, def: BriefingDef, tally: Tally): P
   const today = etParts(now);
   await deliver(deps, def, today.date, tally);
   const state = deps.ledger.slot(def.name, today.date)?.state;
-  if (scheduledOn(def, today.date) && today.minutes >= parseClock(def.time) - OPENS_BEFORE_MIN && (state === undefined || state === "trying")) {
+  if (scheduledOn(def, today.date) && today.minutes >= opensAt(def) && (state === undefined || state === "trying")) {
     mark(deps.ledger, def, today.date, "sent", (deps.ledger.slot(def.name, today.date)?.attempts ?? 0) + 1, now.toISOString());
   }
   if (def.date && def.date <= today.date) finishOnce(deps.ledger, def);

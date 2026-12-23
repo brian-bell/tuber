@@ -97,14 +97,15 @@ export function select(turns: Turn[], ledger: Ledger, scope: string, incoming: I
   const newest = recent.length > 0 ? newestOf(recent) : undefined;
   // The briefing the conversation last picked, which "the digest" keeps meaning unless a newer one was sent since.
   const lastPick = [...turns].reverse().find((turn) => snapshotAt(turn.snapshot));
-  const activeBriefing = lastPick && !snapshots.some((snapshot) => Date.parse(snapshot.sentAt) > lastPick.at) ? snapshotAt(lastPick.snapshot) : undefined;
+  // A digest picked earlier is not carried into a message that does not name it, and a newer digest does not end the conversation's hold on another briefing.
+  const activeBriefing = lastPick && !unnamedOnly.some((snapshot) => Date.parse(snapshot.sentAt) > lastPick.at) ? [snapshotAt(lastPick.snapshot)].find((snapshot) => snapshot?.kind !== "digest") : undefined;
 
   const base: Omit<Chosen, "snapshots" | "picked"> = { forgotten: false, asksAboutSources, terms: own, turns };
   // A briefing asked about by name, day or reply is the one carried.
   const aboutBriefing = (snapshot: BriefingSnapshot): Chosen => ({ ...base, snapshots: [snapshot], picked: snapshot });
   // Otherwise the newest, and with it any older one a carried exchange picked, so what was asked of it stays answerable.
   const running = (extra: Partial<Chosen> = {}): Chosen => {
-    const older = turns.flatMap((turn) => snapshotAt(turn.snapshot) ?? []).filter((snapshot, at, all) => snapshot.messageId !== newest?.messageId && all.findLastIndex((other) => other.messageId === snapshot.messageId) === at);
+    const older = turns.flatMap((turn) => snapshotAt(turn.snapshot) ?? []).filter((snapshot) => snapshot.kind !== "digest" || snapshot.messageId === extra.picked?.messageId).filter((snapshot, at, all) => snapshot.messageId !== newest?.messageId && all.findLastIndex((other) => other.messageId === snapshot.messageId) === at);
     // The briefing the message is about is always among those carried, even when three older ones were asked about.
     const about = extra.picked && extra.picked.messageId !== newest?.messageId ? extra.picked : undefined;
     const kept = about ? [...older.filter((snapshot) => snapshot.messageId !== about.messageId).slice(-1), about] : older.slice(-2);

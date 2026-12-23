@@ -43,6 +43,11 @@ interface ApiEvent {
 
 const encode = (id: string) => encodeURIComponent(id);
 
+// Titles and calendar names are the owner's and other people's words: any address in one is taken out where it is read, so no link reaches the
+// model, a line or a notice. An address after an @ is part of a mail address, which names a calendar, and stays.
+const LINK = /(?<![@\w.-])(?:https?:\/\/\S+|www\.\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|ai|app|co|gov|edu|info|me|ly)(?:\/\S*)?(?![\w@-]))/gi;
+export const unlinked = (text: string): string => text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(LINK, " ").replace(/\s+/g, " ").trim();
+
 interface ListEntry {
   id?: string;
   summary?: string;
@@ -57,8 +62,20 @@ export async function findCalendar(google: CalendarReader, id: string, title: st
   } catch (err) {
     if (!(err instanceof GoogleError) || err.status !== 404 || !title) throw err;
   }
-  const list = await google.call<{ items?: ListEntry[] }>(`${API}/users/me/calendarList?fields=items(id,summary,summaryOverride)&maxResults=250`);
-  const same = (list.items ?? []).filter((entry) => [entry.summary, entry.summaryOverride].some((name) => name?.trim().toLowerCase() === title.trim().toLowerCase()));
+  return byTitle(google, title);
+}
+
+// The one calendar in the owner's list with this title, across every page of the list.
+async function byTitle(google: CalendarReader, title: string): Promise<{ id: string; label: string; byTitle: true }> {
+  const entries: ListEntry[] = [];
+  let page: string | undefined;
+  for (let n = 0; n < MAX_PAGES; n++) {
+    const list = await google.call<{ items?: ListEntry[]; nextPageToken?: string }>(`${API}/users/me/calendarList?fields=nextPageToken,items(id,summary,summaryOverride)&maxResults=250${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`);
+    entries.push(...(list.items ?? []));
+    page = list.nextPageToken;
+    if (!page) break;
+  }
+  const same = entries.filter((entry) => [entry.summary, entry.summaryOverride].some((name) => name?.trim().toLowerCase() === title.trim().toLowerCase()));
   if (same.length !== 1 || !same[0]!.id) throw new GoogleError(404, same.length ? `more than one calendar is named ${title}` : `no calendar is named ${title}`);
   return { id: same[0]!.id, label: same[0]!.summaryOverride ?? same[0]!.summary ?? title, byTitle: true };
 }
@@ -74,16 +91,29 @@ export async function readCalendar(google: CalendarReader, source: { id: string;
     maxResults: "100",
     fields: EVENT_FIELDS,
   });
-  const found = await findCalendar(google, source.id, source.title);
-  const raw: ApiEvent[] = [];
-  let page: string | undefined;
-  for (let n = 0; n < MAX_PAGES; n++) {
-    const body = await google.call<{ items?: ApiEvent[]; nextPageToken?: string }>(`${API}/calendars/${encode(found.id)}/events?${query}${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`);
-    raw.push(...(body.items ?? []));
-    page = body.nextPageToken;
-    if (!page) break;
+  let found: { id: string; label: string; byTitle: boolean } = await findCalendar(google, source.id, source.title);
+  const events = async (id: string): Promise<ApiEvent[]> => {
+    const raw: ApiEvent[] = [];
+    let page: string | undefined;
+    for (let n = 0; n < MAX_PAGES; n++) {
+      const body = await google.call<{ items?: ApiEvent[]; nextPageToken?: string }>(`${API}/calendars/${encode(id)}/events?${query}${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`);
+      raw.push(...(body.items ?? []));
+      page = body.nextPageToken;
+      if (!page) break;
+    }
+    return raw;
+  };
+  let raw: ApiEvent[];
+  try {
+    raw = await events(found.id);
+  } catch (err) {
+    // The list can still know an id whose events Google no longer serves; the calendar with the saved title is the same one the owner means.
+    if (!(err instanceof GoogleError) || err.status !== 404 || found.byTitle || !source.title) throw err;
+    found = await byTitle(google, source.title);
+    raw = await events(found.id);
   }
-  return { label: found.label, byTitle: found.byTitle, items: raw.flatMap((event) => itemOf(event, found.label, today) ?? []) };
+  const label = unlinked(found.label) || "calendar";
+  return { label, byTitle: found.byTitle, items: raw.flatMap((event) => itemOf(event, label, today) ?? []) };
 }
 
 export function itemOf(event: ApiEvent, calendar: string, today: string): CalItem | undefined {
@@ -96,7 +126,7 @@ export function itemOf(event: ApiEvent, calendar: string, today: string): CalIte
   if (!start || !end || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return undefined;
   // An event wholly outside the day can come back for a boundary reason; it is not today's.
   if (etParts(end).date < today && end.getTime() > start.getTime()) return undefined;
-  const title = (event.summary ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_TITLE) || "(no title)";
+  const title = unlinked(event.summary ?? "").slice(0, MAX_TITLE) || "(no title)";
   return { title, allDay, start, end, calendar, pending: mine?.responseStatus === "needsAction" };
 }
 
@@ -118,11 +148,11 @@ export const clockOf = (at: Date): string => clockET(at);
 
 export const timesOf = (item: CalItem): string => (item.allDay ? "all day" : `${clockET(item.start)} to ${clockET(item.end)}`);
 
-// Code's own lines, used when no model writes the part or nothing it wrote can be trusted.
-export function calendarLines(items: CalItem[], many: boolean): string[] {
+// Code's own lines: every event with its time, whichever way the part was written. A remark the model wrote is added beside its event.
+export function calendarLines(items: CalItem[], many: boolean, remarks: Map<CalItem, string> = new Map()): string[] {
   if (items.length === 0) return ["Clear day: nothing on the calendar."];
   const named = (item: CalItem) => (many ? ` (${item.calendar})` : "");
-  return sorted(items).map((item) => `• ${item.allDay ? "All day" : clockET(item.start)}: ${item.title}${named(item)}${item.pending ? " (RSVP pending)" : ""}`);
+  return sorted(items).map((item) => `• ${item.allDay ? "All day" : clockET(item.start)}: ${item.title}${named(item)}${item.pending ? " (RSVP pending)" : ""}${remarks.has(item) ? ` — ${remarks.get(item)}` : ""}`);
 }
 
 // The marks code puts on the calendar however the part was written: every overlap and every answer still pending.

@@ -317,7 +317,8 @@ export class BriefingChat {
     });
     const said = (text: string) => this.deps.chat.sendMessage(this.deps.ownerId, text, { plain: true }).catch(() => undefined);
     const wait = (err: Deferred) => `The ${def.title} routine was not run: ${err.blocker === "chat" ? "a lookup of yours is in progress" : "another routine's lookup is in progress"}. Ask again once it is done.`;
-    const searches = def.sources.some((source) => source.kind === "search");
+    // A routine that searches the web, a digest's games included, goes on beside the queue.
+    const searches = def.sources.some((source) => source.kind === "search") || isDigest(def);
     if ((def.sources.length > 0 && !searches) || !this.deps.background) {
       // The briefing is sent from inside the run, so a run that failed after Telegram refused it is judged by the update's own sends too.
       await job.catch((err) => {
@@ -399,6 +400,8 @@ function sourceIdOf(def: BriefingDef, wanted: string): string {
 
 // What a run of a routine with saved searches spends, said before the owner's yes.
 function searchNote(def: BriefingDef): string {
+  const teams = Math.min(def.sources.filter((source) => source.kind === "team").length, 5);
+  if (teams) return ` Its ${teams} team${teams === 1 ? "" : "s"} spend ${teams * 2} of the routines' searches and open up to ${teams * 4} public pages.`;
   const count = def.sources.filter((source) => source.kind === "search").length;
   return count ? ` Its ${count} saved search${count === 1 ? "" : "es"} spend${count === 1 ? "s" : ""} ${count} of the routines' searches and open${count === 1 ? "s" : ""} up to ${count * SEARCH_PAGES} public pages.` : "";
 }

@@ -36,6 +36,9 @@ export interface SportsWeb {
 
 const PAGES_PER_SEARCH = 2;
 const TEAM_MS = 40_000;
+// The whole Sports part ends inside the browser hold (admission.ts HOLD_MS, four minutes), and spends at most two searches for each of five teams.
+export const SPORTS_MS = 200_000;
+export const MAX_TEAMS = 5;
 
 // Soccer clubs share names with other sports and with women's and youth sides.
 const subject = (team: Team): string => (team.league === "soccer" ? `${team.full} FC men's` : team.full);
@@ -47,6 +50,9 @@ const longDay = (date: string): string => `${WEEKDAY[new Date(`${date}T12:00:00Z
 export interface Ask {
   query: string;
   question: string;
+  // The New York day of the game asked about, which a statement's passages must name.
+  date: string;
+  kind: "final" | "game";
 }
 
 export function asks(team: Team, now: Date): { yesterday: Ask; today: Ask } {
@@ -56,16 +62,40 @@ export function asks(team: Team, now: Date): { yesterday: Ask; today: Ask } {
   return {
     yesterday: {
       query: `${name} final score ${day(yesterday)} ${yesterday.slice(0, 4)}`,
-      question: `What was the final score of the ${team.full} game played on ${longDay(yesterday)}, ${yesterday.slice(0, 4)} (Eastern time), and was it home or away? Write one sentence: who won or lost, the opponent, the score and home or away. Answer only if a passage gives that day's game; if the team did not play that day, return no claims.`,
+      date: yesterday,
+      kind: "final",
+      question: `What was the final score of the ${team.full} game played on ${longDay(yesterday)}, ${yesterday.slice(0, 4)} (Eastern time), and was it home or away? Only the men's team counts. Write one sentence: who won or lost, the opponent, the score and home or away. Answer only if a passage gives that day's game; if the team did not play that day, return no claims.`,
     },
     today: {
       query: `${name} game today ${day(today)} ${today.slice(0, 4)} start time TV`,
-      question: `Do the ${team.full} play on ${longDay(today)}, ${today.slice(0, 4)} (Eastern time)? Write one sentence: the opponent, home or away, the start time in Eastern time and the TV or streaming channel in English. Answer only if a passage gives that day's game; if the team does not play that day, return no claims.`,
+      date: today,
+      kind: "game",
+      question: `Do the ${team.full} play on ${longDay(today)}, ${today.slice(0, 4)} (Eastern time)? Write one sentence: the opponent, home or away, the start time in Eastern time and the TV or streaming channel in English. Only the men's team counts. Answer only if a passage gives that day's game; if the team does not play that day, return no claims.`,
     },
   };
 }
 
-export type Outcome = { lines: string[] } | { stopped: string };
+export type Outcome = { lines: { text: string; urls: string[] }[] } | { stopped: string };
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+// The game's own day as a page writes it: "December 22", "Dec 22", "12/22" or 2026-12-22.
+function dateWritten(date: string): RegExp {
+  const [year, month, dayOfMonth] = date.split("-").map(Number) as [number, number, number];
+  const name = MONTHS[month - 1]!;
+  return new RegExp(`\\b(?:${name}|${name.slice(0, 3)})\\.?\\s+0?${dayOfMonth}\\b|\\b0?${month}/0?${dayOfMonth}\\b|\\b${year}-0?${month}-0?${dayOfMonth}\\b`, "i");
+}
+// Another side of the club, or a Spanish-language broadcast, is not the game the owner follows.
+const OTHER_SIDE = /\b(?:women'?s|nwsl|wsl|u-?\d{2}|under-?\d{2}|academy|reserves?|youth)\b/i;
+const SPANISH_TV = /\b(?:telemundo|universo|univision|tudn|espn deportes|en espa[nñ]ol)\b/i;
+const EASTERN_START = /\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\s*(?:ET|EST|EDT)\b/i;
+const SCORE = /\d+\s*[-–]\s*\d+/;
+
+// A statement stands only when the passages it cites name the game's day and the men's side, and it carries what it is for: a score for a
+// final, an Eastern start and no Spanish-language channel for a game.
+function tied(text: string, cited: string, ask: Ask): boolean {
+  if (!dateWritten(ask.date).test(cited) || OTHER_SIDE.test(cited)) return false;
+  return ask.kind === "final" ? SCORE.test(text) : EASTERN_START.test(text) && !SPANISH_TV.test(text);
+}
 
 const usable = (results: SearchResult[]): string[] => {
   const seen = new Set<string>();
@@ -85,6 +115,8 @@ const usable = (results: SearchResult[]): string[] => {
 // One search, the first pages it found, one reader call. A refusal to search is a stop that ends the whole part; anything else that
 // goes wrong leaves this game unconfirmed.
 async function lookup(web: SportsWeb, ask: Ask, signal: AbortSignal): Promise<Outcome | "unconfirmed"> {
+  // A request that has run out of time reserves nothing: an unsent search would still count against the month.
+  if (signal.aborted) return "unconfirmed";
   const taken = web.reserve();
   if (!taken.ok) return { stopped: taken.why ?? `all ${RESEARCH_LIMITS.searchesPerWindow} searches for this month are used` };
   let found: string[];
@@ -103,7 +135,12 @@ async function lookup(web: SportsWeb, ask: Ask, signal: AbortSignal): Promise<Ou
   const evidence = buildEvidence(ask.question, opened, web.now(), RESEARCH_LIMITS.evidenceBytes);
   try {
     const raw = parseReaderOutput(await web.read(evidence.text, signal));
-    return { lines: verifyReading({ claims: raw.claims, conflicts: [] }, evidence).claims.slice(0, 2).map((claim) => claim.text) };
+    const cited = (spans: string[]) => spans.map((id) => evidence.spans.get(id.trim())?.text ?? "").join("\n");
+    const standing = raw.claims.filter((claim) => tied(claim.text, cited(claim.spans), ask));
+    const kept = verifyReading({ claims: standing, conflicts: [] }, evidence).claims.slice(0, 2);
+    // A reader that stated something no passage could be tied to the game leaves the game unconfirmed, not off.
+    if (raw.claims.length > 0 && kept.length === 0) return "unconfirmed";
+    return { lines: kept.map((claim) => ({ text: claim.text, urls: claim.pages.map((n) => opened[n - 1]!.url) })) };
   } catch (err) {
     if (signal.aborted) return "unconfirmed";
     log(`a digest sports reader failed: ${errorText(err)}`);
@@ -113,8 +150,8 @@ async function lookup(web: SportsWeb, ask: Ask, signal: AbortSignal): Promise<Ou
 
 export interface TeamResult {
   team: Team;
-  yesterday: string[];
-  today: string[];
+  yesterday: { text: string; urls: string[] }[];
+  today: { text: string; urls: string[] }[];
   // A game that could not be confirmed, in words.
   unconfirmed: boolean;
 }
@@ -126,8 +163,8 @@ export function sportsLines(results: TeamResult[], stopped?: string): string[] {
   const section = (heading: string, rows: string[]) => {
     if (rows.length) lines.push(`${heading}:`, ...rows.map((row) => `• ${row}`));
   };
-  section("Yesterday", results.flatMap((result) => result.yesterday));
-  section("Today", results.flatMap((result) => result.today));
+  section("Yesterday", results.flatMap((result) => result.yesterday.map((line) => line.text)));
+  section("Today", results.flatMap((result) => result.today.map((line) => line.text)));
   const missed = results.filter((result) => result.unconfirmed).map((result) => result.team.name);
   if (lines.length === 0 && missed.length === 0 && !stopped) lines.push("Nobody plays.");
   if (stopped) lines.push(`I did not look up all the games: ${stopped}${stopped.endsWith(".") ? "" : "."}`);
@@ -135,15 +172,24 @@ export function sportsLines(results: TeamResult[], stopped?: string): string[] {
   return lines;
 }
 
-export async function sportsPart(teams: Team[], web: SportsWeb | undefined, why: string | undefined, now: Date): Promise<string[]> {
-  if (!web) return [`I did not look up the games: ${why ?? "search is not set up"}.`];
+export interface SportsPart {
+  lines: string[];
+  // The public pages each sent row stands on, kept for a reply that asks where it came from and never put in the message.
+  citations: { text: string; urls: string[] }[];
+}
+
+export async function sportsPart(teams: Team[], web: SportsWeb | undefined, why: string | undefined, now: Date): Promise<SportsPart> {
+  if (!web) return { lines: [`I did not look up the games: ${why ?? "search is not set up"}.`], citations: [] };
   const results: TeamResult[] = [];
   let stopped: string | undefined;
+  // The same team named twice is read once, and no more than five are read, so a morning never spends more than ten searches.
+  const distinct = teams.filter((team, at) => teams.findIndex((other) => other.league === team.league && other.espn === team.espn) === at).slice(0, MAX_TEAMS);
+  const whole = AbortSignal.timeout(SPORTS_MS);
   // One team after another: the browser service takes two pages at a time.
-  for (const team of teams) {
+  for (const team of distinct) {
     if (stopped) break;
     const ask = asks(team, now);
-    const signal = AbortSignal.timeout(TEAM_MS);
+    const signal = AbortSignal.any([whole, AbortSignal.timeout(TEAM_MS)]);
     const result: TeamResult = { team, yesterday: [], today: [], unconfirmed: false };
     for (const when of ["yesterday", "today"] as const) {
       if (stopped) break;
@@ -154,5 +200,5 @@ export async function sportsPart(teams: Team[], web: SportsWeb | undefined, why:
     }
     results.push(result);
   }
-  return sportsLines(results, stopped);
+  return { lines: sportsLines(results, stopped), citations: results.flatMap((result) => [...result.yesterday, ...result.today]).map((row) => ({ ...row, text: `• ${row.text}` })) };
 }

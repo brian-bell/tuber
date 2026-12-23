@@ -571,3 +571,24 @@ test("with search on, the owner's typed /routine run makes the routine's lookup 
   await forwarded.bot.idle();
   assert.deepEqual([forwarded.searched, forwarded.opened, forwarded.store.routineSearchesUsed(WEDNESDAY, 30 * 24 * 3_600_000)], [[], [], 0]);
 });
+
+// Intent: the plan's "a digest asked for in chat goes on beside the queue": a digest reads the web for its games, so /routine run answers
+// at once and the digest arrives when it is done, as a routine with a saved search does.
+test("a digest the owner runs from chat is acknowledged at once and arrives when it is done", async () => {
+  const world = setup();
+  world.store.saveBriefing({
+    name: "morning",
+    title: "Morning digest",
+    days: [0, 1, 2, 3, 4, 5, 6],
+    time: "06:30",
+    enabled: true,
+    prompt: "Give me a short morning digest.",
+    scope: "digest",
+    created: "2026-12-01",
+    sources: [{ id: "forecast", label: "Forecast", kind: "forecast", url: "https://example.test/forecast", official: false, params: { lat: "40.6848", lon: "-80.107" } }],
+  });
+  await world.say("/routine run morning");
+  await world.bot.idle();
+  assert.ok(world.chat.texts.includes("Running the Morning digest routine; it arrives here when it is done."), world.chat.texts.join("\n"));
+  assert.ok(world.chat.sent.some((message) => message.text.startsWith("Morning digest — ")), world.chat.texts.join("\n"));
+});
