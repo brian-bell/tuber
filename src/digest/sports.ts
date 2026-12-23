@@ -119,34 +119,38 @@ const channelPattern = (name: string) => new RegExp(`(?<![\\w+])${name.replace(/
 const BROADCAST = /\b(?:will\s+(?:air|be (?:shown|broadcast|televised|streamed))|airs?|broadcast|televised|streams?|streaming|watch|TV|channel|network)\b|\b(?:on|via)\s+(?!(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|the)\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\d)/i;
 // A passage that denies a channel ("not on ESPN") does not confirm it.
 const denied = (pattern: RegExp, passage: string): boolean => new RegExp(`\\b(?:not|never|no longer|isn't|won't|aren't|unavailable)\\b[^.;]{0,30}${pattern.source}`, "i").test(passage);
-// A passage that names two sides ("Boston at New York", "A vs B") is another fixture's listing unless it also names this team.
-const FIXTURE = /\b(?:at|vs\.?|v|@)\s+[A-Z]|[A-Za-z]\s[–-]\s[A-Z]/;
+// A passage that names two sides ("Boston at New York", "A vs B", "A @ B", "A – B") is a listing of a fixture, not a channel for this one.
+const FIXTURE = /(?:\s|^)(?:@|at|vs\.?|v\.?|versus)\s*[A-Z]|\S\s[–—-]\s\S/;
 interface Cited {
   id: string;
   text: string;
 }
-// `spans` are the passages the statement cites. A channel is confirmed only by one that names the team asked about, or one from the
-// same page as a passage that does and that does not read as another fixture's listing.
+// `spans` are the passages the statement cites. A channel is confirmed only by the passage that gave the game's start and names the team,
+// or by another passage from that same page that lists no other fixture; the game's own fields never depend on it.
 function channelChecked(text: string, spans: Cited[], ask: Ask): string | undefined {
   const said = text.replace(/\bUSA Net\b/gi, "USA Network");
   const found = [BROADCAST, SPANISH_TV, ...CHANNELS.map(channelPattern)].map((pattern) => new RegExp(pattern.source, "i").exec(said)?.index).filter((at): at is number => at !== undefined);
   const cut = found.length ? Math.min(...found) : said.length;
-  let base = said.slice(0, cut).replace(/[,;\s]*(?:(?:and|is|will be|to be)\s*)*$/i, "").replace(/[.\s]+$/, "");
+  const clean = (value: string) => value.replace(/[,;\s]*(?:(?:and|is|will be|to be)\s*)*$/i, "").replace(/[.\s]+$/, "");
+  let base = clean(said.slice(0, cut));
   if (!EASTERN_START.test(base)) {
-    // The start came after the broadcast words: keep the words before them and the verified start.
+    // The start came after the broadcast words: keep the words before them and what follows with the channel and broadcast words taken
+    // out, and where that leaves no start, the verified start alone.
     const start = EASTERN_START.exec(said)?.[0];
     if (!start || !/[a-z]{3}/i.test(base)) return undefined;
-    base = `${base} at ${start}`;
+    const rest = CHANNELS.reduce((value, name) => value.replace(new RegExp(channelPattern(name).source, "gi"), ""), said.slice(cut)).replace(/^[\s,;]*(?:(?:will\s+)?(?:air|be (?:shown|broadcast|televised|streamed)|stream|watch|broadcast|televised)\s*)?(?:on|via)?\s*/i, "");
+    const kept = clean(rest);
+    base = EASTERN_START.test(kept) && !new RegExp(BROADCAST.source, "i").test(kept) && !SPANISH_TV.test(kept) ? `${base} ${kept}` : `${base} at ${start}`;
   }
   const tail = said.slice(cut);
   const names = (value: string) => ask.names.some((name) => value.toLowerCase().includes(name.toLowerCase()));
   const pageOf = (id: string) => id.trim().split(".")[0];
-  const teamPages = new Set(spans.filter((span) => names(span.text)).map((span) => pageOf(span.id)));
+  const starts = spans.filter((span) => EASTERN_START.test(span.text) && names(span.text));
   const channel = CHANNELS.find((name) => {
     const pattern = channelPattern(name);
     return pattern.test(tail) && spans.some((span) => {
       const passage = span.text.replace(/\bUSA Net\b/gi, "USA Network");
-      const ties = names(passage) || (teamPages.has(pageOf(span.id)) && !FIXTURE.test(passage));
+      const ties = starts.includes(span) || (starts.some((start) => pageOf(start.id) === pageOf(span.id)) && !FIXTURE.test(passage));
       return ties && pattern.test(passage) && !denied(pattern, passage);
     });
   });
