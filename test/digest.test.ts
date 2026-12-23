@@ -688,7 +688,7 @@ test("a failed calendar read and a pending answer outlast the overlaps when the 
 });
 
 // Intent: the retry of an unsent slot may reuse its own morning's Sports, and nothing else may.
-test("a saved Sports result is not reused by an edited routine, a later day, or a run with search off", async (t) => {
+test("a saved Sports result is not reused by an edited routine or a run with search off", async (t) => {
   const world = sportsWeb();
   const { ledger, chat, deps, def } = setup(t);
   const { search, page, resolve } = world.web;
@@ -697,8 +697,12 @@ test("a saved Sports result is not reused by an edited routine, a later day, or 
   let refuse = true;
   chat.sendMessage = async (...args) => (refuse ? Promise.reject(new Error("telegram refused it")) : send(...args));
   await assert.rejects(runDue(deps, plan(ledger, MORNING), new Tally()), /no briefing could be sent/);
-  refuse = false;
   assert.equal(world.searched.length, 4);
+  // The routine was saved again since: its retry looks the games up afresh.
+  ledger.saveBriefing({ ...ledger.briefings().find((entry) => entry.name === "morning")!, title: "Morning digest again" });
+  await assert.rejects(runDue(deps, plan(ledger, MORNING), new Tally()), /no briefing could be sent/);
+  assert.equal(world.searched.length, 8);
+  refuse = false;
   // Search switched off: the kept result is not shown.
   const off = { ...deps, web: { searchBlocked: "search is not on" } } as BriefDeps;
   await runDue(off, plan(ledger, MORNING), new Tally());
@@ -708,7 +712,7 @@ test("a saved Sports result is not reused by an edited routine, a later day, or 
 
 test("the page a reply names has no query or fragment, so no tracking or access value is kept", async () => {
   const world = sportsWeb();
-  const tracked: SportsWeb = { ...world.web, search: async () => [{ url: `${RECAP}?token=abc123&utm_source=x#top` }], page: async (url) => world.web.page(url.split(/[?#]/)[0]!, undefined as never) };
+  const tracked: SportsWeb = { ...world.web, search: async () => [{ url: `${RECAP}?token=abc123&utm_source=x#top` }], page: async (url) => ({ ...(await world.web.page(url.split(/[?#]/)[0]!, undefined as never)), url }) };
   const part = await sportsPart([PENGUINS], tracked, undefined, MORNING);
   assert.deepEqual(part.citations.flatMap((cite) => cite.urls), [RECAP]);
 });
