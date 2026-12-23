@@ -122,6 +122,31 @@ test("plan check 5: a run killed after the routine's run began is not run again,
   after.store.close();
 });
 
+test("a confirmed run's question loses its words the moment the run says it started, while the run is still waiting on a source", async () => {
+  const store = Ledger.open(folder());
+  let now = T0;
+  const gate = new ChangeGate(store, () => now);
+  const rows: string[][] = [];
+  let release!: () => void;
+  gate.execute = async (_action, started) => {
+    rows.push(store.questions().map((row) => row.details));
+    started();
+    rows.push(store.questions().map((row) => row.details));
+    await new Promise<void>((resolve) => (release = resolve));
+    return "sent";
+  };
+  await gate.ask("Q", [], { kind: "run", name: "rust" });
+  gate.asked(10);
+  const answered = gate.answer("yes", 11, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(rows[0]![0]!.includes("rust"), true, "before the start mark the action is still recoverable");
+  assert.deepEqual(rows[1], ["{}"], "at the start mark the words are gone, before the run waits on anything");
+  release();
+  assert.equal(await answered, "sent");
+  now += 1;
+  store.close();
+});
+
 test("plan check 2: reopened 11 minutes after the question, its words are gone before the reply, a yes is told it expired and nothing is called", async () => {
   const dir = folder();
   const l = library();
