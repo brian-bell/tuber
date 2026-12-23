@@ -213,8 +213,11 @@ export class Bot {
       now: () => new Date(this.now),
       // A run asked for in chat goes on beside the queue, so later messages are answered meanwhile.
       background: (job) => {
-        this.running.add(job);
-        void job.finally(() => this.running.delete(job));
+        // The update's receipt, and its saved row, end with the briefing and not with the "Running" line.
+        const release = currentTrace()?.hold() ?? (() => {});
+        const held = job.finally(release);
+        this.running.add(held);
+        void held.finally(() => this.running.delete(held));
       },
       gate: this.changes,
       scope: (chatId) => briefingScope(config, ledger, chatId),
@@ -244,9 +247,18 @@ export class Bot {
       }
     };
     const base = made.model;
+    // The turn ends when the provider has answered or failed, before any reply is sent: a restart while Telegram is slow is no cut-off.
+    const end = () => {
+      try {
+        ledger.turnEnded(this.botId, trace.update);
+      } catch (err) {
+        this.stored.add(trace.update);
+        this.kernel?.fail(err instanceof Error ? err : new Error(String(err)));
+      }
+    };
     const marked = Object.create(base, {
-      doGenerate: { value: (options: never) => (mark(), base.doGenerate(options)) },
-      doStream: { value: (options: never) => (mark(), base.doStream(options)) },
+      doGenerate: { value: (options: never) => (mark(), Promise.resolve(base.doGenerate(options))).finally(end) },
+      doStream: { value: (options: never) => (mark(), Promise.resolve(base.doStream(options))).finally(end) },
     }) as typeof base;
     return { ...made, model: marked };
   }
@@ -378,25 +390,28 @@ export class Bot {
     return update;
   }
 
-  // What a run does: an unrepeatable command whose earlier run was cut off is not run again, because it may already have sent or spent what it
-  // does; the owner is told the result is unknown. Otherwise two cut-off model turns end an update, and everything else runs again.
+  // What a run does: a command that cannot safely run twice and had reached its effect when a restart cut it off is not run again, because it
+  // may already have sent or spent what it does; the owner is told the result is unknown. Otherwise two cut-off model turns end an update,
+  // and everything else runs again.
   private startRun(ref: Ref): "run" | "give-up" | "uncertain" {
     const { ledger } = this.deps;
     const cuts = ledger.beginRun(this.botId, ref.id);
-    const update = this.savedUpdate(ref);
     // Its command already ran to its end: only its reply is sent again.
     if (ledger.unsentOf(this.botId, ref.id) !== undefined) return "run";
-    if (update && this.unrepeatable(update) && ledger.effectStarted(this.botId, ref.id)) return "uncertain";
+    const update = this.savedUpdate(ref);
+    if (update && this.unrepeatable(update) && ledger.effectMarked(this.botId, ref.id)) return "uncertain";
     return cuts >= 2 ? "give-up" : "run";
   }
 
   private unrepeatable(update: TelegramUpdate): string | undefined {
-    const message = update.message;
-    if (!message) return undefined;
-    const command = this.typedCommand(message);
+    return update.message ? this.unrepeatableCommand(this.typedCommand(update.message)) : undefined;
+  }
+
+  // Commands whose effect is not undone by running them again. A 30-day or web lookup is not listed: its answer is a slow one that its own
+  // update's end does not wait for, so durable recovery of a lookup belongs to the part that puts lookups under the kernel.
+  private unrepeatableCommand(command: Command): string | undefined {
     if (command.kind === "sweep") return "the newsletter sweep";
     if (command.kind === "sweep-failed") return "the sweep of failed readings";
-    if (command.kind === "last30") return "a 30-day lookup";
     if (command.kind === "brief" && command.brief.action === "run") return "a routine run";
     return undefined;
   }
@@ -412,7 +427,12 @@ export class Bot {
     this.arrivals.delete(ref.id);
     // An update the last process left has not yet been seen by this one.
     const trace = arrival?.trace ?? this.receive(update);
+    // A routine's briefing runs on after its "Running" line: its row stays until the briefing has ended, so a restart in between finds the
+    // effect marked and says the result is unknown. Waiting here holds this update's task, not the queue behind it.
+    const wait = this.unrepeatable(update) !== undefined;
     return withTrace(trace, () => this.handle(update, arrival ? arrival.intake : this.admit(update))).then(
+      () => (wait ? trace.finished : undefined),
+    ).then(
       () => this.ended(ref, trace),
       (err) => {
         ledger.turnEnded(this.botId, ref.id);
@@ -427,7 +447,11 @@ export class Bot {
     // A run that met a storage error ends the process, and whatever the owner was told of it is not an answer: the row stays for the next start.
     if (this.stored.delete(ref.id)) return false;
     ledger.turnEnded(this.botId, ref.id);
-    if (trace.unsent) ledger.keepUnsent(this.botId, ref.id, JSON.stringify(trace.replies));
+    if (trace.unsent) {
+      // A confirmation question is never sent again as it was: a yes would answer whichever question is open by then.
+      const replies = trace.questioned ? trace.replies.map((reply) => ({ chatId: reply.chatId, text: ASK_AGAIN })) : trace.replies;
+      ledger.keepUnsent(this.botId, ref.id, JSON.stringify(replies));
+    }
     return !trace.unsent;
   }
 
@@ -486,6 +510,9 @@ export class Bot {
         if (answered !== null || decided !== null) return void (await this.deps.chat.sendMessage(chatId, (answered ?? decided)!));
       }
       this.deps.chat.sendTyping(chatId).catch(() => {});
+      // The command is past the queue and every gate: from here its effect may happen, and a restart that finds this mark does not run it again.
+      const mark = currentTrace();
+      if (mark && this.unrepeatableCommand(command)) this.deps.ledger.markEffect(this.botId, mark.update);
       await this.run(chatId, command, intake, message, waiting);
     } catch (err) {
       log(`message failed: ${errorText(err)}`);
@@ -1123,6 +1150,7 @@ export class Bot {
     const said = pick && waiting ? waiting.text : text;
     const chosen = select(this.memory, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text: said, now, ...(pick ? { pick } : {}) });
     if ("ask" in chosen) {
+      currentTrace()?.question();
       this.waiting = { chatId, scope, text: said, offered: chosen.offered };
       return { text: chosen.ask };
     }
@@ -1268,7 +1296,7 @@ export class Bot {
           const trace = this.receive(update);
           withTrace(trace, () => {
             // A number the cursor has passed is a redelivery: it is dropped before the build route can see it.
-            if (this.kernel && this.kernelWorthy(update) && this.deps.ledger.updateSeen(cursor, update.update_id)) {
+            if (this.kernel && this.kernelWorthy(update) && this.storage(() => this.deps.ledger.updateSeen(cursor, update.update_id))) {
               receipt("cursor", update.update_id, { result: "repeated" });
               return trace.settle();
             }
@@ -1282,7 +1310,7 @@ export class Bot {
             // The live offset moves only once the saved cursor has.
             if (this.kernel && this.kernelWorthy(update)) {
               // One write saves the words and moves the cursor; the kernel then records the update by its number alone.
-              const fresh = this.deps.ledger.admitUpdate(this.botId, cursor, update.update_id, JSON.stringify(savedForm(update)));
+              const fresh = this.storage(() => this.deps.ledger.admitUpdate(this.botId, cursor, update.update_id, JSON.stringify(savedForm(update))));
               offset = update.update_id + 1;
               receipt("cursor", update.update_id, { result: fresh ? "advanced" : "repeated" });
               if (!fresh) return trace.settle();
@@ -1306,6 +1334,17 @@ export class Bot {
     }
     await this.idle();
     await this.kernel?.close();
+  }
+
+  // The ledger's cursor and saved updates are the kernel's intake: an error there is a storage error and ends the process, never a failed poll
+  // to try again. The cursor has not moved, because the write is one transaction.
+  private storage<T>(fn: () => T): T {
+    try {
+      return fn();
+    } catch (err) {
+      this.deps.fatal?.(err instanceof Error ? err : new Error(errorText(err)));
+      throw err;
+    }
   }
 
   private key(updateId: number): string {
@@ -1341,6 +1380,8 @@ function savedForm(update: TelegramUpdate): TelegramUpdate {
     },
   };
 }
+
+const ASK_AGAIN = "My answer to your last message did not reach you, and it asked you a question I can no longer keep open. Send your message again if you still want it.";
 
 const isTyped = (message: TelegramMessage): boolean => message.forward_origin === undefined && message.forward_date === undefined && message.via_bot === undefined;
 

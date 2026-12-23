@@ -45,7 +45,7 @@ after(() => {
   for (const child of started) child.kill("SIGKILL");
 });
 
-function start(dir: string, mode: "hang" | "answer"): ChildProcess {
+function start(dir: string, mode: "hang" | "answer" | "stuck" | "die-at-intake"): ChildProcess {
   const child = spawn(process.execPath, [CHILD, dir, mode], { stdio: ["ignore", "ignore", "inherit"] });
   started.add(child);
   child.once("error", (err) => assert.fail(String(err)));
@@ -145,7 +145,8 @@ test("/routine run cut off before its acknowledgement is not run again: no brief
   const update = chat.says("/routine run stretch");
   store.admitUpdate("7001", "telegram_offset:7001", update.update_id, JSON.stringify(update));
   // What the killed process left: the routine's run had begun, and nothing says it finished.
-  assert.equal(store.effectStarted("7001", update.update_id), false);
+  assert.equal(store.effectMarked("7001", update.update_id), false);
+  store.markEffect("7001", update.update_id);
   store.close();
   const seed = await Kernel.open(dir, quiet());
   await seed.admit({ key: `telegram:7001:${update.update_id}`, id: update.update_id });
@@ -189,7 +190,7 @@ test("plan check 1 (order): updates the killed process left are answered in arri
 });
 
 // An in-process bot over a state folder, for the checks that need no killed process.
-function inProcess(dir: string, updatesOf: (chat: FakeChat) => ReturnType<FakeChat["says"]>[][], answer = "pong", kernelOptions: { retryMs?: number; rotateBytes?: number } = {}, fatal: (err: Error) => void = (err) => assert.fail(String(err))) {
+function inProcess(dir: string, updatesOf: (chat: FakeChat) => ReturnType<FakeChat["says"]>[][], answer = "pong", kernelOptions: { retryMs?: number; rotateBytes?: number } = {}, fatal: (err: Error) => void = (err) => assert.fail(String(err)), hold?: Promise<void>) {
   const settings = loadConfig({
     CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
     TUBER_CLOUDFLARE_AI_TOKEN: "cf-gateway-test-000000",
@@ -212,6 +213,7 @@ function inProcess(dir: string, updatesOf: (chat: FakeChat) => ReturnType<FakeCh
   const model = new MockLanguageModelV4({
     doGenerate: async () => {
       modelCalls++;
+      await hold;
       return says(answer);
     },
   });
@@ -228,7 +230,7 @@ function inProcess(dir: string, updatesOf: (chat: FakeChat) => ReturnType<FakeCh
     kernelOptions,
     fatal,
   });
-  return { bot, chat, store, calls: () => modelCalls };
+  return { bot, chat, store, library, calls: () => modelCalls };
 }
 
 async function listenUntil(bot: Bot, chat: FakeChat, answers: number): Promise<void> {
@@ -663,6 +665,127 @@ test("review: a model turn that ended is not a turn a restart cut off, even when
     assert.match(String(store.unsentOf("7001", store.pendingUpdates("7001")[0]!.id)), /pong/);
   } finally {
     refusing = false;
+    stop.abort();
+    await listening;
+    store.close();
+  }
+});
+
+// Intent: the review's finding repeat-nonrepeatable-effect: the notice is for a command whose effect may have started, not one that never left the queue.
+test("a routine run still waiting in the queue when the process is killed runs normally at the next start, with no uncertainty notice", async () => {
+  const dir = folder();
+  deliver(dir, ["msg-1 hello", "/routine run stretch"]);
+  const first = start(dir, "hang");
+  await until(() => lines(dir, "calls.log").length === 1, "the first update's model call");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await kill(first);
+  assert.deepEqual(lines(dir, "calls.log"), ["call msg-1"]);
+
+  const second = start(dir, "answer");
+  await until(() => lines(dir, "sent.log").length >= 3, "the answer, the acknowledgement and the briefing");
+  await stopCleanly(second);
+  assert.ok(lines(dir, "sent.log").every((line) => !/interrupted/.test(line)));
+  assert.equal(lines(dir, "calls.log").length, 3);
+});
+
+// Intent: the review's finding attempt-before-start: a model turn that has returned is not cut off by a restart while its reply is being sent.
+test("a kill after the model answered and before Telegram took the reply is no cut-off, so two of them do not give the update up", async () => {
+  const dir = folder();
+  deliver(dir, ["msg-1 hello"]);
+  for (let round = 1; round <= 2; round++) {
+    const stuck = start(dir, "stuck");
+    await until(() => lines(dir, "calls.log").length === round, "the model's answer");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await kill(stuck);
+  }
+  const last = start(dir, "answer");
+  await until(() => lines(dir, "sent.log").length === 1, "the answer");
+  await stopCleanly(last);
+  assert.match(lines(dir, "sent.log")[0]!, /ok:msg-1/);
+  assert.ok(!/cut off my answer/.test(lines(dir, "sent.log")[0]!));
+});
+
+// Intent: the review's finding required-scenario-boundaries: a kill after the cursor has moved and before the kernel recorded the task.
+test("a process killed between saving an update with its cursor and recording its task answers it once at the next start", async () => {
+  const dir = folder();
+  deliver(dir, ["msg-1 hello"]);
+  const first = start(dir, "die-at-intake");
+  await exited(first);
+  assert.equal(first.signalCode, "SIGKILL");
+  assert.deepEqual(lines(dir, "sent.log"), []);
+  const store = Ledger.open(dir);
+  assert.equal(store.pendingUpdates("7001").length, 1);
+  assert.equal(store.setting("telegram_offset:7001") !== undefined, true);
+  store.close();
+
+  const second = start(dir, "answer");
+  await until(() => lines(dir, "sent.log").length === 1, "the answer");
+  await stopCleanly(second);
+  assert.deepEqual(lines(dir, "calls.log"), ["call msg-1"]);
+});
+
+// Intent: the review's finding stale-actionable-resend: a confirmation question that Telegram refused is never sent again as the question.
+test("a refused delete question is sent again only as a request to ask again, and a newer question stays the only open one", async () => {
+  const dir = folder();
+  const { bot, chat, store, library } = inProcess(dir, (c) => [[c.says("/delete rd_aaa"), c.says("/delete rd_bbb")]], "pong", { retryMs: 50 });
+  for (const id of ["rd_aaa", "rd_bbb"]) library.add({ id, url: `https://example.com/${id}`, status: "pending", title: `Reading ${id}` });
+  // The first question and the "That failed" line that follows it are refused; the second question is accepted.
+  let refused = 2;
+  const send = chat.sendMessage.bind(chat);
+  chat.sendMessage = async (chatId, text, options) => {
+    if (refused-- > 0) throw new Error("Telegram is down");
+    return send(chatId, text, options);
+  };
+  await listenUntil(bot, chat, 2);
+  const texts = chat.sent.map((m) => m.text);
+  assert.equal(texts.filter((t) => /Delete \[/.test(t)).length, 1);
+  assert.match(texts.find((t) => /Delete \[/.test(t))!, /rd_bbb/);
+  assert.ok(texts.some((t) => /Send your message again/.test(t)));
+  assert.deepEqual(library.deleted, []);
+  store.close();
+});
+
+// Intent: the review's finding uncertain-background-completion: a routine's row stays until its briefing ends, not until its "Running" line is accepted.
+test("a routine run keeps its update's row, and the mark that it started, until the briefing has been sent", async () => {
+  const dir = folder();
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  const { bot, chat, store, calls } = inProcess(dir, (c) => [[c.says("/routine run stretch")]], "Stand up.", {}, undefined, hold);
+  store.saveBriefing({ name: "stretch", title: "Stretch", days: [1, 2, 3, 4, 5, 6, 7], time: "07:00", enabled: true, prompt: "Remind me to stretch", scope: "Remind me to stretch", created: "2026-12-01", sources: [] });
+  const stop = new AbortController();
+  await bot.openKernel();
+  const listening = bot.listen(stop.signal);
+  try {
+    await until(() => chat.sent.some((m) => /Running the Stretch routine/.test(m.text)) && calls() === 1, "the acknowledgement and the model call");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(store.pendingUpdates("7001").length, 1);
+    assert.equal(store.effectMarked("7001", store.pendingUpdates("7001")[0]!.id), true);
+    release();
+    await until(() => store.pendingUpdates("7001").length === 0, "the row to be removed once the briefing ended");
+  } finally {
+    release();
+    stop.abort();
+    await listening;
+    store.close();
+  }
+});
+
+// Intent: the review's finding intake-storage-error-retries.
+test("an error writing the saved update is a storage error: the process is told to end and the cursor has not moved", async () => {
+  const dir = folder();
+  const failures: string[] = [];
+  const { bot, store } = inProcess(dir, (c) => [[c.says("msg-1 hello")]], "pong", {}, (err) => failures.push(err.message));
+  store.admitUpdate = () => {
+    throw new Error("disk is full");
+  };
+  const stop = new AbortController();
+  await bot.openKernel();
+  const listening = bot.listen(stop.signal);
+  try {
+    await until(() => failures.length > 0, "the storage error", 5_000);
+    assert.deepEqual(failures.slice(0, 1), ["disk is full"]);
+    assert.equal(store.setting("telegram_offset:7001"), undefined);
+  } finally {
     stop.abort();
     await listening;
     store.close();

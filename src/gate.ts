@@ -1,4 +1,5 @@
 import { markdownLink, publicReadingUrl } from "./importer.js";
+import { currentTrace } from "./receipt.js";
 import type { Ledger } from "./ledger.js";
 import { errorText } from "./log.js";
 import type { ReadingLite } from "./readinglite.js";
@@ -35,6 +36,7 @@ export class DeleteGate {
     const reading = await this.client.getReading(id);
     if (!reading) return `There is no reading ${id}.`;
     const link = markdownLink(reading.title, publicReadingUrl(this.baseUrl, id));
+    currentTrace()?.question();
     this.pending = { id, link, expires: this.now() + ANSWER_WINDOW_MS, questionMessage: undefined };
     return `Delete ${link}? Reply yes to delete it; anything else keeps it.`;
   }

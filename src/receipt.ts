@@ -35,6 +35,10 @@ export class Trace {
   private settled = false;
   private ended = false;
   private readonly lost: Unsent[] = [];
+  private asked = false;
+  private over!: () => void;
+  // Resolves once the update's own handling and any slow answer it started have ended.
+  readonly finished = new Promise<void>((resolve) => (this.over = resolve));
 
   constructor(readonly update: number) {}
 
@@ -46,6 +50,16 @@ export class Trace {
   // The replies none of which Telegram accepted, to send again without running the command that made them.
   get replies(): Unsent[] {
     return this.unsent ? [...this.lost] : [];
+  }
+
+  // The update put a confirmation question to the owner: a reply that carried it must never be sent again as plain text, because a yes would
+  // then answer whichever question is open when it arrives.
+  get questioned(): boolean {
+    return this.asked;
+  }
+
+  question(): void {
+    this.asked = true;
   }
 
   get late(): boolean {
@@ -82,6 +96,7 @@ export class Trace {
   private finish(): void {
     if (!this.settled || this.held > 0 || this.ended) return;
     this.ended = true;
+    this.over();
     receipt("end", this.update, { result: this.accepted > 0 ? "replied" : this.failed > 0 ? "send_failed" : "no_reply", replies: this.accepted, failed: this.failed });
   }
 }

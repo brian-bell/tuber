@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { MockLanguageModelV4 } from "ai/test";
 import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
+import { Kernel } from "../src/kernel/kernel.js";
 import { Importer } from "../src/importer.js";
 import { Ledger } from "../src/ledger.js";
 import { checkKey } from "../src/model/checks.js";
@@ -14,7 +15,7 @@ import { says } from "./models.js";
 // The process the kernel tests kill: a real Bot over a real state folder, with the model stand-in either answering or never answering.
 // argv: state folder, "hang" or "answer". The folder holds updates.json (what Telegram delivers once), calls.log (one line per model
 // call) and sent.log (one line per message sent to the owner).
-const [dir, mode] = process.argv.slice(2) as [string, "hang" | "answer"];
+const [dir, mode] = process.argv.slice(2) as [string, "hang" | "answer" | "stuck" | "die-at-intake"];
 const settings = loadConfig({
   CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
   TUBER_CLOUDFLARE_AI_TOKEN: "cf-gateway-test-000000",
@@ -32,10 +33,14 @@ library.listReadings = async (offset, limit) => {
   if (mode === "hang") return new Promise<never>(() => {});
   return list(offset, limit);
 };
+// A routine with no saved sources: /routine run stretch makes one tool-free model call and sends a briefing.
+store.saveBriefing({ name: "stretch", title: "Stretch", days: [1, 2, 3, 4, 5, 6, 7], time: "07:00", enabled: true, prompt: "Remind me to stretch", scope: "Remind me to stretch", created: "2026-12-01", sources: [] });
 const chat = new FakeChat();
 const stop = new AbortController();
 const send = chat.sendMessage.bind(chat);
 chat.sendMessage = async (chatId, text, options) => {
+  // "stuck": the model answers but Telegram never accepts the reply, so a kill lands between the provider's answer and the reply.
+  if (mode === "stuck") return new Promise<never>(() => {});
   appendFileSync(join(dir, "sent.log"), `${text.replace(/\n/g, " ")}\n`);
   return send(chatId, text, options);
 };
@@ -56,6 +61,8 @@ const model = new MockLanguageModelV4({
     return says(`ok:${marker}`);
   },
 });
+// "die-at-intake": the process is killed after the saved update has moved the cursor and before the kernel has recorded its task.
+if (mode === "die-at-intake") Kernel.prototype.admit = () => process.kill(process.pid, "SIGKILL") as never;
 const bot = new Bot({
   config: settings,
   chat,

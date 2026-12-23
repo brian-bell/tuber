@@ -193,11 +193,14 @@ export class Ledger {
     return row ? Number(row.cuts) : 0;
   }
 
-  // A command that cannot safely run twice (a briefing sent, a sweep, a lookup that spends an allowance) is about to run. True when an earlier run of the
-  // same update had already started it, so whether it finished is unknown.
-  effectStarted(bot: string, updateId: number): boolean {
-    const row = this.db.prepare("SELECT effect_started AS started FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
+  // A command that cannot safely run twice (a briefing sent, a sweep) reaches its effect.
+  markEffect(bot: string, updateId: number): void {
     this.db.prepare("UPDATE pending_updates SET effect_started = 1 WHERE bot = ? AND update_id = ?").run(bot, updateId);
+  }
+
+  // True when an earlier run of the update reached its effect, so whether it finished is unknown.
+  effectMarked(bot: string, updateId: number): boolean {
+    const row = this.db.prepare("SELECT effect_started AS started FROM pending_updates WHERE bot = ? AND update_id = ?").get(bot, updateId);
     return row !== undefined && Number(row.started) === 1;
   }
 
