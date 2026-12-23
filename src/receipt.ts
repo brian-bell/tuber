@@ -37,9 +37,7 @@ export class Trace {
   private readonly lost: Unsent[] = [];
   private asked = false;
   private continues = false;
-  private lateOk = 0;
-  private lateFailed = 0;
-  private lostLate: Unsent | undefined;
+  private outcome: boolean | undefined;
   private over!: () => void;
   // Resolves once the update's own handling and any slow answer it started have ended.
   readonly finished = new Promise<void>((resolve) => (this.over = resolve));
@@ -67,13 +65,18 @@ export class Trace {
     return this.continues;
   }
 
-  // The update's own reply was accepted and every later one was refused: the result of its slow work did not reach the owner.
-  get lateUnsent(): boolean {
-    return this.lateFailed > 0 && this.lateOk === 0;
+  // A routine's own result: whether its briefing or the notice that it failed reached the owner. Unknown until the routine ends, and never set by an update with no routine.
+  get resultDelivered(): boolean | undefined {
+    return this.outcome;
   }
 
-  get lateReply(): Unsent | undefined {
-    return this.lateUnsent ? this.lostLate : undefined;
+  result(delivered: boolean): void {
+    this.outcome = delivered;
+  }
+
+  // Work that goes on after the reply is about to be promised: called before the reply is sent, so a refused send still counts, since then the work never starts.
+  continuing(): void {
+    this.continues = true;
   }
 
   question(): void {
@@ -85,13 +88,6 @@ export class Trace {
   }
 
   sent(ok: boolean, reply?: Unsent): void {
-    if (this.settled) {
-      if (ok) this.lateOk++;
-      else {
-        this.lateFailed++;
-        if (reply && !this.lostLate) this.lostLate = reply;
-      }
-    }
     if (ok) this.accepted++;
     else {
       this.failed++;

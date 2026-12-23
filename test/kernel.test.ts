@@ -19,7 +19,7 @@ import { kernelLine, statusReport } from "../src/status.js";
 import { loadConfig } from "../src/config.js";
 import { FakeChat, Library, OWNER } from "./fakes.js";
 import { Trace, withTrace } from "../src/receipt.js";
-import { says } from "./models.js";
+import { says, calls } from "./models.js";
 
 // Intent: the captain's ask in TUBE-139's approved plan, part durable-intake: "a message Telegram delivered is answered once even when the
 // bot is killed between its arrival and its reply". Each test names its numbered check from that plan.
@@ -851,7 +851,7 @@ test("a routine run marks the update it runs under, whether a slash command or a
 });
 
 // Intent: the review's finding uncertain-background-completion: the briefing is the result, and its loss is a loss of the answer.
-test("a routine whose Running line Telegram accepted and whose briefing it refused gets the briefing sent again, without running the routine again", async () => {
+test("a routine whose Running line Telegram accepted and whose briefing it refused tells the owner the result was not delivered, without running it again", async () => {
   const dir = folder();
   const { bot, chat, store, calls } = inProcess(dir, (c) => [[c.says("/routine run stretch")]], "Stand up.", { retryMs: 50 });
   store.saveBriefing(stretch);
@@ -864,14 +864,15 @@ test("a routine whose Running line Telegram accepted and whose briefing it refus
   };
   await listenUntil(bot, chat, 2);
   assert.match(chat.sent[0]!.text, /Running the Stretch routine/);
-  assert.match(chat.sent[1]!.text, /Stand up\./);
+  assert.match(chat.sent[1]!.text, /ran, but I could not send you its result/);
+  assert.ok(!chat.sent.some((m) => /Stand up/.test(m.text)));
   assert.equal(calls(), 1);
   assert.deepEqual(store.pendingUpdates("7001"), []);
   store.close();
 });
 
 // Intent: the review's finding resend-without-continuation: an acknowledgement is never sent again alone, as the work it promised may not run.
-test("an acknowledgement and everything after it refused is sent again only as a request to ask again", async () => {
+test("a routine whose Running line, briefing and failure line are all refused still tells the owner its result was not delivered", async () => {
   const dir = folder();
   const { bot, chat, store } = inProcess(dir, (c) => [[c.says("/routine run stretch")]], "Stand up.", { retryMs: 50 });
   store.saveBriefing(stretch);
@@ -883,7 +884,7 @@ test("an acknowledgement and everything after it refused is sent again only as a
   };
   await listenUntil(bot, chat, 1);
   assert.equal(chat.sent.length, 1);
-  assert.match(chat.sent[0]!.text, /Send your message again/);
+  assert.match(chat.sent[0]!.text, /ran, but I could not send you its result/);
   assert.ok(!/Running the Stretch/.test(chat.sent[0]!.text));
   store.close();
 });
@@ -906,6 +907,89 @@ test("a ledger that cannot record that a command started is a storage error: the
     assert.equal(calls(), 0);
     assert.equal(store.pendingUpdates("7001").length, 1);
   } finally {
+    stop.abort();
+    await listening;
+    store.close();
+  }
+});
+
+// Intent: the review's finding resend-without-continuation: the acknowledgement of a lookup that never started is not sent again as a promise.
+test("a 30-day acknowledgement Telegram refused starts no lookup and is sent again only as a request to ask again", async () => {
+  const dir = folder();
+  const { bot, chat, store } = inProcess(dir, (c) => [[c.says("/last30days home assistant")]], "pong", { retryMs: 50 });
+  (bot as unknown as { deps: { last30: unknown } }).deps.last30 = { installed: () => true, engine: () => assert.fail("a lookup started") };
+  let sends = 0;
+  const send = chat.sendMessage.bind(chat);
+  chat.sendMessage = async (chatId, text, options) => {
+    if (++sends <= 2) throw new Error("Telegram is down");
+    return send(chatId, text, options);
+  };
+  await listenUntil(bot, chat, 1);
+  assert.match(chat.sent[0]!.text, /Send your message again/);
+  assert.ok(!/Researching the last 30 days/.test(chat.sent[0]!.text));
+  store.close();
+});
+
+// Intent: the review's finding confirmed-routine-observer: a routine asked for in words and confirmed by the owner's typed yes.
+test("a routine confirmed by a typed yes keeps its update's row, marked, until the briefing has been sent", async () => {
+  const dir = folder();
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  const settings = loadConfig({ CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", TUBER_CLOUDFLARE_AI_TOKEN: "cf-gateway-test-000000", TUBER_TELEGRAM_TOKEN: "7001:test", TUBER_STATUS_DIR: dir, TUBER_STATE_DIR: dir });
+  const store = Ledger.open(dir);
+  store.recordCheck("anthropic/claude-opus-5.5", checkKey(settings, parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
+  store.saveBriefing(stretch);
+  const library = new Library();
+  const chat = new FakeChat();
+  const batches: ReturnType<FakeChat["says"]>[][] = [[chat.says("send me the stretch briefing")], []];
+  let held = false;
+  chat.getUpdates = async (_offset, signal) => {
+    // The yes comes once the question has been answered.
+    while (batches.length === 1 && chat.sent.length < 1 && !signal?.aborted) await new Promise((resolve) => setTimeout(resolve, 20));
+    // Made now, so its message number is after the question's.
+    if (batches.length === 1) batches[0] = [chat.says("yes")];
+    const next = batches.length > 0 && !signal?.aborted ? batches.shift() : undefined;
+    if (next) return next;
+    await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
+    return [];
+  };
+  const model = new MockLanguageModelV4({
+    doGenerate: async ({ prompt }) => {
+      const system = JSON.stringify(prompt[0]);
+      if (system.includes("You write one short scheduled message")) {
+        held = true;
+        await hold;
+        return says("Stand up.");
+      }
+      if (prompt.at(-1)!.role === "tool") return says("Done.");
+      return calls("run_routine", { name: "stretch" });
+    },
+  });
+  const bot = new Bot({
+    config: settings,
+    chat,
+    client: library,
+    importer: new Importer(library, store, { baseUrl: settings.readingLiteUrl, sleep: async () => {} }),
+    gate: new DeleteGate(library, store, settings.readingLiteUrl),
+    ledger: store,
+    ownerId: OWNER,
+    modelFor: () => ({ model, reasoning: "low" as const }),
+    kernelDir: dir,
+    fatal: (err) => assert.fail(String(err)),
+  });
+  const stop = new AbortController();
+  await bot.openKernel();
+  const listening = bot.listen(stop.signal);
+  try {
+    await until(() => held || chat.sent.length >= 2, "the routine's model call after the typed yes");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const rows = store.pendingUpdates("7001");
+    assert.equal(rows.length, 1);
+    assert.equal(store.effectMarked("7001", rows[0]!.id), "a routine run");
+    release();
+    await until(() => store.pendingUpdates("7001").length === 0, "the row to be removed once the briefing ended");
+  } finally {
+    release();
     stop.abort();
     await listening;
     store.close();

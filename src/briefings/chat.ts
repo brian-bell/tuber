@@ -53,6 +53,8 @@ export interface ChatBriefingDeps {
   ownerId: number;
   // Called when a run is about to start, whichever way it was asked for; the bot records that the update reached an effect.
   effect?: () => void;
+  // Called once a routine run asked for in chat has ended: whether its briefing, or the line saying it failed, reached the owner.
+  result?: (delivered: boolean) => void;
   // Where a run leaves its record for the status reader.
   statusDir: string;
   read: Omit<ReadDeps, "since">;
@@ -292,8 +294,8 @@ export class BriefingChat {
     }
     this.deps.background(
       job.then(
-        () => (waited ? said(wait(waited)) : undefined),
-        (err) => said(`The ${def.title} routine could not be run: ${errorText(err)}`),
+        () => (waited ? said(wait(waited)).then((sent) => this.deps.result?.(sent !== undefined)) : this.deps.result?.(true)),
+        (err) => said(`The ${def.title} routine could not be run: ${errorText(err)}`).then((sent) => this.deps.result?.(sent !== undefined)),
       ),
     );
     return `Running the ${def.title} routine; it arrives here when it is done.`;

@@ -220,6 +220,7 @@ export class Bot {
         void held.finally(() => this.running.delete(held));
       },
       effect: () => this.effect("a routine run"),
+      result: (delivered) => currentTrace()?.result(delivered),
       gate: this.changes,
       scope: (chatId) => briefingScope(config, ledger, chatId),
     });
@@ -459,8 +460,13 @@ export class Bot {
     // Sent again as they were: a result. Never as they were: a question (a yes would answer whichever is open by then) or an acknowledgement of
     // work that went on after it, which a restart may have stopped.
     const neutral = (reply: Unsent): Unsent => ({ chatId: reply.chatId, text: ASK_AGAIN });
-    const late = this.deps.ledger.effectMarked(this.botId, ref.id) !== undefined ? trace.lateReply : undefined;
-    const lost = trace.unsent ? trace.replies.map((reply) => (trace.questioned || trace.continued ? neutral(reply) : reply)) : late ? [late] : [];
+    // A routine's result is told apart from its "Running" line: its briefing is never sent again as it was (it would skip the routine's own record
+    // of what it sent), so a lost result is replaced by a line that says so.
+    const chatId = this.savedUpdate(ref)?.message?.chat.id;
+    const lost =
+      trace.resultDelivered !== undefined
+        ? trace.resultDelivered || chatId === undefined ? [] : [{ chatId, text: RESULT_LOST }]
+        : trace.unsent ? trace.replies.map((reply) => (trace.questioned || trace.continued ? neutral(reply) : reply)) : [];
     if (lost.length > 0) ledger.keepUnsent(this.botId, ref.id, JSON.stringify(lost));
     return lost.length === 0;
   }
@@ -576,6 +582,7 @@ export class Bot {
         return;
       case "last30": {
         const answer = this.planLast30(message, command.text, command.typed !== false);
+        if (answer.after) currentTrace()?.continuing();
         const sent = await send(answer.text);
         answer.after?.(sent);
         return;
@@ -616,6 +623,7 @@ export class Bot {
       case "free": {
         const choice = this.offered.has(message.message_id);
         const answer = await this.think(message, command.text, command.typed !== false, waiting);
+        if (answer.after) currentTrace()?.continuing();
         const sent = await send(answer.text);
         // A tool in this reply may have asked the delete question or a briefing one.
         this.deps.gate.asked(sent);
@@ -1393,6 +1401,8 @@ function savedForm(update: TelegramUpdate): TelegramUpdate {
 }
 
 const ASK_AGAIN = "My answer to your last message did not reach you, and it is not one I can send again as it was. Send your message again if you still want it.";
+
+const RESULT_LOST = "Your routine ran, but I could not send you its result. Check its last run with /brief, and send the command again if you want another run.";
 
 const isTyped = (message: TelegramMessage): boolean => message.forward_origin === undefined && message.forward_date === undefined && message.via_bot === undefined;
 
