@@ -17,6 +17,7 @@ import { CALENDAR_EVENTS_SCOPE, CALENDAR_LIST_SCOPE, GoogleAuth, GoogleError } f
 import { Tally } from "../src/record.js";
 import { calendarLine } from "../src/status.js";
 import { FakeCalendar, FakeChat, ledger as freshLedger, OWNER } from "./fakes.js";
+import { routineReserve } from "../src/briefings/web.js";
 import { digestSpentKey, digestSportsKey } from "../src/ledger.js";
 import { fixture } from "./sources.js";
 
@@ -396,6 +397,8 @@ test("a digest goes out as one plain message every run, on a weekend and on a da
   assert.equal(chat.sent[0]!.plain, true);
   assert.match(chat.sent[0]!.text, /^Morning digest — Sat, Dec 26\n\nCalendar\nClear day: nothing on the calendar\.\n\nWeather\n/);
   assert.equal(ledger.slot("morning", "2026-12-26")?.state, "sent");
+  assert.match(chat.sent[0]!.text, /\nCalendar\n[^]*\nWeather\n[^]*\nSports\n/);
+  assert.doesNotMatch(chat.sent[0]!.text, /https?:\/\//);
 });
 
 test("what a digest leaves in the log, the status record and the reply index names no event", async (t) => {
@@ -760,6 +763,27 @@ test("an explicit run after the scheduled send went out spends no more searches,
   // Removing the routine takes the record of its spend with it.
   ledger.deleteBriefing("morning");
   assert.equal(ledger.setting(digestSpentKey("morning")), undefined);
+});
+
+// Intent: "yesterday's finals" include one that began late the evening before and ended after midnight, which the page still dates by its Eastern start day.
+test("a final that began late yesterday and ended after midnight is yesterday's", async () => {
+  const world = sportsWeb();
+  const late: SportsWeb = { ...world.web, page: async (url) => ({ url, body: url === RECAP ? "<html><body><p>Buffalo Sabres 4-3 Pittsburgh Penguins in overtime, final, December 22, 2026. Puck drop 10:00 PM ET; ended at 12:40 AM.</p></body></html>" : GAME_PAGES[url] ?? "", contentType: "text/html", status: 200 }) };
+  assert.match((await sportsPart([PENGUINS], late, undefined, MORNING)).lines.join("\n"), /Penguins lost 4-3/);
+});
+
+// Intent: the routines' 350 of 900 is one allowance: the digest's Sports and a weekly routine's three saved searches draw on the same near-cap ledger.
+test("the digest's Sports and a routine's three saved searches spend from one near-cap allowance", async (t) => {
+  const world = sportsWeb();
+  const { ledger, deps, def } = setup(t, digestDef(SOURCES.filter((entry) => entry.kind !== "calendar")));
+  const share = RESEARCH_LIMITS.routineSearchesPerWindow;
+  for (let n = 0; n < share - 7; n++) assert.ok(ledger.reserveRoutineSearch(MORNING.getTime() - 1000 - n, RESEARCH_LIMITS.searchesPerWindow, share, RESEARCH_LIMITS.windowMs));
+  const { search, page, resolve } = world.web;
+  deps.web = { lookup: { search, page, resolve, read: world.web.read } };
+  await runNow(deps, def, new Tally());
+  assert.equal(world.searched.length, 4);
+  const saved = routineReserve(ledger, () => MORNING.getTime());
+  assert.deepEqual([saved(), saved(), saved(), saved()].map((answer) => answer.ok), [true, true, true, false]);
 });
 
 // Intent: closing yesterday's slot as missed cannot delete today's early manual result, which belongs to today's slot.
