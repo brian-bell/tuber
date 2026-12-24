@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { newBriefing } from "../src/briefings/edit.js";
 import { parseWanted } from "../src/briefings/finder.js";
 import { findBriefing, MOST_SEARCHES } from "../src/briefings/find-briefing.js";
-import { readSource, SourceError } from "../src/briefings/readers.js";
+import { plainName, readSource, SourceError } from "../src/briefings/readers.js";
 import { briefingServices as services, F, THURSDAY, world } from "./finder-world.js";
 
 // Intent: the approved plan for describing a briefing's sources in Telegram (TUBE-183, piece describe-briefing-sources), from the owner's words:
@@ -132,6 +132,12 @@ test("a feed's title cannot put a link, a mention or markup in the question", as
   const question = await w.say(DESCRIPTION);
   assert.match(question, /^Feeds and pages: Free tokens visit everyone Daily News$/m);
   assert.doesNotMatch(question, /evil|https?:\/\/|\]\(/);
+});
+
+// Intent: the same finding, "preserve ordinary names": only link, mention and markup syntax goes, so a technical feed's name is shown as it is.
+test("ordinary feed names, C# and snake_case among them, are shown and kept as they are", () => {
+  for (const name of ["C# Weekly", "F# and .NET news", "snake_case_blog", "AT&T Labs", "Rust (nightly) notes", "Simon Willison's Weblog"]) assert.equal(plainName(name), name);
+  assert.equal(plainName("#hashtag @name _soft_ *bold* ~gone~ [a](b)"), "hashtag name soft bold gone a (b)");
 });
 
 test("a description that mixes a digest's parts with a briefing's sources is refused before any check, however the checks would have gone", async () => {

@@ -3,7 +3,7 @@
 // any plausible project, package, feed or paper the model names. A run spends gateway model calls, so the captain approves it first.
 //
 //   node dist/test/live/topic-only.js --dry   no gateway request: shows the model and the trial's reservation guard in force
-//   CLOUDFLARE_ACCOUNT_ID=… TUBER_CLOUDFLARE_AI_TOKEN=… TUBER_LIVE_MODEL=<company/model> [TUBER_TRIAL=on] node dist/test/live/topic-only.js
+//   CLOUDFLARE_ACCOUNT_ID=… TUBER_CLOUDFLARE_AI_TOKEN=… TUBER_LIVE_MODEL=<priced company/model> TUBER_TRIAL=on node dist/test/live/topic-only.js
 //
 // It exits 0 only when exactly one complete question went to the owner, it named each source it would save, the searches a run spends match the
 // searches saved, nothing was saved before the yes, and the yes saved exactly the sources the question named.
@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { activeModel } from "../../src/status.js";
 import { reservedCost, trialFetch } from "../../src/trial.js";
 import { acceptingServices, world } from "../finder-world.js";
+import { compareQuestion } from "./compare.js";
 import { assertPaidGuard } from "./paid-guard.js";
 
 const spec = process.env.TUBER_LIVE_MODEL;
@@ -66,22 +67,8 @@ await w.say("yes");
 const [saved] = w.store.briefings();
 assert.ok(w.store.briefings().length === 1 && saved && saved.sources.length >= 1, "the yes saved one routine with sources");
 
-// The complete source lines of the question, each heading's entries in the order saved, against what the one saved routine holds.
-const shown = (label: string) => label.replace(/^(?:arXiv|Search): /, "");
-const groups: [string, (kind: string, label: string) => boolean][] = [
-  ["Projects", (kind) => kind === "github-releases"],
-  ["Advisories", (kind) => kind === "ghsa"],
-  ["Feeds and pages", (kind, label) => (kind === "feed" || kind === "page") && !label.startsWith("arXiv: ")],
-  ["arXiv", (kind, label) => label.startsWith("arXiv: ")],
-  ["Searches", (kind) => kind === "search"],
-];
-const expected = groups.flatMap(([heading, has]) => {
-  const names = saved.sources.filter((source) => has(source.kind, source.label)).map((source) => shown(source.label));
-  return names.length ? [`${heading}: ${names.join(", ")}`] : [];
-});
-const displayed = question.split("\n").filter((line) => groups.some(([heading]) => line.startsWith(`${heading}: `)));
-assert.deepEqual(displayed, expected, "the question's source lines are exactly the saved sources");
-const searches = saved.sources.filter((source) => source.kind === "search").length;
-assert.ok(searches === 0 || new RegExp(`${searches} saved searches? spends? ${searches}`).test(question), "the searches a run spends match the searches saved");
+const problems = compareQuestion(question, saved.sources);
+assert.deepEqual(problems, [], "the question and the saved routine agree");
+const expected = question.split("\n").filter((line) => /^(?:Projects|Advisories|Feeds and pages|arXiv|Searches): /.test(line));
 console.log(`the model's two steps ran (${gateway.finder.length} finder, ${gateway.route} tool route requests); the question and the saved routine agree on:`);
 for (const line of expected) console.log(`  ${line}`);
