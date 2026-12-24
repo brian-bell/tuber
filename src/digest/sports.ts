@@ -144,14 +144,25 @@ function tied(text: string, spans: { page: number; text: string }[], ask: Ask, t
   return spans.some((span) => marks(ask, span.text).some((one) => given.includes(one)) && (namesDay(ask.date, span.text) || namesWeekday(ask.date, span.text)));
 }
 
+// True when a passage writes a date or a weekday and none of them is the game's. "Today" and "tonight" may be the game's day, so a passage
+// that says either is not counted as naming only another one.
+function namesOnlyOtherDay(date: string, passage: string): boolean {
+  if (namesDay(date, passage) || namesWeekday(date, passage) || /\b(?:today|tonight)\b/i.test(passage)) return false;
+  return namesOtherDate(date, passage) || [...passage.matchAll(WEEKDAY_WORD)].length > 0;
+}
+
 // A statement code could not keep leaves the game unconfirmed only when it still points at this team's game on the day asked about. On a
 // day a team is off, a reader asked about that day tends to answer with the nearest game on another, and that is no game found. The day
 // may stand anywhere on a cited page, its title included, because a reader often cites a recap's score without the separate line that
-// dates it.
+// dates it. But when every cited passage that gives a score or start names only another day, the statement is about that day's game,
+// whatever else its page dates: ESPN's preview of a Friday night game reads "Minneapolis; Friday, 8 p.m. EST" while its game strip gives
+// the start's UTC day, Saturday's date.
 function pointsAtGame(spans: string[], ask: Ask, evidence: Evidence, title: (page: number) => string): boolean {
   const cited = spans.map((id) => evidence.spans.get(id.trim())).filter((span) => span !== undefined);
   const text = withTitles(cited, title);
   const page = (n: number) => [title(n), ...[...evidence.spans.values()].filter((span) => span.page === n).map((span) => span.text)].join("\n");
+  const marked = cited.filter((span) => mark(ask).test(span.text));
+  if (marked.length > 0 && marked.every((span) => namesOnlyOtherDay(ask.date, span.text))) return false;
   return namesTeam(text, ask) && !OTHER_SIDE.test(text) && mark(ask).test(text) && cited.some((span) => namesDay(ask.date, page(span.page)));
 }
 

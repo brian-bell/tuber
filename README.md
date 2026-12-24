@@ -178,7 +178,8 @@ and changing the prompt changes only the prompt. Setting up spends no search. `/
   its Eastern start does, since a date elsewhere on a page may be when it was posted. The date itself may come from the
   title of a page the statement cites, where ESPN writes it ("Thunder vs. Timberwolves (Dec 25, 2026) Pregame"). The message has no links. Teams that are off are left out, and with no game at all it says "Nobody plays." A game the
   search did not find is a game missed, so that line can be wrong, and an answer about another day's game counts as
-  none found; a team whose search or pages failed, or whose answer code could not check although a page it cites
+  none found, as does one whose score or start stands only in passages that name another day, even when its page writes
+  the day asked about elsewhere (ESPN's game strip writes a night game's start as the next UTC day); a team whose search or pages failed, or whose answer code could not check although a page it cites
   names that day, is named as unconfirmed.
 
 A part that cannot be read says so in one line and the rest goes out. Without the calendar permission the Calendar part
