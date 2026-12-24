@@ -325,7 +325,7 @@ test("plan check 6: a file the library refuses is set aside under a dated name, 
 });
 
 test("plan check 8: the model check set's version is the one the pi client gave it (changed once on purpose)", () => {
-  assert.equal(suiteVersion(), "2652534ca1a21186");
+  assert.equal(suiteVersion(), "5b4dd0213fb3196f");
 });
 
 test("plan check 9: opening the kernel and running one task opens no connection and no listening socket", async () => {
@@ -709,7 +709,8 @@ test("a kill after the model answered and before Telegram took the reply is no c
   deliver(dir, ["msg-1 hello"]);
   for (let round = 1; round <= 2; round++) {
     const stuck = start(dir, "stuck");
-    await until(() => lines(dir, "calls.log").length === round && lines(dir, "attempts.log").length === round, "the model's answer and Telegram's first send attempt");
+    // The first round asks the model; the conversation file then holds the answer, so a restart sends it again with no second request.
+    await until(() => lines(dir, "calls.log").length === 1 && lines(dir, "attempts.log").length === round, "the model's answer and Telegram's send attempt");
     await kill(stuck);
   }
   const last = start(dir, "answer");
@@ -717,6 +718,7 @@ test("a kill after the model answered and before Telegram took the reply is no c
   await stopCleanly(last);
   assert.match(lines(dir, "sent.log")[0]!, /ok:msg-1/);
   assert.ok(!/cut off my answer/.test(lines(dir, "sent.log")[0]!));
+  assert.deepEqual(lines(dir, "calls.log"), ["call msg-1"]);
 });
 
 // Intent: the review's finding required-scenario-boundaries: a kill after the cursor has moved and before the kernel recorded the task.

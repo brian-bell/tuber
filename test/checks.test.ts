@@ -234,8 +234,10 @@ test("a chat reply that stopped at the output limit leaves no verdict on the mod
 });
 
 // Intent: the check's conversation case is what the selector gives chat for it, so it cannot drift from live chat.
-test("the conversation check carries the earlier exchange through the production selector", () => {
-  assert.match(render(CHAT_CASES[0]!.context), /You: my sister is called Ottoline[\s\S]*Tuber: A lovely name/);
+test("the conversation check asks through the living conversation after an earlier message, with the production selector's context", () => {
+  assert.equal(CHAT_CASES[0]!.earlier, "my sister is called Ottoline");
+  assert.equal(CHAT_CASES[0]!.message, "what was her name again?");
+  assert.equal(render(CHAT_CASES[0]!.context), "");
 });
 
 test("the production routing policy is run as part of the check, each message sent the way the cases say", async () => {

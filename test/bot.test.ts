@@ -33,7 +33,7 @@ before(async () => {
 });
 after(() => service.close());
 
-function setup(options: { chat?: FakeChat; store?: Ledger; production?: boolean; env?: NodeJS.ProcessEnv; model?: StandInModel; checked?: boolean; now?: number; ready?: () => void; mailbox?: Gmail; skills?: Skills; library?: Library } = {}) {
+function setup(options: { chat?: FakeChat; store?: Ledger; production?: boolean; env?: NodeJS.ProcessEnv; model?: StandInModel; checked?: boolean; now?: number; ready?: () => void; mailbox?: Gmail; skills?: Skills; library?: Library; kernelDir?: string } = {}) {
   const opened: string[] = [];
   const library = options.library ?? new Library();
   const chat = options.chat ?? new FakeChat();
@@ -53,6 +53,7 @@ function setup(options: { chat?: FakeChat; store?: Ledger; production?: boolean;
     skills,
     ledger: store,
     ownerId: OWNER,
+    ...(options.kernelDir ? { kernelDir: options.kernelDir } : {}),
     fetchPage: async (url) => {
       opened.push(url);
       return page(url, ARTICLE);
@@ -440,7 +441,7 @@ test("under auto each routed company is sent the conversation, which survives le
     const gateway = chatIdentity(config());
     const checkAt = (id: string) => store.recordCheck(id, checkKey(config(), parseSpec(id)!), true, "2026-12-15T00:00:00Z");
     for (const id of [...pick, "anthropic/claude-sonnet-5.5"]) checkAt(id);
-    let made = setup({ store, production: true });
+    let made = setup({ store, production: true, kernelDir: dir });
     await made.bot.handle(made.chat.says("model auto"));
     assert.equal(made.chat.texts.at(-1), "Model: auto");
 
@@ -465,7 +466,7 @@ test("under auto each routed company is sent the conversation, which survives le
 
     store.close();
     store = Ledger.open(dir);
-    made = setup({ store, production: true, chat: made.chat });
+    made = setup({ store, production: true, chat: made.chat, kernelDir: dir });
     await made.bot.handle(made.chat.says("model auto"));
     await made.bot.handle(made.chat.says("what did I tell you?"));
     assert.equal(requests.at(-1)!.headers.get("cf-aig-session-id"), session);

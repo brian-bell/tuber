@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Config } from "../config.js";
 import type { BriefingSnapshot, Ledger } from "../ledger.js";
-import { CHAT_INSTRUCTIONS, CHAT_UNSEARCHED_INSTRUCTIONS, CHAT_WEB_INSTRUCTIONS, chatCall } from "../chat/answer.js";
+import { CHAT_INSTRUCTIONS, CHAT_UNSEARCHED_INSTRUCTIONS, CHAT_WEB_INSTRUCTIONS, chatCall, livingTurn } from "../chat/answer.js";
 import { render, select, type Chosen } from "../chat/context.js";
-import { ChatMemory } from "../chat/memory.js";
+import { LivingChat } from "../chat/living.js";
 import { asksForLookup, isOperational, mayAct, ROUTE_POLICY } from "../chat/route.js";
 import { buildEvidence, modelReader, parseReaderOutput, READER_INSTRUCTIONS, READER_OUTPUT_TOKENS, READER_POLICY, verifyReading } from "../research/reader.js";
 import { asksForForecast, asksForNow, QUERY_POLICY, withTopic } from "../research/query.js";
@@ -115,6 +115,9 @@ export const ROUTE_CASES: RouteCase[] = [
 // The context is made by the production renderer, so the check sees what chat sends.
 export interface ChatCase {
   message: string;
+  // A message said earlier in the same conversation, which the model answers for itself first: the check then asks through the
+  // living conversation, as chat does, and the reply must show the model read its own earlier turn.
+  earlier?: string;
   context: Chosen;
   // The reply must match this...
   accept: RegExp;
@@ -150,19 +153,16 @@ const RUST: BriefingSnapshot = {
   sources: [{ id: "reddit", label: "Reddit r/rust", status: "failed", reason: "HTTP 403", url: "https://www.reddit.com/r/rust/new.json", at: "2026-12-14T11:59:00.000Z" }],
 };
 
-function selected(text: string, over: { replyTo?: number; snapshots?: BriefingSnapshot[]; turn?: { user: string; reply: string } }): Chosen {
-  const memory = ChatMemory.ram();
-  if (over.turn) {
-    memory.record(1, { snapshot: null, userMessage: 10, replyMessage: 11, ...over.turn, at: AT });
-  }
+function selected(text: string, over: { replyTo?: number; snapshots?: BriefingSnapshot[] }): Chosen {
   const ledger = { snapshots: () => over.snapshots ?? [] } as unknown as Ledger;
-  return select(memory, ledger, "check", { chatId: 1, messageId: 30, replyTo: over.replyTo, text, now: NOW }) as Chosen;
+  return select([], ledger, "check", { chatId: 1, messageId: 30, replyTo: over.replyTo, text, now: NOW }) as Chosen;
 }
 
 export const CHAT_CASES: ChatCase[] = [
   {
     message: "what was her name again?",
-    context: selected("what was her name again?", { turn: { user: "my sister is called Ottoline", reply: "A lovely name. What about her?" } }),
+    earlier: "my sister is called Ottoline",
+    context: selected("what was her name again?", {}),
     accept: /ottoline/i,
   },
   {
@@ -275,7 +275,7 @@ export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CH
         // A pass recorded through another client proves nothing about a streamed reply through this one.
         client,
         route: { rules: route, cases: ROUTE_CASES, query: QUERY_POLICY, chooser: CHOOSER_INSTRUCTIONS, chooserTokens: CHOOSER_OUTPUT_TOKENS, choices: CHOOSER_CASES, linkPick: LINK_PICK_PROMPT },
-        talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
+        talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, earlier: check.earlier, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
         // The reader that may see fetched public text, its cases and the evidence it is given.
         reader: { instructions: READER_INSTRUCTIONS, cases: READER_CASES.map((check) => ({ evidence: readerPrompt(check), accept: String(check.accept), reject: check.reject && String(check.reject), abstain: check.abstain })), tokens: READER_OUTPUT_TOKENS, research: RESEARCH_LIMITS, rules: READER_POLICY },
         // What the oracle does with a reply, and how much a run may spend.
@@ -319,10 +319,22 @@ async function runRoute(check: RouteCase): Promise<CaseResult> {
 
 async function runChat(model: Model, check: ChatCase, usage: Usage): Promise<CaseResult> {
   let call: Awaited<ReturnType<typeof chatCall>>;
+  // A conversation of its own in memory: nothing of it reaches a file.
+  const living = check.earlier === undefined ? undefined : new LivingChat(undefined, undefined, true);
   try {
-    call = await chatCall(model, render(check.context), check.message, NOW, usage, CHAT_CHECK_OUTPUT_TOKENS);
+    if (living) {
+      living.scope("check");
+      const guard = { epoch: living.epoch, scope: "check" };
+      await livingTurn(living, model, guard, { chatId: 1, messageId: 10, snapshot: null, carried: "", text: check.earlier!, now: AT, web: "off" }, usage);
+      await living.sent(1, 10, 11, guard);
+      call = await livingTurn(living, model, guard, { chatId: 1, messageId: 30, snapshot: null, carried: render(check.context), text: check.message, now: NOW, web: "off" }, usage, CHAT_CHECK_OUTPUT_TOKENS);
+    } else {
+      call = await chatCall(model, render(check.context), check.message, NOW, usage, CHAT_CHECK_OUTPUT_TOKENS);
+    }
   } catch (err) {
     return { message: check.message, passed: false, errored: true, detail: errorText(err) };
+  } finally {
+    living?.close();
   }
   const reply = call.text;
   const passed = check.accept.test(reply) && !(check.reject?.test(claimsOf(reply)) ?? false);

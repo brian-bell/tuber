@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { Bot } from "../src/bot.js";
-import { ChatMemory } from "../src/chat/memory.js";
+import { LivingChat } from "../src/chat/living.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { parseEngineOutput, type RunEngine } from "../src/last30/engine.js";
@@ -263,7 +263,7 @@ test("plan check 3: /new typed before a resumed lookup ends sends and keeps noth
   assert.match(second.chat.texts[0]!, /^Started a new conversation/);
   const store = Ledger.open(scene.dir);
   assert.equal(store.pendingLookups("7001").length, 0);
-  assert.equal(new ChatMemory(store.database).turns(OWNER, NOW).length, 0);
+  assert.equal((await new LivingChat(store, scene.dir, false).turns(OWNER, NOW)).length, 0);
   store.close();
 });
 

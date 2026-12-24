@@ -265,7 +265,7 @@ test("status shows a responder only for the gateway that received the request", 
 });
 
 // Intent: restarting after the upgrade keeps what was said and the briefings sent, as every restart does.
-test("an identity from before company isolation was dropped moves to the gateway's, keeping turns and briefing index", () => {
+test("an identity from before company isolation was dropped moves to the gateway's, keeping the conversation's record and the briefing index", () => {
   for (const company of ["anthropic", ""]) moveLegacy(company);
 });
 
@@ -273,17 +273,15 @@ function moveLegacy(company: string) {
   const store = ledger();
   const gatewayKey = "0123456789abcdef0123456789abcdef/tuber";
   store.reconcileChat(`${company}@${gatewayKey}`);
-  store.database.prepare("INSERT INTO chat_scope (id, provider) VALUES (1, ?)").run(`bot/1/${company}@${gatewayKey}/3`);
-  store.database.prepare("INSERT INTO chat_turns (chat_id, snapshot, user_message, reply_message, user_text, reply_text, at) VALUES (1, NULL, 1, 2, 'hi', 'hello', 5)").run();
+  store.setSetting("chat_living", JSON.stringify({ scope: `bot/1/${company}@${gatewayKey}/3`, file: "chat-0123456789abcdef.sqlite", last: 5 }));
   store.addSnapshot({ chatId: 1, messageId: 9, provider: `bot/1/${company}@${gatewayKey}/3`, name: "rust", title: "Rust", kind: "briefing", sentAt: "2026-12-18T12:00:00.000Z", claims: [], sources: [] });
 
   store.reconcileChat(gatewayKey);
 
-  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 1);
-  assert.equal(store.database.prepare("SELECT provider FROM chat_scope").get()!.provider, `bot/1/${gatewayKey}/3`);
+  assert.deepEqual(JSON.parse(store.setting("chat_living")!), { scope: `bot/1/${gatewayKey}/3`, file: "chat-0123456789abcdef.sqlite", last: 5 });
   assert.equal(store.snapshots(1, `bot/1/${gatewayKey}/3`, "2000-01-01T00:00:00Z").length, 1);
   store.reconcileChat("another/gateway");
-  assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM chat_turns").get()!.n, 0);
+  assert.equal(store.setting("chat_living"), undefined);
 }
 
 test("a setting is unchecked until a pool model has a result, usable when one passed, failed when all failed", () => {

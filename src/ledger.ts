@@ -3,7 +3,6 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BriefingDef } from "./briefings/types.js";
-import { CHAT_SCHEMA, CLEAR_CHAT } from "./chat/memory.js";
 
 export interface CheckRecord {
   suite: string;
@@ -104,7 +103,6 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS repairs (reading_id TEXT PRIMARY KEY, failure TEXT NOT NULL, outcome TEXT NOT NULL, actions INTEGER NOT NULL, tries INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS briefings (name TEXT PRIMARY KEY, position INTEGER NOT NULL, definition TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS briefing_slots (name TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (name, day));
-      ${CHAT_SCHEMA}
       CREATE TABLE IF NOT EXISTS briefing_snapshots (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL, sent_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (provider, chat_id, message_id));
       CREATE TABLE IF NOT EXISTS search_log (at INTEGER NOT NULL, routine INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS pending_updates (bot TEXT NOT NULL, update_id INTEGER NOT NULL, body TEXT NOT NULL, turn_open INTEGER NOT NULL DEFAULT 0, cuts INTEGER NOT NULL DEFAULT 0, effect TEXT, unsent TEXT, PRIMARY KEY (bot, update_id));
@@ -126,6 +124,25 @@ export class Ledger {
       }
     }
     this.migrateRoutines();
+    this.retireChatTurns();
+  }
+
+  // The chat's exchanges were rows here, with the words of both sides. The conversation now lives in a file of its own (chat/living.ts)
+  // that is deleted whole, so the rows go and the tables with them. The previous release makes the empty tables again if it runs.
+  // Under one write lock after a recheck, since the bot and the timer open the ledger together and both may see the old tables.
+  private retireChatTurns(): void {
+    const present = () => this.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('chat_turns', 'chat_scope')").get()!.n !== 0;
+    if (!present()) return;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      // SQLite leaves a dropped table's words in free pages unless it is told to overwrite them.
+      if (present()) this.db.exec("PRAGMA secure_delete = ON; DELETE FROM chat_turns; DROP TABLE IF EXISTS chat_turns; DROP TABLE IF EXISTS chat_scope;");
+      this.db.exec("COMMIT");
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   // The build queue keeps its jobs in this same file.
@@ -619,7 +636,7 @@ export class Ledger {
     if (held?.replace(/^[a-z0-9-]*@/, "") === identity && held !== identity) {
       this.db.exec("BEGIN");
       try {
-        this.db.prepare("UPDATE chat_scope SET provider = REPLACE(provider, ?, ?)").run(held, identity);
+        this.db.prepare("UPDATE settings SET value = REPLACE(value, ?, ?) WHERE name = 'chat_living'").run(held, identity);
         this.db.prepare("UPDATE briefing_snapshots SET provider = REPLACE(provider, ?, ?)").run(held, identity);
         this.db.prepare("UPDATE settings SET value = ? WHERE name = 'chat_identity'").run(identity);
         this.db.exec("COMMIT");
@@ -632,7 +649,8 @@ export class Ledger {
     this.db.exec("BEGIN");
     try {
       if (held !== undefined) {
-        this.db.exec(CLEAR_CHAT);
+        // The conversation's file goes with its record: the bot deletes any file no record owns (chat/living.ts).
+        this.db.prepare("DELETE FROM settings WHERE name = 'chat_living'").run();
         this.db
           .prepare("INSERT INTO settings (name, value) VALUES ('chat_epoch', '1') ON CONFLICT(name) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)")
           .run();

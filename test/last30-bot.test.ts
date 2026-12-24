@@ -204,7 +204,7 @@ test("a 30-day job canceled by a model change stays canceled when the model is s
   const w = world({}, { youtube: new Promise<void>((resolve) => (release = resolve)) });
   w.store.recordCheck("google/gemini-3.8-flash", checkKey(config({}), parseSpec("google/gemini-3.8-flash")!), true, "2026-12-15T00:00:00Z");
   await w.bot.handle(w.chat.says("hello there"));
-  const turns = w.bot["memory"].turns(OWNER, NOW).length;
+  const turns = (await w.bot["living"].turns(OWNER, NOW)).length;
   assert.ok(turns > 0, "no completed turn to keep");
   await w.bot.handle(w.chat.says("/last30days home assistant"));
   // The engine and news have answered; only YouTube is pending when the job is canceled.
@@ -216,7 +216,7 @@ test("a 30-day job canceled by a model change stays canceled when the model is s
   await w.bot.idle();
 
   assert.equal(w.chat.sent.length, before, w.chat.texts.slice(before).join(" | "));
-  assert.equal(w.bot["memory"].turns(OWNER, NOW).length, turns);
+  assert.equal((await w.bot["living"].turns(OWNER, NOW)).length, turns);
 });
 
 test("a 30-day question does not wait for a routine that holds only the browser, and while it runs it holds the engine and not the browser", async () => {

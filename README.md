@@ -201,16 +201,16 @@ about it, or name it ("the Rust digest", "today's digest"). With two that fit an
 nothing to tell them apart, Tuber asks which. A failure shown is the one recorded when
 the briefing was made, not a new check.
 
-Like any chat with a running context, every message carries the recent exchanges and the
-newest briefing of the last day, and with it up to two older ones the conversation asked about, and the model judges what matters. The conversation
-keeps 12 exchanges for 24 hours, on disk so a restart keeps them (`TUBER_CHAT_MEMORY=ram`
-keeps them in memory only). A request carries at most 8 KiB of it, each turn with the time
-it was said. A reply to one of Tuber's answers also names that answer. What a request
-saved or looked up stays as its title, version, date, advisory numbers and link, never
-a summary. `/new` clears it and any question waiting for a yes. A change of the gateway clears
-it for good. A change of model, even to another company's, keeps it, so what you told
-one company can be read by another. The model check runs the tool cases,
-the routing policy (code, no model) and three tool-free chat cases through the same
+Chat is one living conversation: the model reads its real earlier turns, each message with the
+time it was said, plus the newest briefing of the last day and up to two older ones the conversation asked about
+(at most 8 KiB of briefing context for a message). A reply to one of Tuber's answers also names that answer. What a request
+saved or looked up enters as its title, version, date, advisory numbers and link, never a
+summary. The conversation is kept in a file of its own in the state folder, so a restart keeps it
+(`TUBER_CHAT_MEMORY=ram` keeps it in memory-backed storage that is gone when Tuber stops). It is deleted
+whole by `/new` (which also clears any question waiting for a yes), by a change of the gateway, and after 24 hours with no message;
+at the 40th exchange Tuber starts a new one and says so. Nothing is compacted or summarized by a model. A change of model, even to another
+company's, keeps it, so what you told one company can be read by another. The model check runs the tool cases,
+the routing policy (code, no model) and three tool-free chat cases (one a real two-message conversation) through the same
 renderer and instructions chat uses, with its own output cap for each kind so the whole
 run stays under the trial limit; a change to any of them means each model passes its
 check again.
