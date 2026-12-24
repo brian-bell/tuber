@@ -783,6 +783,39 @@ test("a final stands when the passage that gives its score names yesterday's wee
   assert.deepEqual(await read("as Timberwolves beat Bucks 104-96"), ["I could not confirm the games for Timberwolves."]);
 });
 
+// Intent: the approved plan's "today's games with opponent, home or away, ET start and TV". On Wednesday 2026-12-23 the Penguins were off,
+// on the break that followed Tuesday's game. NHL.com's projected lineups for that Tuesday game (recorded Dec 24, trimmed to its article)
+// give its start as "7 p.m. ET; SN-PIT, MSG-B", naming no day, and nhl.com/penguins/ (the page recorded for the final above) dates its
+// Tuesday night video cards "Dec 23, 2026" because the site writes each card's time as its UTC day. A start the reader cites beside that
+// stamp is not today's game.
+test("a game whose start passage names no day is not today's, though another cited page writes today's date", async () => {
+  const home = "https://www.nhl.com/penguins/";
+  const lineups = "https://www.nhl.com/news/buffalo-sabres-pittsburgh-penguins-game-preview-december-22-2026";
+  const pages: Record<string, string> = { [home]: F("penguins-home.html"), [lineups]: F("penguins-sabres-lineups.html") };
+  const world = sportsWeb({
+    claim: (question) => (question.includes("Do the") ? [{ text: "The Pittsburgh Penguins host the Buffalo Sabres at 7 p.m. ET.", phrase: "7 p.m. ET; SN-PIT", also: ["SABRES (18-13-5) at PENGUINS", "BUF at PIT | Recap"] }] : []),
+  });
+  const wednesday = new Date("2026-12-23T12:00:00.000Z");
+  const lookup: SportsWeb = { ...world.web, search: async () => [{ url: home }, { url: lineups }], page: async (url) => ({ url, body: pages[url]!, contentType: "text/html", status: 200 }), now: () => wednesday.getTime() };
+  assert.deepEqual((await sportsPart([PENGUINS], lookup, undefined, wednesday)).lines, ["I could not confirm the games for Penguins."]);
+});
+
+// Intent: the same words. ESPN's preview of the Thunder at Timberwolves game on Friday 2026-12-25 (recorded the morning before, trimmed to
+// its game strip and article) gives the start as "Minneapolis; Friday, 8 p.m. EST", and ESPN's Timberwolves schedule (recorded then, trimmed
+// to the weeks around the game) dates it "Fri, Dec 25" beside a start that names no zone. A start whose own passage names today's weekday
+// stands beside the date another passage gives.
+test("a game stands when the passage that gives its Eastern start names today's weekday and another cited passage gives the date", async () => {
+  const preview = "https://www.espn.com/nba/preview/_/gameId/401909100";
+  const schedule = "https://www.espn.com/nba/team/schedule/_/name/min/minnesota-timberwolves";
+  const pages: Record<string, string> = { [preview]: F("wolves-thunder-preview.html"), [schedule]: F("wolves-schedule.html") };
+  const world = sportsWeb({
+    claim: (question) => (question.includes("Do the") ? [{ text: "The Minnesota Timberwolves host the Oklahoma City Thunder at 8 p.m. EST.", phrase: "Minneapolis; Friday, 8 p.m. EST", also: ["vs. Minnesota Timberwolves", "Fri, Dec 25"] }] : []),
+  });
+  const friday = new Date("2026-12-25T12:00:00.000Z");
+  const lookup: SportsWeb = { ...world.web, search: async () => [{ url: preview }, { url: schedule }], page: async (url) => ({ url, body: pages[url]!, contentType: "text/html", status: 200 }), now: () => friday.getTime() };
+  assert.deepEqual((await sportsPart([WOLVES], lookup, undefined, friday)).lines, ["Today:", "• The Minnesota Timberwolves host the Oklahoma City Thunder at 8 p.m. EST; TV channel not confirmed."]);
+});
+
 // Intent: the owner's approved ten searches a morning, kept when Telegram refuses the message and the slot is tried again.
 test("a send that is retried the same morning reuses the Sports already found and spends no more searches", async (t) => {
   const world = sportsWeb();
