@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertPaidGuard, failureLines, redact, sourceLines } from "./live/paid-guard.js";
+import { checkProof } from "./live/proof.js";
 
 // Intent: TUBE-188 review, "make the paid proof fail closed before network access unless its fixed model is priced and trial mode is on".
 test("the paid topic-only run refuses to start without a priced fixed model and the trial guard", () => {
@@ -23,17 +24,37 @@ test("a protected run's failure text drops the kept values and token-shaped word
 });
 
 // Intent: TUBE-188 review, "write only the checked source summary, keep fixed failure diagnostics, reject any raw reply at either sink".
-test("a failed run with a gateway-error reply keeps no raw reply, and a success keeps only checked source lines", () => {
-  const token = "cfut_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+const token = "cfut_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123";
+const botWorld = (reply: string, saved: { sources: never[] }[] = []) => ({
+  say: async () => reply,
+  chat: { texts: [reply] },
+  store: { briefings: () => saved },
+});
+
+test("a failed proof run writes no raw bot reply at either sink, and a failing check's lines carry no token", async () => {
   const reply = `Model unavailable: 401 {"errors":[{"message":"bad ${token}"}]}`;
-  const error = Object.assign(new Error(`request failed with ${token}`), { name: `Err ${token}` });
-  const lines = failureLines(error, [token], { finder: 0, route: 1, refused: ["HTTP 401"], botMessages: 1 });
+  const sink: string[] = [];
+  const gateway = { finder: [], route: 0 };
+  let thrown: unknown;
+  await checkProof(botWorld(reply), "Every Monday at 8 send me a briefing on LLM engineering.", gateway, (line) => sink.push(line)).catch((error) => { thrown = error; });
+  assert.ok(thrown instanceof Error, "the proof refuses a gateway error reply");
+  const lines = [...sink, ...failureLines(Object.assign(thrown, { name: `Err ${token}` }), [token], { finder: 0, route: 0, refused: ["HTTP 401"], botMessages: 1 })];
+  assert.deepEqual(sink, []);
+  assert.equal(lines.join("\n").includes("Model unavailable"), false);
+  assert.equal(lines.join("\n").includes(token), false);
   assert.deepEqual(lines, [
-    "FAILED: Err [removed]: request failed with [removed]",
-    "gateway requests seen: 0 finder, 1 tool route; gateway answers: HTTP 401",
+    "FAILED: Err [removed]: exactly one complete question went to the owner 0 !== 1 ",
+    "gateway requests seen: 0 finder, 0 tool route; gateway answers: HTTP 401",
     "the bot sent 1 messages; none are kept here",
   ]);
-  assert.equal(lines.join("\n").includes("Model unavailable"), false);
-  assert.equal(reply.length > 0 && lines.some((line) => line.includes("errors")), false);
+});
+
+test("the checked source summary keeps only the source lines of the question", () => {
   assert.deepEqual(sourceLines(`Model unavailable: 401 ${token}\nProjects: a/b releases\nSearches: x\nReply yes to do it`), ["Projects: a/b releases", "Searches: x"]);
+});
+
+// Intent: TUBE-188 review, "reject a blank value after trimming": production trims the gateway name to absent and sends the default that was refused.
+test("a paid start refuses a missing or whitespace-only gateway name", () => {
+  const base = { TUBER_LIVE_MODEL: "anthropic/claude-opus-5.5", TUBER_TRIAL: "on" };
+  for (const gateway of [undefined, "", " ", "\t "]) assert.throws(() => assertPaidGuard({ ...base, TUBER_CLOUDFLARE_GATEWAY: gateway }), /TUBER_CLOUDFLARE_GATEWAY/);
 });

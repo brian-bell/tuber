@@ -7,7 +7,7 @@ export function assertPaidGuard(env: Record<string, string | undefined>): void {
   if (!spec) throw new Error("a paid run needs TUBER_LIVE_MODEL, a fixed company/model setting");
   if (spec.endsWith("/auto") || spec === "auto") throw new Error("a paid run needs a fixed model, not Auto Router");
   if (reservedCost(spec, 1, 1) === undefined) throw new Error(`a paid run needs a priced model, and ${spec} has no price`);
-  if (!env.TUBER_CLOUDFLARE_GATEWAY) throw new Error("a paid run needs TUBER_CLOUDFLARE_GATEWAY named, because the repository default gateway name is refused for the kept token");
+  if (!env.TUBER_CLOUDFLARE_GATEWAY?.trim()) throw new Error("a paid run needs TUBER_CLOUDFLARE_GATEWAY named, because the repository default gateway name is refused for the kept token");
   if (env.TUBER_TRIAL !== "on") throw new Error("a paid run needs TUBER_TRIAL=on so every request is reserved against the trial limit");
 }
 

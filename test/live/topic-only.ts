@@ -12,8 +12,8 @@ import { appendFileSync } from "node:fs";
 import { activeModel } from "../../src/status.js";
 import { reservedCost, trialFetch } from "../../src/trial.js";
 import { acceptingServices, world } from "../finder-world.js";
-import { compareQuestion } from "./compare.js";
-import { assertPaidGuard, failureLines, sourceLines } from "./paid-guard.js";
+import { assertPaidGuard, failureLines } from "./paid-guard.js";
+import { checkProof } from "./proof.js";
 
 // A run through the secrets tool returns no output to its caller, so what it prints is also kept in the file named by --log=<path>: its own lines
 // and a failure's redacted, bounded lines (see failureLines), never a request body, a reply or a key.
@@ -75,18 +75,4 @@ if (dry) {
   process.exit(0);
 }
 
-const question = await w.say(words);
-const asked = w.chat.texts.filter((text) => /Reply yes to do it/.test(text));
-assert.equal(asked.length, 1, "exactly one complete question went to the owner");
-assert.equal(w.store.briefings().length, 0, "nothing is saved before the yes");
-assert.ok(gateway.route >= 1, "the real tool route was asked");
-assert.ok(gateway.finder.length >= 1 && gateway.finder.every((body) => body.includes(words)), "the real finder was asked, with the owner's own words");
-await w.say("yes");
-const [saved] = w.store.briefings();
-assert.ok(w.store.briefings().length === 1 && saved && saved.sources.length >= 1, "the yes saved one routine with sources");
-
-const problems = compareQuestion(question, saved.sources);
-assert.deepEqual(problems, [], "the question and the saved routine agree");
-const expected = sourceLines(question);
-note(`the model's two steps ran (${gateway.finder.length} finder, ${gateway.route} tool route requests); the question and the saved routine agree on:`);
-for (const line of expected) note(`  ${line}`);
+await checkProof(w, words, gateway, note);
