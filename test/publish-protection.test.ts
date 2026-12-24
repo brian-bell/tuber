@@ -34,9 +34,7 @@ test("each way the rules can fall short of the policy is a no, with its reason",
     ["main may be force pushed", (g, s) => (g.rulesets = all(s, { main: without(s.main, "non_fast_forward") })), /no non_fast_forward rule/],
     ["main may be deleted", (g, s) => (g.rulesets = all(s, { main: without(s.main, "deletion") })), /no deletion rule/],
     ["no pull request rule", (g, s) => (g.rulesets = all(s, { review: without(s.review, "pull_request") })), /one review.*no ruleset covers/],
-    ["no approving review", (g, s) => (g.rulesets = all(s, { review: withParameter(s.review, "pull_request", { required_approving_review_count: 0 }) })), /required_approving_review_count is not 1/],
     ["stale approvals kept", (g, s) => (g.rulesets = all(s, { review: withParameter(s.review, "pull_request", { dismiss_stale_reviews_on_push: false }) })), /dismiss_stale_reviews_on_push/],
-    ["the last pusher may approve", (g, s) => (g.rulesets = all(s, { review: withParameter(s.review, "pull_request", { require_last_push_approval: false }) })), /require_last_push_approval/],
     ["the test check is not required", (g, s) => (g.rulesets = all(s, { tests: withParameter(s.tests, "required_status_checks", { required_status_checks: [{ context: "lint", integration_id: 15368 }] }) })), /test check is not required/],
     ["any app may report the test check", (g, s) => (g.rulesets = all(s, { tests: withParameter(s.tests, "required_status_checks", { required_status_checks: [{ context: "test" }] }) })), /test check is not required from app 15368/],
     ["another app reports the test check", (g, s) => (g.rulesets = all(s, { tests: withParameter(s.tests, "required_status_checks", { required_status_checks: [{ context: "test", integration_id: 999 }] }) })), /test check is not required from app 15368/],
@@ -60,6 +58,15 @@ test("each way the rules can fall short of the policy is a no, with its reason",
     assert.equal(result.ok, false, name);
     assert.match((result as { reason: string }).reason, reason, name);
   }
+});
+
+// Intent: TUBE-168, "remove the hard human approval gate": a review rule that
+// asks for 0 approvals and no last-push approval is what the policy expects.
+test("a pull request rule with no required approval is accepted", async () => {
+  const result = await verdict((g, s) => {
+    g.rulesets = all(s, { review: withParameter(s.review, "pull_request", { required_approving_review_count: 0, require_last_push_approval: false }) });
+  });
+  assert.deepEqual(result, { ok: true });
 });
 
 test("a ruleset the policy does not name changes nothing, and a stricter one is accepted", async () => {

@@ -448,8 +448,8 @@ the code, so the App's signed token goes nowhere else.
 It refuses unless the rulesets hold what `deploy/github/` ships (listed in
 `src/publish/policy.ts`): `main` is never updated, force pushed or deleted
 directly, and changes only by pull request with the `test` check from GitHub Actions
-(app 15368) on an up-to-date branch, which no one bypasses, and one approving review of the
-last push, which a repository administrator may bypass only through a pull request, so that
+(app 15368) on an up-to-date branch, which no one bypasses, and a pull request with no
+approving review required, which a repository administrator may bypass only through a pull request, so that
 the owner merges their own pull request once `test` passes (the App's own readback cannot see
 a human bypass list, so that is confirmed in the repository's settings, not by the publisher); no branch outside `tuber-auto/*` and no tag is
 created, moved or deleted; and GitHub says the App could bypass none of them. It
