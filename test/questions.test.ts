@@ -657,8 +657,9 @@ test("plan check 6: a declined routine proposal's words are in neither kernel fi
   const l = library();
   const marker = "zebra-marker-4c1f7a90";
   const kernelFiles = () => readdirSync(dir).filter((name) => name.startsWith("session.sqlite"));
-  // Every file of the state folder: both databases and their write-ahead, shared-memory and journal files, as bytes.
-  const holding = (names: string[] = readdirSync(dir)) => names.filter((name) => readFileSync(join(dir, name)).includes(marker));
+  // Every file of the state folder, the tool route's run files included: both databases and their write-ahead, shared-memory and journal files, as bytes.
+  const files = (sub = ""): string[] => readdirSync(join(dir, sub), { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(join(sub, entry.name)) : [join(sub, entry.name)]));
+  const holding = (names: string[] = files()) => names.filter((name) => readFileSync(join(dir, name)).includes(marker));
   const first = await life(dir, l, { updates: typed("change the prompt of rust"), call: ["propose_routine_change", { action: "set_prompt", name: "rust", prompt: `Tell me about ${marker}` }] });
   assert.match(first.chat.texts[0]!, new RegExp(marker));
   assert.equal(first.store.questions().length, 1);
