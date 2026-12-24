@@ -30,7 +30,6 @@ test("each way the rules can fall short of the policy is a no, with its reason",
   const cases: [string, (g: FakeGitHub, s: Sets) => void, RegExp][] = [
     ["no rulesets", (g) => (g.rulesets = []), /main: update only .*no ruleset covers it/],
     ["unreadable rulesets", (g) => (g.rulesetStatus = 403), /cannot be read \(403\)/],
-    ["main may be updated", (g, s) => (g.rulesets = all(s, { main: without(s.main, "update") })), /update only.*no update rule/],
     ["main may be force pushed", (g, s) => (g.rulesets = all(s, { main: without(s.main, "non_fast_forward") })), /no non_fast_forward rule/],
     ["main may be deleted", (g, s) => (g.rulesets = all(s, { main: without(s.main, "deletion") })), /no deletion rule/],
     ["no pull request rule", (g, s) => (g.rulesets = all(s, { review: without(s.review, "pull_request") })), /one review.*no ruleset covers/],

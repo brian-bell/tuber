@@ -112,3 +112,15 @@ test("hosted CI fails, not skips, when it cannot run generated code under the un
   assert.equal(isolationSkip(true, ci), false);
   assert.equal(typeof isolationSkip(false, {}), "string");
 });
+
+// Intent: the captain's choice "Remove Restrict updates from main" (TUBE-178): no ruleset restricts updates to main,
+// so the App is stopped from merging only by the publisher's own code, and the other main protections stay.
+test("no shipped ruleset restricts updates to main, and deletion and force push of main stay closed", () => {
+  const sets = shipped() as Record<string, any>[];
+  const main = sets.find((s) => s.name === "tuber main: update only by a human through a pull request")!;
+  assert.deepEqual(main.rules.map((r: any) => r.type).sort(), ["deletion", "non_fast_forward"]);
+  for (const set of sets.filter((s) => s.target === "branch")) {
+    const covers = (set.conditions.ref_name.include as string[]).includes("~DEFAULT_BRANCH") || ((set.conditions.ref_name.include as string[]).includes("~ALL") && !(set.conditions.ref_name.exclude as string[]).includes("refs/heads/main"));
+    if (covers) assert.equal(set.rules.some((r: any) => r.type === "update"), false, `${String(set.name)} would restrict updates to main`);
+  }
+});
