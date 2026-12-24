@@ -439,3 +439,63 @@ test("a cut-off lookup whose model was changed to another company's before the r
   assert.equal(scene.outside, before, "the resumed lookup asked Brave, a page or a model");
   assert.deepEqual(second.chat.texts, []);
 });
+
+// Intent: AGENTS.md's rule that a second cut-off sends the owner one line and starts no third run. A lookup a start gives up on, or whose
+// saved row it can no longer read or run, does not keep the one place a lookup has: the owner's next typed question is looked up, never told
+// "I am still looking something up for you" until /new or a change of model company.
+const STILL = "I am still looking something up for you. Ask again once it answers.";
+const unrun: { name: string; cutOffs: number; rewrite?: (body: string) => string }[] = [
+  { name: "a restart gave up on it after two cut-offs", cutOffs: 2 },
+  { name: "its saved row was cut short", cutOffs: 1, rewrite: (body) => body.slice(0, Math.floor(body.length / 2)) },
+  {
+    name: "its saved model names an Auto Router company this release's pool does not have",
+    cutOffs: 1,
+    rewrite: (body) => {
+      assert.equal(parseSpec("mistral/auto"), null, "the pool has the company this case names");
+      const row = JSON.parse(body) as { job: { model: string } };
+      row.job.model = "mistral/auto";
+      return JSON.stringify(row);
+    },
+  },
+];
+for (const how of unrun) {
+  test(`a cut-off lookup that does not run again because ${how.name} lets the next typed question be looked up`, async () => {
+    const scene = new Scene();
+    scene.hangPage = true;
+    const first = scene.boot((chat) => [chat.says(QUESTION)]);
+    await until(() => scene.opened.length === 1, "the first run's page");
+    await first.end();
+    if (how.cutOffs === 2) {
+      const second = scene.boot();
+      await until(() => scene.opened.length === 2, "the second run's page");
+      await second.end();
+    }
+    assert.equal(lookupRows(scene.dir), 1, "the cut-off lookup was saved for the next start");
+    if (how.rewrite) {
+      const store = Ledger.open(scene.dir);
+      const [id] = store.pendingLookups("7001");
+      store.database.prepare("UPDATE pending_lookups SET body = ? WHERE bot = ? AND update_id = ?").run(how.rewrite(store.lookupRow("7001", id!)!.body), "7001", id!);
+      store.close();
+    }
+    const opened = scene.opened.length;
+
+    scene.hangPage = false;
+    let asked = 0;
+    const next = scene.boot(
+      (chat) => {
+        const update = chat.says(QUESTION);
+        asked = update.message!.message_id;
+        return [update];
+      },
+      { when: () => lookupRows(scene.dir) === 0 },
+    );
+    await until(() => /The service is operational \[1\]/.test(next.chat.texts.at(-1) ?? "") || next.chat.texts.includes(STILL), "the reply to the typed question");
+    await next.end();
+    assert.ok(!next.chat.texts.includes(STILL), "the typed question was refused as if a lookup were still running");
+    // The give-up line's words are plan check 2's; here it only has to come before the question is looked up.
+    if (how.cutOffs === 2) assert.match(next.chat.texts[0]!, /^A restart cut off your lookup twice/);
+    assert.match(next.chat.texts.at(-1)!, /The service is operational \[1\]/);
+    assert.equal(next.chat.sent.at(-1)!.replyTo, asked);
+    assert.equal(scene.opened.length, opened + 1, "only the typed question opened a page");
+  });
+}

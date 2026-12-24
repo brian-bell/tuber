@@ -200,8 +200,8 @@ export class Bot {
   // A change to the briefings waits here for the owner's own typed yes.
   private readonly changes: ChangeGate;
   private readonly briefings: BriefingChat;
-  // The one lookup running outside the queue, and the conversation it began in.
-  private lookup: { controller: AbortController } | undefined;
+  // The one lookup running outside the queue. `leftover` marks the place a start holds for the lookups the last process left, until one runs.
+  private lookup: { controller: AbortController; leftover?: true } | undefined;
   // A question about which failed source is meant, waiting for the owner's next typed message to name one.
   // The question put to a message's owner, kept for the one message that follows it.
   private readonly offered = new Map<number, Which>();
@@ -1180,15 +1180,20 @@ export class Bot {
   // The kernel's lookup host: what the lookup tasks call.
   private lookupHost(): LookupHost {
     const { ledger } = this.deps;
+    // A lookup the last process left that will not run lets go of the place this start held for it, as a run's end would: a place held for
+    // nothing would tell every later typed question that a lookup is still running, until /new or a change of model company.
+    const vacate = () => {
+      if (this.lookup?.leftover) this.lookup = undefined;
+    };
     const saved = (ref: Ref): { job: LookupJob; epoch: number } | undefined => {
       const row = ledger.lookupRow(this.botId, ref.id);
-      if (!row) return undefined;
       try {
-        return JSON.parse(row.body) as { job: LookupJob; epoch: number };
+        if (row) return JSON.parse(row.body) as { job: LookupJob; epoch: number };
       } catch {
         ledger.deleteLookup(this.botId, ref.id);
-        return undefined;
       }
+      vacate();
+      return undefined;
     };
     return {
       pending: (ref) => saved(ref) !== undefined,
@@ -1201,7 +1206,10 @@ export class Bot {
         if (!row) return "ended";
         const { job } = row;
         const spec = parseSpec(job.model);
-        if (!spec) return "ended";
+        if (!spec) {
+          vacate();
+          return "ended";
+        }
         // A lookup started in this process is held to the conversation it began in; one the last process left, to the conversation as it stands now,
         // since a /new typed in between would have removed its row.
         const guard: Guard = { epoch: started ? row.epoch : this.memory.epoch, scope: job.scope, ...(job.reader === undefined ? {} : { reader: job.reader }) };
@@ -1246,6 +1254,8 @@ export class Bot {
         return result;
       },
       giveUp: async (ref) => {
+        // Let go before the line, which Telegram may refuse and the task send again later: this lookup will not run at any later start.
+        vacate();
         const row = saved(ref);
         if (!row) return true;
         const trace = new Trace(ref.id);
@@ -1564,7 +1574,7 @@ export class Bot {
       for (const saved of this.deps.ledger.pendingUpdates(this.botId)) await this.kernel.admit({ key: this.key(saved.id), id: saved.id });
       // The lookups it left run again once; the first of them holds the one place a lookup has, so a question typed meanwhile waits.
       for (const id of this.deps.ledger.pendingLookups(this.botId)) {
-        this.lookup ??= { controller: new AbortController() };
+        this.lookup ??= { controller: new AbortController(), leftover: true };
         await this.kernel.admitLookup(this.lookupRef(id));
       }
       await this.kernel.resume();
