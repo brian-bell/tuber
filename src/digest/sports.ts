@@ -35,7 +35,6 @@ export interface SportsWeb {
 }
 
 const PAGES_PER_SEARCH = 2;
-const TEAM_MS = 40_000;
 // The whole Sports part ends inside the browser hold (admission.ts HOLD_MS, four minutes), and spends at most two searches for each of five teams.
 export const SPORTS_MS = 200_000;
 export const MAX_TEAMS = 5;
@@ -290,27 +289,44 @@ export interface SportsPart {
   citations: { text: string; urls: string[] }[];
 }
 
+// Each lookup must end by the end of its own slot: the part's time cut into one equal slot for each lookup, every slot timed from the
+// part's start. A slow lookup then takes nothing from the slots after it, its team's other lookup included, and one that begins early,
+// after quicker ones, may also use the time they left. The deadlines are setTimeout timers because they are cleared when the part ends
+// and node:test's mock clock drives them; AbortSignal.timeout's timer is neither.
+function slotEnds(count: number): { ends: AbortSignal[]; release: () => void } {
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  const ends = Array.from({ length: count }, (_, at) => {
+    const end = new AbortController();
+    timers.push(setTimeout(() => end.abort(new DOMException("The Sports lookup's time ran out.", "TimeoutError")), ((at + 1) * SPORTS_MS) / count));
+    return end.signal;
+  });
+  return { ends, release: () => timers.forEach((timer) => clearTimeout(timer)) };
+}
+
 export async function sportsPart(teams: Team[], web: SportsWeb | undefined, why: string | undefined, now: Date): Promise<SportsPart> {
   if (!web) return { lines: [`I did not look up the games: ${why ?? "search is not set up"}.`], citations: [] };
   const results: TeamResult[] = [];
   let stopped: string | undefined;
   // The same team named twice is read once, and no more than five are read, so a morning never spends more than ten searches.
   const distinct = teams.filter((team, at) => teams.findIndex((other) => other.league === team.league && other.espn === team.espn) === at).slice(0, MAX_TEAMS);
-  const whole = AbortSignal.timeout(SPORTS_MS);
-  // One team after another: the browser service takes two pages at a time.
-  for (const team of distinct) {
-    if (stopped) break;
-    const ask = asks(team, now);
-    const signal = AbortSignal.any([whole, AbortSignal.timeout(TEAM_MS)]);
-    const result: TeamResult = { team, yesterday: [], today: [], unconfirmed: false };
-    for (const when of ["yesterday", "today"] as const) {
+  const slots = slotEnds(distinct.length * 2);
+  try {
+    // One team after another: the browser service takes two pages at a time.
+    for (const [n, team] of distinct.entries()) {
       if (stopped) break;
-      const out = await lookup(web, ask[when], signal);
-      if (out === "unconfirmed") result.unconfirmed = true;
-      else if ("stopped" in out) stopped = out.stopped;
-      else result[when] = out.lines;
+      const ask = asks(team, now);
+      const result: TeamResult = { team, yesterday: [], today: [], unconfirmed: false };
+      for (const [half, when] of (["yesterday", "today"] as const).entries()) {
+        if (stopped) break;
+        const out = await lookup(web, ask[when], slots.ends[2 * n + half]!);
+        if (out === "unconfirmed") result.unconfirmed = true;
+        else if ("stopped" in out) stopped = out.stopped;
+        else result[when] = out.lines;
+      }
+      results.push(result);
     }
-    results.push(result);
+  } finally {
+    slots.release();
   }
   return { lines: sportsLines(results, stopped), citations: results.flatMap((result) => [...result.yesterday, ...result.today]).map((row) => ({ ...row, text: `• ${row.text}` })) };
 }
