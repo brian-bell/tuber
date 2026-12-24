@@ -1527,9 +1527,10 @@ test("an unthreaded 'look it up' right after a digest exchange sends no older qu
   const memory = new ChatMemory(w.store.database);
   memory.scope(chatScope(config(env), w.store, OWNER));
   memory.record(OWNER, { snapshot: 900, digest: true, userMessage: 990, replyMessage: 991, user: "who did the Penguins play?", reply: "They lost 4-3 to Buffalo.", at: WEDNESDAY });
-  const before = w.model.doGenerateCalls.length;
+  const before = w.model.asked.length;
   await say(w, bot, "look it up");
-  const seen = JSON.stringify(w.model.doGenerateCalls.slice(before).map((call) => call.prompt));
-  const chooser = w.model.doGenerateCalls.slice(before).filter((call) => JSON.stringify(call.prompt).includes('\\"message\\":\\"look it up\\"'));
+  const seen = JSON.stringify(w.model.asked.slice(before).map((call) => call.prompt));
+  const chooser = w.model.asked.slice(before).filter((call) => JSON.stringify(call.prompt).includes('\\"message\\":\\"look it up\\"'));
+  assert.ok(chooser.length > 0);
   assert.doesNotMatch(JSON.stringify(chooser.map((call) => call.prompt)), /capital of France|Penguins/);
 });
