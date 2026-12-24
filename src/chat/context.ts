@@ -236,7 +236,7 @@ export function render(chosen: Chosen, limit = CARRY_BYTES): string {
       .map((source) => {
         const tried = source.at ? stamp(Date.parse(source.at)) : stamp(Date.parse(snapshot.sentAt));
         const what = source.status === "read" ? "read" : `${source.status === "refused" ? "refused by this machine" : "could not be read"}${source.reason ? `: ${cut(source.reason, 160)}` : ""}`;
-        return { line: `- Source ${source.id} (${source.label}${source.url ? `, ${cut(source.url, 160)}` : ""}): ${what}; recorded when this machine tried it for the briefing, ${tried}, not a new check.`, spare: source.status === "read" && !named(source) };
+        return { line: `- Source ${source.id} (${source.label}${source.url ? `, ${cut(source.url, 160)}` : ""}): ${what}; recorded when this machine tried it for the briefing, ${tried}, not a new check.`, spare: snapshot.kind !== "digest" && source.status === "read" && !named(source) };
       });
     return { header, outcomes, claims, id: snapshot.messageId, sent: Date.parse(snapshot.sentAt) };
   });

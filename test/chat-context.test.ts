@@ -838,6 +838,20 @@ test("an older briefing's oversized title never costs a digest question its own 
   assert.match(text, /The exchange the person is replying to:/);
 });
 
+// Intent: "source details on request": a question for the source of one digest fact keeps that fact's checked page when the briefing is too long, and never the other fact's page.
+test("a source question keeps the page behind the fact asked about when the digest is longer than its share", () => {
+  const digest = {
+    chatId: OWNER, messageId: 900, provider: "k", name: "morning", title: "Morning digest", kind: "digest" as const, sentAt: new Date(WEDNESDAY - HOUR).toISOString(),
+    claims: [{ text: `Sports: Penguins won 4-3. ${"padding ".repeat(80)}`, from: ["page-1"] }, { text: `Sports: Wolves lost 99-90. ${"padding ".repeat(80)}`, from: ["page-2"] }, ...Array.from({ length: 20 }, (_, i) => ({ text: `Calendar: Event ${i} ${"padding ".repeat(60)}`, from: [] }))],
+    sources: [{ id: "page-1", label: "www.espn.com", url: "https://www.espn.com/nhl/recap/_/gameId/401", status: "read" as const, at: new Date(WEDNESDAY - HOUR).toISOString() }, { id: "page-2", label: "www.espn.com", url: "https://www.espn.com/nba/game/_/gameId/402", status: "read" as const, at: new Date(WEDNESDAY - HOUR).toISOString() }],
+  };
+  const chosen = { forgotten: false, asksAboutSources: false, asksWhere: true, terms: ["penguins"], turns: [], snapshots: [digest], picked: digest } satisfies Chosen;
+  const text = digestContext(chosen);
+  assert.ok(Buffer.byteLength(text, "utf8") <= CARRY_BYTES);
+  assert.match(text, /gameId\/401/);
+  assert.doesNotMatch(text, /gameId\/402/);
+});
+
 // Intent: an exchange about a digest leaves the ledger when it is 24 hours old, not only when every exchange is.
 test("an exchange about a digest is deleted from the ledger 24 hours after its own time, the newer one staying", () => {
   const w = world();
@@ -1419,7 +1433,7 @@ test("sources that read fine are dropped before the claims when a message asks a
   const memory = new Seeded();
   memory.scope("k");
   const base = snapshotOf();
-  const sources = Array.from({ length: 12 }, (_, i) => ({ ...base.sources[0]!, id: `ok${i}`, label: `Source ${i} ${"reads fine ".repeat(20)}`, status: "read" as const }));
+  const sources = Array.from({ length: 12 }, (_, i) => ({ ...base.sources[0]!, id: `ok${i}`, label: `Source ${i} ${"reads fine ".repeat(20)}`, status: "read" as const, at: new Date(WEDNESDAY - HOUR).toISOString() }));
   const rendered = render({ snapshots: [{ ...base, claims: bigDigest({}).claims, sources: [...sources, ...base.sources] }], picked: undefined, turns: [], forgotten: false, asksAboutSources: true, terms: [] });
 
   assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
