@@ -698,7 +698,9 @@ test("a final dated today is not yesterday's, and a page that does not answer in
   assert.deepEqual((await sportsPart([PENGUINS], dated, undefined, MORNING)).lines, ["I could not confirm the games for Penguins."]);
   const slow = sportsWeb();
   const hung: SportsWeb = { ...slow.web, page: (url, signal) => (url === RECAP ? new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("timed out")))) : slow.web.page(url, signal)) };
-  const part = await sportsPart([PENGUINS, WOLVES], hung, undefined, MORNING);
+  // The lookup's own deadline is an AbortSignal.timeout, which does not keep Node 22's event loop alive while the page hangs.
+  const alive = setInterval(() => undefined, 1_000);
+  const part = await sportsPart([PENGUINS, WOLVES], hung, undefined, MORNING).finally(() => clearInterval(alive));
   assert.deepEqual(part.lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on FanDuel Sports Network North.", "I could not confirm the games for Penguins."]);
 });
 
