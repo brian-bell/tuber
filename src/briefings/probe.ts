@@ -1,7 +1,7 @@
 // Decides whether an address the owner gave may become a briefing source. It must
 // be an https address that reaches a public host, and it must answer with dated
 // items: a page with no dates cannot say what is new, so it is not saved.
-import { assertPublic, followPublic, ProbeError } from "./public.js";
+import { assertPublic, followPublic, ProbeError, until } from "./public.js";
 import { feedTitle, parseFeed, readSource, SEARCH_PAGES, SourceError } from "./readers.js";
 import type { SourceDef } from "./types.js";
 import { MAX_QUERY_CHARS, MAX_QUERY_WORDS, chosenQuery, privateQueryReason } from "../research/query.js";
@@ -18,6 +18,19 @@ export interface ProbeDeps {
   transport?: typeof fetch | undefined;
   // The owner's Google sign-in, which a digest's calendar address is checked with; absent where there is none.
   google?: CalendarReader | undefined;
+}
+
+// The same dependencies with every request, name lookup and Google call stopped by `signal`, so a check cannot outlive the turn that asked for it.
+export function boundTo(deps: ProbeDeps, signal: AbortSignal | undefined): ProbeDeps {
+  if (!signal) return deps;
+  const bound = (f: typeof fetch): typeof fetch => (input, init) => f(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal });
+  return {
+    ...deps,
+    fetch: bound(deps.fetch),
+    resolve: (host) => until(signal, deps.resolve(host)),
+    ...(deps.transport ? { transport: bound(deps.transport) } : {}),
+    ...(deps.google ? { google: { call: (url) => until(signal, deps.google!.call(url)) } as CalendarReader } : {}),
+  };
 }
 
 export interface Probed {

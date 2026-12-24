@@ -8,7 +8,7 @@ export class ProbeError extends Error {}
 export const resolveAll = async (host: string): Promise<string[]> => (await lookup(host, { all: true })).map((entry) => entry.address);
 
 function v4(parts: number[]): boolean {
-  const [a, b] = parts as [number, number, number, number];
+  const [a, b, c] = parts as [number, number, number, number];
   return (
     a === 0 ||
     a === 10 ||
@@ -18,25 +18,48 @@ function v4(parts: number[]): boolean {
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
-    (a === 192 && b === 0 && parts[2] === 0) ||
-    (a === 198 && (b === 18 || b === 19))
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 192 && b === 88 && c === 99) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113)
   );
 }
 
-// Loopback, private, link-local, shared, multicast and reserved ranges.
+// The eight 16-bit groups of an IPv6 address, or undefined when it is not one. A dotted IPv4 tail counts as its two groups.
+function groupsOf(ip: string): number[] | undefined {
+  const tail = /^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip);
+  let text = ip;
+  if (tail) {
+    const octets = tail.slice(2).map(Number);
+    if (octets.some((octet) => octet > 255)) return undefined;
+    text = `${tail[1]}${((octets[0]! << 8) | octets[1]!).toString(16)}:${((octets[2]! << 8) | octets[3]!).toString(16)}`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return undefined;
+  const side = (part: string) => (part === "" ? [] : part.split(":").map((group) => parseInt(group, 16)));
+  const head = side(halves[0]!);
+  const rest = halves.length === 2 ? side(halves[1]!) : [];
+  const fill = 8 - head.length - rest.length;
+  if (halves.length === 2 ? fill < 1 : fill !== 0) return undefined;
+  const groups = [...head, ...Array<number>(halves.length === 2 ? fill : 0).fill(0), ...rest];
+  return groups.length === 8 && groups.every((group) => Number.isInteger(group) && group >= 0 && group <= 0xffff) ? groups : undefined;
+}
+
+// Whether an address is anything but a public unicast one. IPv4 refuses loopback, private, link-local, shared, documentation, multicast and
+// reserved ranges. IPv6 accepts only global unicast (2000::/3) outside the protocol-assignment, documentation, 6to4 and 6bone blocks, and judges
+// an IPv4-mapped address by its IPv4 part; everything else, deprecated site-local and unique-local included, is refused. Both the literal-address
+// check and the socket's lookup (transport.ts) use it.
 export function isPrivateAddress(address: string): boolean {
   const ip = address.replace(/^\[|\]$/g, "").toLowerCase();
   if (isIP(ip) === 4) return v4(ip.split(".").map(Number));
   if (isIP(ip) !== 6) return true;
-  const mapped = /^(?:0{0,4}:){0,5}ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip) ?? /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
-  if (mapped) return v4(mapped[1]!.split(".").map(Number));
-  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
-  if (hex) {
-    const high = parseInt(hex[1]!, 16);
-    const low = parseInt(hex[2]!, 16);
-    return v4([high >> 8, high & 255, low >> 8, low & 255]);
-  }
-  return ip === "::" || ip === "::1" || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || /^ff/.test(ip);
+  const groups = groupsOf(ip.replace(/%.*$/, ""));
+  if (!groups) return true;
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) return v4([groups[6]! >> 8, groups[6]! & 255, groups[7]! >> 8, groups[7]! & 255]);
+  const [first, second] = groups as [number, number];
+  if ((first & 0xe000) !== 0x2000) return true;
+  return (first === 0x2001 && second < 0x0200) || (first === 0x2001 && second === 0x0db8) || first === 0x2002 || first === 0x3ffe || (first === 0x3fff && second < 0x1000);
 }
 
 const LOCAL_NAME = /(^|\.)(localhost|local|internal|lan|home|corp|intranet|localdomain)$|^[^.]+$/;

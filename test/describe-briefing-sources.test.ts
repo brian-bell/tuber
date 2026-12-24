@@ -223,11 +223,12 @@ test("the finder's answer keeps each candidate whole, so a long address or searc
   assert.throws(() => parseWanted('{"packages":[{"ecosystem":"cobol","name":"x"}]}'));
 });
 
-test("a description naming teams beside a pasted feed address is refused as mixed before the pasted address is opened", async () => {
-  const w = world(() => ({ calendars: [], teams: [{ name: "Steelers", league: "nfl" }] }), () => ["propose_routine_change", { action: "add_routine", name: "mix", title: "Mix", days: ["mon"], time: "8am", prompt: "x", reads: "the Steelers", source_urls: [FEED] }], services);
-  assert.match(await w.say("Every Monday at 8 send me the Steelers and " + FEED), /not both/);
+test("a description naming teams beside a pasted feed address that would fail its check is refused as mixed before it is opened, leaving no question and no routine", async () => {
+  const w = world(() => ({ calendars: [], teams: [{ name: "Steelers", league: "nfl" }] }), () => ["propose_routine_change", { action: "add_routine", name: "mix", title: "Mix", days: ["mon"], time: "8am", prompt: "x", reads: "the Steelers", source_urls: ["https://undated.example.net/feed.xml"] }], services);
+  assert.match(await w.say("Every Monday at 8 send me the Steelers and https://undated.example.net/feed.xml"), /not both/);
   assert.deepEqual(w.requested, [], "neither the pasted address nor any service was asked");
-  assert.equal(w.store.briefings().find((def) => def.name === "mix"), undefined);
+  await w.say("yes");
+  assert.deepEqual(w.store.briefings().filter((def) => def.name === "mix"), []);
 });
 
 test("a turn that ends during the last check leaves no question a yes could save", async () => {
@@ -240,4 +241,35 @@ test("a turn that ends during the last check leaves no question a yes could save
   await assert.rejects(chat.propose({ action: "add_routine", name: "llm", title: "LLM", days: ["mon"], time: "8am", prompt: "x", reads: DESCRIPTION }, true, { find: async () => parseWanted(JSON.stringify({ projects: WANTED.projects })), text: DESCRIPTION, signal: stopped.signal }), /the turn ended/);
   await w.say("yes");
   assert.equal(llm(w), undefined);
+});
+
+// Intent: the tool turn's deadline reaches typed-address probes too (TUBE-188 review), so a turn that ends while a pasted address is being checked
+// leaves no question a yes could save.
+const hang = (url: URL, init?: RequestInit) =>
+  url.host === "hang.example.net" ? new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason))) : services(url);
+const proposeVia = (w: ReturnType<typeof world>) => (w.bot as unknown as { briefings: { propose(input: object, typed: boolean, context: object): Promise<string> } }).briefings;
+
+test("a turn that ends while a pasted address is being checked leaves no question for add_routine or add_source", async () => {
+  const w = world(() => WANTED, () => undefined, hang);
+  const feed = { id: "rust-blog", label: "Rust blog", kind: "feed" as const, url: "https://blog.rust-lang.org/feed.xml", official: true };
+  w.store.saveBriefing(newBriefing({ name: "llm", title: "LLM", days: [1], time: "08:00", prompt: "x", sources: [feed], today: "2026-12-01" }));
+  for (const input of [
+    { action: "add_routine", name: "other", title: "Other", days: ["mon"], time: "8am", prompt: "x", source_urls: ["https://hang.example.net/feed.xml"] },
+    { action: "add_source", name: "llm", source_url: "https://hang.example.net/feed.xml" },
+  ]) {
+    const stopped = new AbortController();
+    setTimeout(() => stopped.abort(new Error("the turn ended")), 20);
+    await assert.rejects(proposeVia(w).propose(input, true, { signal: stopped.signal }), /the turn ended/);
+    await w.say("yes");
+  }
+  assert.equal(w.store.briefings().find((def) => def.name === "other"), undefined);
+  assert.equal(llm(w)!.sources.length, 1);
+});
+
+test("a turn that has already ended asks no pasted address and no question", async () => {
+  const w = world(() => WANTED, () => undefined, services);
+  const stopped = new AbortController();
+  stopped.abort(new Error("the turn ended"));
+  await assert.rejects(proposeVia(w).propose({ action: "add_routine", name: "other", title: "Other", days: ["mon"], time: "8am", prompt: "x", source_urls: [FEED] }, true, { signal: stopped.signal }), /the turn ended/);
+  assert.deepEqual(w.requested, []);
 });

@@ -5,9 +5,9 @@
 // probed before anything is saved; every other address is written here.
 import { sameSource } from "./edit.js";
 import { ECOSYSTEMS } from "./lookup.js";
-import { ProbeError, until } from "./public.js";
+import { ProbeError } from "./public.js";
 import { privateQueryReason } from "../research/query.js";
-import { probeSource, savedSearchOf, type ProbeDeps } from "./probe.js";
+import { boundTo, probeSource, savedSearchOf, type ProbeDeps } from "./probe.js";
 import { readSource, SourceError } from "./readers.js";
 import type { Wanted } from "./finder.js";
 import type { SourceDef } from "./types.js";
@@ -46,9 +46,8 @@ export interface FindOptions {
 
 export async function findBriefing(wanted: Wanted, deps: ProbeDeps & { now: () => Date }, options: FindOptions = {}): Promise<FoundBriefing> {
   const { signal } = options;
-  const bound = (f: typeof fetch): typeof fetch => (signal ? (input, init) => f(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }) : f);
-  const send = bound(deps.fetch);
-  const probing: ProbeDeps = { ...deps, fetch: send, ...(deps.resolve ? { resolve: (host: string) => until(signal, deps.resolve!(host)) } : {}), ...(deps.transport ? { transport: bound(deps.transport) } : {}) };
+  const probing = boundTo(deps, signal);
+  const send = probing.fetch;
   const found: FoundBriefing = { sources: [], notFound: [] };
   const now = deps.now();
   const since = new Date(now.getTime() - WINDOW_DAYS * 86_400_000);

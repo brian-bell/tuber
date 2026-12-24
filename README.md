@@ -228,11 +228,12 @@ nothing until your next message, typed by you, says yes. `run_routine` asks the 
 message can neither propose a change, confirm one nor run a routine. Reply to a routine's message with "move it to 8am" and the
 model is told which routine you mean, and nothing it said.
 
-A source is saved only when it is an https feed, a GitHub project, a package's GitHub advisories, an arXiv query or a saved search's words, on a public
-host (loopback, private and link-local addresses are refused, and every redirect hop is checked, when it is saved and at each run). A feed named
-by the finder is also fetched only over connections that can reach public addresses, at setup and at each run, because the address checked is the
-address connected to. Everything but a saved search must answer with dated items when it is saved; a saved search spends no search at setup, and is
-filtered to pages dated in its window only when it runs. A briefing is described in words too, as below; a feed or page routine that names nothing Tuber can find has no sources until you add one.
+A source is saved only when it is an https feed, a GitHub project, a package's GitHub advisories, an arXiv query or a saved search's words, and the
+destination is judged public. A feed is the one kind fetched directly from an address anyone can name: its host must be public, every redirect hop is
+checked, and it is fetched, at setup and at each run, only over connections that can reach public addresses, because the address checked is the
+address connected to. A GitHub project's releases and a package's advisories are read from fixed GitHub endpoints that Tuber writes, with no such
+check, and a saved search's pages are opened only by the browser service's public-only unit. Everything but a saved search must answer with dated
+items when it is saved; a saved search spends no search at setup, and is filtered to pages dated in its window only when it runs. A briefing is described in words too, as below; a feed or page routine that names nothing Tuber can find has no sources until you add one.
 
 **Describing a briefing in words.**
 

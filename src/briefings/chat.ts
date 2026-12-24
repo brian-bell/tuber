@@ -45,7 +45,7 @@ import {
   type Ecosystem,
   type LookupDeps,
 } from "./lookup.js";
-import { ProbeError, resolveAll, type ProbeDeps } from "./probe.js";
+import { boundTo, ProbeError, resolveAll, type ProbeDeps } from "./probe.js";
 import { type ReadDeps } from "./readers.js";
 import { errorText } from "../log.js";
 import { runNow, type BriefDeps } from "./run.js";
@@ -282,7 +282,7 @@ export class BriefingChat {
         const def = this.def(name);
         if (!input.source_url && input.reads?.trim()) return await this.askToFind(def, await this.findIn(context, context.text ?? input.reads), true, context.signal);
         if (!input.source_url) throw new ChangeError("Say what to add: a calendar, a place for the weather or a team.");
-        const { source, note } = await probedSource(input.source_url, undefined, this.probe, this.deps.now(), def);
+        const { source, note } = await this.probeTyped(input.source_url, def, context.signal);
         return await this.askAbout({ kind: "add_source", name: def.name, source }, note);
       }
       case "remove_source": {
@@ -314,7 +314,7 @@ export class BriefingChat {
         if (wanted && mixed(wanted, (input.source_urls ?? []).map((address) => ({ kind: parseDigestAddress(address) ? "calendar" : "feed" })))) throw new ChangeError(MIXED);
         const sources: SourceDef[] = [];
         for (const address of input.source_urls ?? []) {
-          const { source } = await probedSource(address, undefined, this.probe, this.deps.now(), { sources });
+          const { source } = await this.probeTyped(address, { sources }, context.signal);
           sources.push(source);
         }
         const described = wanted ? await this.describe(wanted, sources, context.signal) : undefined;
@@ -326,6 +326,19 @@ export class BriefingChat {
     }
   }
 
+
+  // A typed address checked inside a tool turn: the turn's deadline stops the check, and an ended turn reports that, not a failed check.
+  private async probeTyped(address: string, to: { sources: SourceDef[] }, signal: AbortSignal | undefined): ReturnType<typeof probedSource> {
+    signal?.throwIfAborted();
+    try {
+      const probed = await probedSource(address, undefined, boundTo(this.probe, signal), this.deps.now(), to);
+      signal?.throwIfAborted();
+      return probed;
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
+    }
+  }
 
   // The source finder's answer for these words: the model names, and code finds each one and writes every address (a feed's is the model's, probed).
   private async findIn(context: ProposeContext, message: string): Promise<Wanted> {

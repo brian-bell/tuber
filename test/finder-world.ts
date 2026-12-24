@@ -26,14 +26,14 @@ const LISTS: Record<string, string> = {
 };
 
 // `live` swaps the stand-in model for a real one through the gateway named by `env`, with a ledger and chat of this world's own: test/live/topic-only.ts.
-export function world(finder: (message: string, asked: Asked) => object | string, tools: (prompt: Asked["prompt"]) => [string, object] | undefined, extra?: (url: URL) => Response | undefined, live?: { env: Record<string, string>; spec: string }) {
+export function world(finder: (message: string, asked: Asked) => object | string, tools: (prompt: Asked["prompt"]) => [string, object] | undefined, extra?: (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined, live?: { env: Record<string, string>; spec: string }) {
   const requested: string[] = [];
-  const web: typeof fetch = async (input) => {
+  const web: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     requested.push(url.toString());
     if (url.host === "geocoding-api.open-meteo.com") return new Response(GEOCODING[url.searchParams.get("name")!] ?? JSON.stringify({}));
     if (url.host === "api.weather.gov" && url.pathname.startsWith("/points/")) return new Response(fixture("digest/nws-points.json"));
-    const other = extra?.(url);
+    const other = extra?.(url, init);
     if (other) return other;
     const list = /\/sports\/(.+)\/teams$/.exec(url.pathname);
     if (url.host === "site.api.espn.com" && list) return new Response(LISTS[list[1]!] ?? JSON.stringify({ sports: [{ leagues: [{ teams: [] }] }] }));
@@ -112,3 +112,13 @@ export function briefingServices(url: URL): Response | undefined {
   return undefined;
 }
 
+
+// What plausible sources a real model might name answer: any project has dated releases, any package a dated advisory and any feed or paper
+// search the recorded entries, so a run with no source named is judged on what the model chose, not on one scripted candidate.
+export function acceptingServices(url: URL): Response | undefined {
+  if (url.host === "api.github.com" && /^\/repos\/[^/]+\/[^/]+\/releases$/.test(url.pathname)) return json(F("github-releases-vllm.json"));
+  if (url.host === "api.github.com" && url.pathname === "/advisories") return json(F("github-advisories-transformers.json"));
+  if (url.host === "export.arxiv.org") return new Response(F("arxiv-rag.xml"), { headers: { "content-type": "application/atom+xml" } });
+  if (url.host === "api.github.com" || url.host === "api.osv.dev") return briefingServices(url);
+  return /(?:atom|rss|feed|xml)/i.test(url.pathname) || /^(?:blog|feeds?)\./.test(url.host) ? new Response(F("feed-simonwillison.xml"), { headers: { "content-type": "application/atom+xml" } }) : undefined;
+}
