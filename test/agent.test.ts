@@ -31,7 +31,7 @@ function deps(library: Library): AgentDeps {
       writer: () => ({ unavailable: "test" }),
       fetch,
       now: () => new Date("2026-12-23T12:05:00Z"),
-      gate: new ChangeGate(),
+      gate: new ChangeGate(store),
       scope: () => "",
     }),
   };

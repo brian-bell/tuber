@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { VERSION } from "./version.js";
@@ -58,6 +59,8 @@ export interface ReadingLite {
   getDiagnostics(id: string): Promise<Record<string, unknown>>;
   deleteReading(id: string): Promise<void>;
   whoami(): Promise<{ email: string }>;
+  // Names the library this client reads and deletes from, without holding its credential: the same address under another sign-in is another library.
+  libraryId?(): string;
 }
 
 const USER_AGENT = `tuber/${VERSION}`;
@@ -76,6 +79,10 @@ export class ReadingLiteClient implements ReadingLite {
     private readonly token: string,
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
+
+  libraryId(): string {
+    return createHash("sha256").update(`${this.baseUrl}\n${this.token}`).digest("hex");
+  }
 
   private headers(): Record<string, string> {
     return { authorization: `Bearer ${this.token}`, "user-agent": USER_AGENT };

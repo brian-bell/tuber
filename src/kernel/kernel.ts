@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createRegistry, defineExtension, defineTask, Harness, type Conversation, type TaskRuntime } from "@earendil-works/pi-durable";
+import { createRegistry, defineExtension, defineSignal, defineTask, Harness, type Conversation, type TaskRuntime } from "@earendil-works/pi-durable";
+import { obj, str } from "@earendil-works/pi-schema";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
 // Part durable-intake of TUBE-139's approved plan. The kernel keeps one record per Telegram update that the
@@ -40,6 +41,18 @@ export interface KernelHost {
   done(ref: Ref): void;
   // Part durable-lookups: a web or 30-day lookup is a task of its own, keyed `lookup:<bot>:<update_id>`. Absent, a host has no lookups.
   lookups?: LookupHost;
+  // A question's ten minutes ended unanswered: its words and doing leave the ledger row.
+  expired?(kind: string, ref: string): void;
+}
+
+// The one answer a question's task sleeps on. Only the word, never what was asked or typed.
+const Answer = defineSignal({ name: "tuber.answer", version: 1, schema: obj({ decision: str() }) });
+
+// What a question's task holds: which kind and which row, and nothing the owner typed or was asked.
+interface QuestionInput {
+  kind: string;
+  ref: string;
+  until: number;
 }
 
 export interface LookupHost {
@@ -124,7 +137,8 @@ export class Kernel {
     private readonly root: Conversation,
     private readonly lock: DatabaseSync,
     private readonly task: ReturnType<typeof makeTask>,
-  private readonly lookupTask: ReturnType<typeof makeLookupTask>,
+    private readonly lookupTask: ReturnType<typeof makeLookupTask>,
+    private readonly questionTask: ReturnType<typeof makeQuestionTask>,
     summary: KernelSummary,
     readonly fail: (err: Error) => void,
   ) {
@@ -140,13 +154,14 @@ export class Kernel {
       let kernel: Kernel | undefined;
       const task = makeTask(() => kernel!, host, options.retryMs ?? RETRY_MS);
       const lookupTask = makeLookupTask(() => kernel!, host, options.retryMs ?? RETRY_MS);
+      const questionTask = makeQuestionTask(host);
       const attempt = async () => {
         const registry = createRegistry();
-        registry.install(defineExtension({ name: "tuber.kernel", tasks: [task, lookupTask] }));
+        registry.install(defineExtension({ name: "tuber.kernel", tasks: [task, lookupTask, questionTask] }));
         const storage = await openNodeSqliteStorage(file);
         try {
           // A failure while opening is classified below, never reported: the process must not end before a refused file is set aside.
-          const harness = await Harness.open(storage, { models: createModels(), registry, settings: { restartLimit: Infinity }, onReport: (report) => {
+          const harness = await Harness.open(storage, { now, models: createModels(), registry, settings: { restartLimit: Infinity }, onReport: (report) => {
             if (report.kind === "storage_failed" && kernel) fail(report.error as Error);
           } }, BACKGROUND_CONTEXT);
           return { harness, root: await harness.root(BACKGROUND_CONTEXT) };
@@ -175,7 +190,7 @@ export class Kernel {
         opened = await attempt();
       }
       const summary: KernelSummary = { version: KERNEL_VERSION, opened: new Date(now()).toISOString(), resumed: 0, unfinished: 0, gaveUp: 0, setAside };
-      kernel = new Kernel(opened.harness, opened.root, lock, task, lookupTask, summary, fail);
+      kernel = new Kernel(opened.harness, opened.root, lock, task, lookupTask, questionTask, summary, fail);
       kernel.onSummary = options.onSummary;
       kernel.change({});
       void opened.harness.closed.then((end) => {
@@ -231,6 +246,34 @@ export class Kernel {
     });
     this.admitting = created.catch(() => {});
     return created;
+  }
+
+  private async questionTasks() {
+    const { tasks } = await this.harness.inspect(BACKGROUND_CONTEXT);
+    return tasks.filter((t) => t.record.kind === "tuber.question").map((t) => ({ id: t.record.id, input: t.record.input as unknown as QuestionInput }));
+  }
+
+  // Starts the task of a question once; a second call for the same ref finds the first.
+  question(kind: string, ref: string, until: number): Promise<void> {
+    const created = this.admitting.then(async () => {
+      if ((await this.questionTasks()).some((q) => q.input.ref === ref)) return;
+      await this.root.commit(async (tx) => {
+        await tx.createTask(this.questionTask, { kind, ref, until } satisfies QuestionInput, { ownership: { kind: "conversation" } });
+      }, BACKGROUND_CONTEXT);
+    });
+    this.admitting = created.catch(() => {});
+    return created;
+  }
+
+  // Delivers the answer to the question's task, which then ends. A task that is gone or already answered has nothing to end.
+  async settle(ref: string, decision: string): Promise<void> {
+    const found = (await this.questionTasks()).find((q) => q.input.ref === ref);
+    if (found) await this.harness.signal(found.id, Answer, "answer", { decision }, BACKGROUND_CONTEXT);
+  }
+
+  // The refs whose tasks are live, so a question saved without one (a stop between the two writes) can be given its task.
+  async liveQuestions(): Promise<Set<string>> {
+    return new Set((await this.questionTasks()).map((q) => q.input.ref));
   }
 
   // Records the update's task once; a second call for the same key finds the first.
@@ -405,6 +448,29 @@ function makeLookupTask(kernel: () => Kernel, host: KernelHost, retryMs: number)
         }
         if (ended) return void (await end(runtime));
         await runtime.commit(() => ({ status: "sleeping", until: runtime.now() + retryMs, checkpoint: { phase: "run" } }), context);
+      },
+    },
+    abort: async (_task, runtime, context) => {
+      await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+    },
+  });
+}
+
+// Sleeps until the owner's one answer or the deadline, which is absolute and the same one the ledger row holds, so the ten minutes run through
+// downtime and a crash before the first sleep was written starts no new delay. A deadline that passed while the bot was down wakes the task at start.
+function makeQuestionTask(host: KernelHost) {
+  type Runtime = TaskRuntime<QuestionInput, { phase: "wait" } | { phase: "woke" }, null, object>;
+  return defineTask<QuestionInput, { phase: "wait" } | { phase: "woke" }, null>({
+    name: "tuber.question",
+    version: 1,
+    initial: () => ({ phase: "wait" }),
+    phases: {
+      wait: (task, runtime: Runtime, context) =>
+        runtime.commit(() => ({ status: "sleeping", signals: [Answer.key("answer")], until: task.input.until, checkpoint: { phase: "woke" } }), context),
+      woke: async (task, runtime: Runtime, context) => {
+        const state = await runtime.readSignal(Answer, "answer", context);
+        if (state?.kind !== "value") host.expired?.(task.input.kind, task.input.ref);
+        await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
       },
     },
     abort: async (_task, runtime, context) => {

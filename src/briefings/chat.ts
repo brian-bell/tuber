@@ -93,7 +93,13 @@ export const NOT_TYPED = "A routine changes or runs only from words you type you
 const trim = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 export class BriefingChat {
-  constructor(private readonly deps: ChatBriefingDeps) {}
+  constructor(private readonly deps: ChatBriefingDeps) {
+    deps.gate.execute = (action) => (action.kind === "run" ? this.run(action.name) : this.confirmed(action.change));
+  }
+
+  private async confirmed(change: Change): Promise<string> {
+    return apply(this.deps.ledger, change, this.deps.now());
+  }
 
   private get probe(): ProbeDeps {
     return { fetch: this.deps.fetch, resolve: this.deps.resolve ?? resolveAll };
@@ -157,9 +163,9 @@ export class BriefingChat {
     return `${done}\nBefore: ${shown.before}\nAfter: ${shown.after}`;
   }
 
-  private askAbout(change: Change, note?: string): string {
+  private askAbout(change: Change, note?: string): Promise<string> {
     const shown = preview(this.deps.ledger, change, this.deps.now());
-    return this.deps.gate.ask(shown.title, [`Before: ${shown.before}`, `After: ${shown.after}`, ...(note ? [note] : [])], async () => apply(this.deps.ledger, shown.change, this.deps.now()));
+    return this.deps.gate.ask(shown.title, [`Before: ${shown.before}`, `After: ${shown.after}`, ...(note ? [note] : [])], { kind: "change", change: shown.change });
   }
 
   // A fixed /routine command. Returns what the chat is told.
@@ -214,7 +220,7 @@ export class BriefingChat {
           return await this.applyNow({ kind: "remove_source", name: def.name, id: sourceIdOf(def, command.id) });
         }
         case "remove":
-          return this.askAbout({ kind: "remove", name: this.def(command.name).name });
+          return await this.askAbout({ kind: "remove", name: this.def(command.name).name });
         case "usage":
           return BRIEF_USAGE;
         case "forwarded":
@@ -240,27 +246,27 @@ export class BriefingChat {
         if (date === null) throw new ChangeError(`I could not read the date "${input.date}". Say it like 2026-12-25, tomorrow or dec 25.`);
         const days = date ? [new Date(`${date}T12:00:00Z`).getUTCDay()] : input.days?.length ? parseDays(input.days.join(",")) : def.days;
         if (!days) throw new ChangeError(`I could not read the day in ${input.days!.join(", ")}.`);
-        return this.askAbout({ kind: "time", name: def.name, days, time, ...(date ? { date } : {}) });
+        return await this.askAbout({ kind: "time", name: def.name, days, time, ...(date ? { date } : {}) });
       }
       case "turn_on":
       case "turn_off":
-        return this.askAbout({ kind: "enabled", name: this.def(name).name, enabled: input.action === "turn_on" });
+        return await this.askAbout({ kind: "enabled", name: this.def(name).name, enabled: input.action === "turn_on" });
       case "add_source": {
         const def = this.def(name);
         if (!input.source_url) throw new ChangeError("Give the address of the source to add.");
         const { source, note } = await probedSource(input.source_url, undefined, this.probe, this.deps.now(), def);
-        return this.askAbout({ kind: "add_source", name: def.name, source }, note);
+        return await this.askAbout({ kind: "add_source", name: def.name, source }, note);
       }
       case "remove_source": {
         const def = this.def(name);
         const wanted = input.source_id ?? input.source_url;
         if (!wanted) throw new ChangeError(`Say which source to remove. The ${def.title} sources are ${def.sources.map((source) => source.id).join(", ")}.`);
-        return this.askAbout({ kind: "remove_source", name: def.name, id: sourceIdOf(def, wanted) });
+        return await this.askAbout({ kind: "remove_source", name: def.name, id: sourceIdOf(def, wanted) });
       }
       case "set_prompt":
-        return this.askAbout({ kind: "prompt", name: this.def(name).name, prompt: input.prompt ?? "" });
+        return await this.askAbout({ kind: "prompt", name: this.def(name).name, prompt: input.prompt ?? "" });
       case "remove":
-        return this.askAbout({ kind: "remove", name: this.def(name).name });
+        return await this.askAbout({ kind: "remove", name: this.def(name).name });
       case "add_routine": {
         const date = input.date ? parseDate(input.date, this.deps.now()) : undefined;
         if (date === null) throw new ChangeError(`I could not read the date "${input.date}". Say it like 2026-12-25, tomorrow or dec 25.`);
@@ -276,7 +282,7 @@ export class BriefingChat {
           sources.push(source);
         }
         const def = newBriefing({ name, title: input.title, days, time, ...(date ? { date } : {}), prompt: input.prompt, sources, today: etParts(this.deps.now()).date });
-        return this.askAbout({ kind: "add", def });
+        return await this.askAbout({ kind: "add", def });
       }
     }
   }
@@ -335,7 +341,7 @@ export class BriefingChat {
     const defs = this.defs();
     const existing = defs.find((def) => def.name === wanted || def.title.toLowerCase() === wanted);
     if (!existing) throw new ChangeError(`There is no routine named ${wanted}. The routines are ${defs.map((def) => def.name).join(", ") || "none yet"}.`);
-    return this.deps.gate.ask(`Run the ${existing.title} routine now?`, [existing.sources.length ? `It reads its ${existing.sources.length} sources and sends the result here once.${searchNote(existing)}` : "It writes from its prompt alone and sends the result here once. If its prompt asks about something a public page would answer, or for the last 30 days, your yes also lets it run that web lookup or 30-day research, spending up to 2 searches and 8 pages."], () => this.run(existing.name));
+    return this.deps.gate.ask(`Run the ${existing.title} routine now?`, [existing.sources.length ? `It reads its ${existing.sources.length} sources and sends the result here once.${searchNote(existing)}` : "It writes from its prompt alone and sends the result here once. If its prompt asks about something a public page would answer, or for the last 30 days, your yes also lets it run that web lookup or 30-day research, spending up to 2 searches and 8 pages."], { kind: "run", name: existing.name });
   }
 
   // --- lookups --------------------------------------------------------------
