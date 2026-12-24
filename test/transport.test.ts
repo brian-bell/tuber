@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer as createTlsServer } from "node:https";
@@ -104,4 +105,18 @@ test("a name that never resolves ends a feed hop at its deadline", { timeout: 5_
   const started = Date.now();
   await assert.rejects(followPublic("https://feed.example.net/atom", { fetch: (async () => new Response("")) as typeof fetch, resolve: () => new Promise<string[]>(() => {}), headers: {}, timeoutMs: 100 }), /timed? ?out|aborted|timeout/i);
   assert.ok(Date.now() - started < 2_000);
+});
+
+// Intent: same limit, as the installed timer runs it: a process with nothing else open must reach the deadline of a name that never answers, not exit early.
+test("a process whose only pending work is a stalled name check still rejects at the hop deadline", { timeout: 10_000 }, async () => {
+  const module = new URL("../src/briefings/public.js", import.meta.url).href;
+  const script = `import { followPublic } from ${JSON.stringify(module)};
+try { await followPublic("https://feed.example.net/atom", { fetch: async () => new Response(""), resolve: () => new Promise(() => {}), headers: {}, timeoutMs: 200 }); } catch (e) { console.log("rejected"); }`;
+  const out = await new Promise<{ code: number | null; text: string }>((resolve) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "ignore"] });
+    let text = "";
+    child.stdout.on("data", (chunk) => { text += chunk; });
+    child.on("close", (code) => resolve({ code, text }));
+  });
+  assert.deepEqual(out, { code: 0, text: "rejected\n" });
 });

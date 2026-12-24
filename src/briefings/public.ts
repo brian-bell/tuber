@@ -108,11 +108,16 @@ export async function followPublic(raw: string, deps: { fetch: typeof fetch; res
     // One deadline covers the name check and the request of this hop, as the request alone was timed before the check existed.
     const signal = AbortSignal.timeout(deps.timeoutMs);
     let url: URL;
+    // AbortSignal.timeout's timer does not keep the process alive, and a name lookup that never answers holds no handle of its own, so
+    // without this one the timer CLI could exit before the deadline fires; the request that follows is held open by its socket.
+    const holdOpen = setInterval(() => {}, 1_000);
     try {
       url = await assertPublic(target, { resolve: deps.resolve ? (host) => until(signal, deps.resolve!(host)) : undefined });
     } catch (error) {
       signal.throwIfAborted();
       throw error;
+    } finally {
+      clearInterval(holdOpen);
     }
     const res = await deps.fetch(url.toString(), { headers: deps.headers, signal, redirect: "manual" });
     if (res.status >= 300 && res.status < 400) {
