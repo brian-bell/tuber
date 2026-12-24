@@ -723,6 +723,34 @@ test("a final dated today is not yesterday's, and a page that does not answer in
   assert.deepEqual(part.lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on FanDuel Sports Network North.", "I could not confirm the games for Penguins."]);
 });
 
+// Intent: the owner's "Skip teams that are off. If nobody played or plays, say 'Nobody plays.'" On the first real morning, Thursday
+// 2026-12-24, the Steelers were off both days: ESPN's schedule (recorded that morning, trimmed to its table) has them tie Baltimore on
+// Dec 20 and host Carolina on Dec 27. A reader that answers each question with the nearest game on another day has found no game.
+test("a team that is off is left out when the reader answers with its nearest game on another day", async () => {
+  const schedule = "https://www.espn.com/nfl/team/schedule/_/name/pit/pittsburgh-steelers";
+  const world = sportsWeb({
+    claim: (question) =>
+      question.includes("final score")
+        ? [{ text: "The Pittsburgh Steelers tied the Baltimore Ravens 13-13 in overtime at home.", phrase: "vs Baltimore T13-13", also: ["15 Sun, Dec 20"] }]
+        : [{ text: "The Steelers host the Carolina Panthers on Sunday, December 27, at 1:00 PM on Fox.", phrase: "Sun, Dec 27 vs Carolina" }],
+  });
+  const thursday = new Date("2026-12-24T12:00:00.000Z");
+  const off: SportsWeb = { ...world.web, search: async () => [{ url: schedule }], page: async (url) => ({ url, body: F("steelers-schedule.html"), contentType: "text/html", status: 200 }), now: () => thursday.getTime() };
+  assert.deepEqual((await sportsPart([STEELERS], off, undefined, thursday)).lines, ["Nobody plays."]);
+  assert.equal(world.read.length, 2);
+});
+
+// Intent: the owner's "Yesterday: games that happened, one line each, with the final score". The Timberwolves won 104-96 at Milwaukee
+// on 2026-12-23 (ESPN's recap, recorded the next morning, trimmed to its header). A statement that cites the score but not the page's
+// date line cannot be tied to the day, yet its page shows that day's game, so the game is unconfirmed rather than left out as off.
+test("a final the reader cites without its date, on a page dated that day, leaves the game unconfirmed rather than left out", async () => {
+  const recap = "https://www.espn.com/nba/game/_/gameId/401910181/timberwolves-bucks";
+  const world = sportsWeb({ claim: (question) => (question.includes("final score") ? [{ text: "The Minnesota Timberwolves beat the Milwaukee Bucks 104-96 on the road.", phrase: "defeating the Milwaukee Bucks 104-96" }] : []) });
+  const thursday = new Date("2026-12-24T12:00:00.000Z");
+  const found: SportsWeb = { ...world.web, search: async () => [{ url: recap }], page: async (url) => ({ url, body: F("wolves-recap.html"), contentType: "text/html", status: 200 }), now: () => thursday.getTime() };
+  assert.deepEqual((await sportsPart([WOLVES], found, undefined, thursday)).lines, ["I could not confirm the games for Timberwolves."]);
+});
+
 // Intent: the owner's approved ten searches a morning, kept when Telegram refuses the message and the slot is tried again.
 test("a send that is retried the same morning reuses the Sports already found and spends no more searches", async (t) => {
   const world = sportsWeb();

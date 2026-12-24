@@ -9,7 +9,7 @@ import type { ProbeDeps } from "../briefings/probe.js";
 import type { Search, SearchResult } from "../research/brave.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
 import { openPage, type OpenedPage } from "../research/pages.js";
-import { buildEvidence, parseReaderOutput, verifyReading, type Read1 } from "../research/reader.js";
+import { buildEvidence, parseReaderOutput, verifyReading, type Evidence, type Read1 } from "../research/reader.js";
 import type { Reserve } from "../research/run.js";
 
 export type League = "nfl" | "nba" | "nhl" | "mlb" | "soccer";
@@ -109,12 +109,23 @@ const SPANISH_TV = /\b(?:telemundo|universo|univision|tudn|espn deportes|en espa
 const EASTERN_START = /\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\s*(?:ET|EST|EDT)\b/i;
 const SCORE = /\d+\s*[-–]\s*\d+/;
 
-// A statement stands only when the passages it cites name the game's day and the men's side, and it carries what it is for: a score for a
-// final, an Eastern start for a game.
+const namesTeam = (cited: string, ask: Ask): boolean => ask.names.some((name) => cited.toLowerCase().includes(name.toLowerCase()));
+// What a statement is for: a score for a final, an Eastern start for a game.
+const mark = (ask: Ask): RegExp => (ask.kind === "final" ? SCORE : EASTERN_START);
+
+// A statement stands only when the passages it cites name the game's day and the men's side, and it carries what it is for.
 function tied(text: string, cited: string, ask: Ask): boolean {
-  const lower = cited.toLowerCase();
-  if (!namesDay(ask.date, cited) || OTHER_SIDE.test(cited) || !ask.names.some((name) => lower.includes(name.toLowerCase()))) return false;
-  return ask.kind === "final" ? SCORE.test(text) : EASTERN_START.test(text);
+  return namesDay(ask.date, cited) && !OTHER_SIDE.test(cited) && namesTeam(cited, ask) && mark(ask).test(text);
+}
+
+// A statement code could not keep leaves the game unconfirmed only when it still points at this team's game on the day asked about. On a
+// day a team is off, a reader asked about that day tends to answer with the nearest game on another, and that is no game found. The day
+// may stand anywhere on a cited page, because a reader often cites a recap's score without the separate line that dates it.
+function pointsAtGame(spans: string[], ask: Ask, evidence: Evidence): boolean {
+  const cited = spans.map((id) => evidence.spans.get(id.trim())).filter((span) => span !== undefined);
+  const text = cited.map((span) => span.text).join("\n");
+  const page = (n: number) => [...evidence.spans.values()].filter((span) => span.page === n).map((span) => span.text).join("\n");
+  return namesTeam(text, ask) && !OTHER_SIDE.test(text) && mark(ask).test(text) && cited.some((span) => namesDay(ask.date, page(span.page)));
 }
 
 // A page is named by its address without a query or fragment: those can carry a tracking or access value, and the path names the page.
@@ -220,8 +231,7 @@ async function lookup(web: SportsWeb, ask: Ask, signal: AbortSignal): Promise<Ou
       return text ? [{ ...claim, text }] : [];
     });
     const kept = verifyReading({ claims: standing, conflicts: [] }, evidence).claims.slice(0, 2);
-    // A reader that stated something no passage could be tied to the game leaves the game unconfirmed, not off.
-    if (raw.claims.length > 0 && kept.length === 0) return "unconfirmed";
+    if (kept.length === 0 && raw.claims.some((claim) => pointsAtGame(claim.spans, ask, evidence))) return "unconfirmed";
     return { lines: kept.map((claim) => ({ text: claim.text, urls: claim.pages.map((n) => publicPage(opened[n - 1]!.url)) })) };
   } catch (err) {
     if (signal.aborted) return "unconfirmed";
