@@ -53,7 +53,7 @@ import { AlreadyRunning, exclusive, sweepFailed } from "./repairs.js";
 import type { Chat, TelegramMessage, TelegramUpdate } from "./telegram.js";
 import { braveSearch, type Search } from "./research/brave.js";
 import { RESEARCH_LIMITS } from "./research/limits.js";
-import { modelReader } from "./research/reader.js";
+import { modelReader, newReaderLog } from "./research/reader.js";
 import { research, siteOf, type BrowseRequest, type Ended, type Progress } from "./research/run.js";
 import { choose } from "./research/chooser.js";
 import { chosenQuery, isFollowUp, notSearched, privateLinkReason, privateMessageReason, publicQuery } from "./research/query.js";
@@ -1323,10 +1323,11 @@ export class Bot {
     let ended: Ended = { result: "unanswered", opened: 0, failed: 0, slow: 0, plain: 0 };
     // One receipt for the lookup, whichever way it ended first.
     let noted = false;
+    const readerLog = newReaderLog();
     const ending = (what: Ended["result"] | "deadline" | "dropped", counts: Ended = ended) => {
       if (noted || !trace || last30) return;
       noted = true;
-      receipt("lookup", trace.update, { result: what, opened: counts.opened, failed: counts.failed, slow: counts.slow, plain: counts.plain, browser: counts.opened - counts.plain });
+      receipt("lookup", trace.update, { result: what, opened: counts.opened, failed: counts.failed, slow: counts.slow, plain: counts.plain, browser: counts.opened - counts.plain, ...(readerLog.calls > 0 ? { reads: readerLog.calls, read_stop: readerLog.stop, read_in: readerLog.input, read_out: readerLog.output } : {}) });
     };
     const left = () => {
       if (cutOff()) result = "stopped";
@@ -1364,7 +1365,7 @@ export class Bot {
               page: web?.researchPage ?? browserFetch(config.browserPublicSocket),
               resolve: web?.resolve ?? resolveAll,
               reserve: () => (ledger.reserveSearch(this.now, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.windowMs) ? { ok: true } : { ok: false, freeAt: ledger.nextSearchFree(this.now, RESEARCH_LIMITS.windowMs) }),
-              read: config.searchEvidence === "excerpts" ? this.guardCall(modelReader(this.model(spec, chatId)), guard, chatId, controller) : undefined,
+              read: config.searchEvidence === "excerpts" ? this.guardCall(modelReader(this.model(spec, chatId), undefined, undefined, readerLog), guard, chatId, controller) : undefined,
               now: () => this.now,
               progress: async (query, searchNumber) => {
                 if ((searchNumber > 1 || job.browse?.url) && this.holds(guard, chatId) && !signal.aborted) await this.deps.chat.sendMessage(chatId, `Looking up “${query}”.`, { plain: true, replyTo: job.messageId });

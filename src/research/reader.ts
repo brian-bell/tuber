@@ -11,7 +11,20 @@ import type { Model } from "../model/providers.js";
 import { RESEARCH_LIMITS } from "./limits.js";
 import { availableLinks, numberedLinks, type OpenedPage } from "./pages.js";
 
-export const READER_OUTPUT_TOKENS = 1_500;
+// The reader's model thinks before it writes and spends most of its output on it: a full-size stat table took up to 2,233
+// tokens of thinking in a measured run, and the written answer never more than 285. 1,500 cut those calls off.
+export const READER_OUTPUT_TOKENS = 4_000;
+
+// What a lookup's reader calls did, for its journal receipt: how many, how the last one stopped, and the tokens they cost.
+// A stop is one of stop, length, tooluse, error or aborted; never a word the model or a page wrote.
+export interface ReaderLog {
+  calls: number;
+  stop: "stop" | "length" | "tooluse" | "error" | "aborted";
+  input: number;
+  output: number;
+}
+
+export const newReaderLog = (): ReaderLog => ({ calls: 0, stop: "stop", input: 0, output: 0 });
 
 export const READER_INSTRUCTIONS = `You answer one question from numbered passages that were fetched from public web pages. Return only JSON.
 
@@ -192,17 +205,26 @@ export function verifyReading(out: Pick<ReaderOutput, "claims" | "conflicts">, e
 // Asks once. No tools, no retries, nothing carried between lookups; the model sees the question and the passages only.
 export type Read1 = (prompt: string, signal?: AbortSignal) => Promise<string>;
 
-export function modelReader(model: Model, tally?: { input: number; output: number }, maxOutputTokens = READER_OUTPUT_TOKENS): Read1 {
+export function modelReader(model: Model, tally?: { input: number; output: number }, maxOutputTokens = READER_OUTPUT_TOKENS, log?: ReaderLog): Read1 {
   return async (prompt, signal) => {
-    const result = await ask(model, {
-      system: READER_INSTRUCTIONS,
-      content: prompt,
-      maxTokens: maxOutputTokens,
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(2 * 60_000)]) : AbortSignal.timeout(2 * 60_000),
-    });
+    const limit = signal ? AbortSignal.any([signal, AbortSignal.timeout(2 * 60_000)]) : AbortSignal.timeout(2 * 60_000);
+    if (log) log.calls++;
+    let result;
+    try {
+      result = await ask(model, { system: READER_INSTRUCTIONS, content: prompt, maxTokens: maxOutputTokens, signal: limit });
+    } catch (err) {
+      // pi returns a failed call without its token counts, so only the stop is known.
+      if (log) log.stop = limit.aborted ? "aborted" : "error";
+      throw err;
+    }
     if (tally) {
       tally.input += result.usage.input;
       tally.output += result.usage.output;
+    }
+    if (log) {
+      log.stop = result.stopReason === "toolUse" ? "tooluse" : result.stopReason === "length" ? "length" : "stop";
+      log.input += result.usage.input;
+      log.output += result.usage.output;
     }
     if (result.cutOff) throw new Error("the reader stopped at its output limit");
     return result.text;
