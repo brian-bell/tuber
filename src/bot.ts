@@ -33,6 +33,8 @@ import { lastThirtyDays } from "./last30/run.js";
 import { publicTopic } from "./research/query.js";
 import type { GoogleCalls } from "./videos.js";
 import { runTurn, type AgentDeps } from "./model/agent.js";
+import { join } from "node:path";
+import { Runs } from "./model/runs.js";
 import { checkResult, runChecks, runPoolChecks } from "./model/checks.js";
 import { makeModel } from "./model/make.js";
 import { hasKey, parseSpec, type Model, type ModelSpec } from "./model/providers.js";
@@ -195,6 +197,8 @@ export class Bot {
 
   private readonly deps: BotDeps;
   private kernel: Kernel | undefined;
+  // The files of the tool route's runs under the state folder, when there is a kernel to restart them.
+  private readonly runs: Runs | undefined;
   // What the live path already knows of an update the kernel will run: its trace, and the answer the build queue gave on arrival.
   // Updates whose run met a ledger error while a model was being asked.
   private readonly stored = new Set<number>();
@@ -206,6 +210,7 @@ export class Bot {
     // Every send is receipted against the update whose handling made it.
     const deps = { ...given, chat: traceChat(given.chat) };
     this.deps = deps;
+    this.runs = deps.kernelDir ? new Runs(join(deps.kernelDir, "runs")) : undefined;
     const { config, ledger, chat, ownerId, web } = deps;
     this.disk = new ChatMemory(ledger.database);
     this.memory = config.chatMemory === "ram" ? ChatMemory.ram() : this.disk;
@@ -251,12 +256,13 @@ export class Bot {
   }
 
   // A call made for a chat's conversation uses that conversation's session id; any other job gets one of its own.
-  private model(spec: ModelSpec, chatId?: number): Model {
+  // A run kept in its own file marks the whole run as a model turn instead of each request, so a restart in a tool counts too.
+  private model(spec: ModelSpec, chatId?: number, perRequest = true): Model {
     const given = this.deps.modelFor?.(spec);
     const { config, ledger } = this.deps;
     const made = given ?? makeModel(config, ledger, spec, chatId === undefined ? undefined : ledger.chatSession(chatScope(config, ledger, chatId)));
     const trace = currentTrace();
-    if (!trace) return made;
+    if (!trace || !perRequest) return made;
     // The model is asked now: if a restart cuts this run off before it ends, the ledger row says it was in a turn. A ledger that cannot be
     // written is a storage error, not an error of the model.
     const mark = () => {
@@ -371,6 +377,7 @@ export class Bot {
   async openKernel(): Promise<void> {
     const { kernelDir, ledger } = this.deps;
     if (!kernelDir || this.kernel) return;
+    // Only this bot opens run files: it holds the state folder's lock below before any is opened.
     const fatal = this.deps.fatal ?? ((err: Error) => log(`the kernel's storage failed: ${errorText(err)}`));
     this.kernel = await Kernel.open(
       kernelDir,
@@ -380,11 +387,16 @@ export class Bot {
         run: (ref) => this.runUpdate(ref),
         giveUp: (ref) => this.giveUp(ref),
         uncertain: (ref) => this.uncertain(ref),
-        done: (ref) => ledger.deleteUpdate(this.botId, ref.id),
+        done: (ref) => {
+          ledger.deleteUpdate(this.botId, ref.id);
+          this.runs?.remove(ref.key);
+        },
         lookups: this.lookupHost(),
       },
       { ...this.deps.kernelOptions, now: () => this.now, onFailure: fatal, onSummary: (summary) => ledger.setSetting("kernel_summary", JSON.stringify(summary)) },
     );
+    // A run file whose message no pending update owns holds words nothing will ever answer from.
+    this.runs?.sweep((key) => ledger.pendingUpdate(key.split(":")[1]!, Number(key.split(":")[2])) !== undefined);
   }
 
   // The saved update of a task, when it is this bot's and the owner's own private message. A row of this bot that can no longer be read or is
@@ -489,6 +501,8 @@ export class Bot {
         ? trace.resultDelivered || chatId === undefined ? [] : [aside(chatId, RESULT_LOST)]
         : trace.unsent ? trace.replies.map((reply) => (trace.questioned || trace.continued ? neutral(reply) : reply)) : [];
     if (lost.length > 0) ledger.keepUnsent(this.botId, ref.id, JSON.stringify(lost));
+    // The replies are sent or kept in the ledger: the run's file has nothing left to answer.
+    this.runs?.remove(ref.key);
     return lost.length === 0;
   }
 
@@ -576,6 +590,7 @@ export class Bot {
         // In RAM mode what an earlier disk run left is part of the conversation too.
         this.disk.clear();
         this.deps.ledger.renewChatSession();
+        this.runs?.removeAll();
         await send("Started a new conversation. I no longer carry what we said before; the briefings I sent stay available to reply to.");
         return;
       case "sweep":
@@ -814,7 +829,7 @@ export class Bot {
     }
     log(`answering with ${spec.id}`);
     const scope = chatScope(config, ledger, message.chat.id);
-    this.memory.scope(scope);
+    this.holdScope(scope);
     const guard: Guard = { epoch: this.memory.epoch, scope, reader: spec.provider };
     // A request to act goes first to the model that has tools, with that one message. When it
     // calls no tool the message was not one, and the same message goes on to the chat.
@@ -840,7 +855,7 @@ export class Bot {
     const routineNames = [...this.briefings.defs().map((def) => def.name), ...(repliedRoutine ? ["it", "this", "that"] : [])];
     if (!pageQuestion && isOperational(text, routineNames, message.reply_to_message !== undefined)) {
       const facts: string[] = [];
-      const done = await runTurn(this.model(spec, message.chat.id), this.agentDeps(typed), text, facts, !mayAct(text, routineNames), repliedRoutine);
+      const done = await this.toolRun(spec, message.chat.id, typed, text, facts, !mayAct(text, routineNames), repliedRoutine);
       if (done !== undefined) return routed("tools", { text: done, ...(typed && facts.length > 0 ? { remember: (replyMessage: number) => this.rememberFacts(message, text, facts, replyMessage, guard) } : {}) });
     }
     if (BROWSE_CAPABILITY.test(text)) return routed("chat", await this.converse(message, text, spec, scope, typed, waiting, guard));
@@ -854,6 +869,36 @@ export class Bot {
     const lookup = this.planLookup(message, text, spec, scope, typed, guard);
     if (lookup) return routed("lookup", lookup);
     return routed("chat", await this.converse(message, text, spec, scope, typed, waiting, guard));
+  }
+
+  // The tool route's run. Inside a kernel task it is a conversation in a file of its own, named for the update, so a restart answers a finished
+  // run from the file and continues a cut-off one once; the whole run counts as one model turn for the ledger's cut-off count, a tool included.
+  private async toolRun(spec: ModelSpec, chatId: number, typed: boolean, text: string, facts: string[], readOnly: boolean, routine: string | undefined): Promise<string | undefined> {
+    const { ledger } = this.deps;
+    const update = currentTrace()?.update;
+    const key = update === undefined ? undefined : `telegram:${this.botId}:${update}`;
+    const store = key === undefined ? undefined : this.runs?.store(key);
+    if (!store || !this.runs || key === undefined || update === undefined) return runTurn(this.model(spec, chatId), this.agentDeps(typed), text, facts, readOnly, routine);
+    const stored = (err: unknown) => {
+      this.stored.add(update);
+      this.kernel?.fail(err instanceof Error ? err : new Error(errorText(err)));
+      throw err;
+    };
+    try {
+      ledger.turnBegun(this.botId, update);
+    } catch (err) {
+      stored(err);
+    }
+    try {
+      return await this.runs.hold(key, () => runTurn(this.model(spec, chatId, false), this.agentDeps(typed), text, facts, readOnly, routine, store));
+    } finally {
+      try {
+        ledger.turnEnded(this.botId, update);
+      } catch (err) {
+        this.stored.add(update);
+        this.kernel?.fail(err instanceof Error ? err : new Error(errorText(err)));
+      }
+    }
   }
 
   // The owner's answer to "Which one do you mean?": naming exactly one carries that source into the lookup the question asked for.
@@ -969,7 +1014,7 @@ export class Bot {
     if (this.lookup) return { text: "I am still looking something up for you. Ask again once it answers." };
     if (!(this.deps.last30?.installed ?? (() => existsSync(config.last30Socket)))()) return { text: "The 30-day engine is not installed yet, so I cannot answer that. Run deploy/setup.sh on this computer to install it; everything else keeps working." };
     const scope = chatScope(config, ledger, message.chat.id);
-    this.memory.scope(scope);
+    this.holdScope(scope);
     const guard: Guard = { epoch: this.memory.epoch, scope, reader: spec.provider };
     return {
       text: "Researching the last 30 days of that. I will answer this message when I have it, within 3 minutes of starting (a routine run that already holds the engine goes first).",
@@ -1230,13 +1275,18 @@ export class Bot {
     this.memory.record(message.chat.id, { snapshot: null, userMessage: message.message_id, replyMessage, user: text, reply: factsReply(facts), at: this.now }, guard);
   }
 
+  // The scope of the conversation held now; another gateway leaves no run file behind.
+  private holdScope(scope: string): void {
+    if (this.memory.scope(scope)) this.runs?.removeAll();
+  }
+
   // The conversation a slow answer began in, or none when no model is set up to hold one.
   private begin(chatId: number): Guard | undefined {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
     if (!spec || !usableModel(config, ledger)) return undefined;
     const scope = chatScope(config, ledger, chatId);
-    this.memory.scope(scope);
+    this.holdScope(scope);
     return { epoch: this.memory.epoch, scope, reader: spec.provider };
   }
 
