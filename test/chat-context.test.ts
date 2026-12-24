@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { said, StandInModel } from "./models.js";
 import { Bot } from "../src/bot.js";
 import { CHAT_INSTRUCTIONS } from "../src/chat/answer.js";
-import { pickOffered, render, select, STOP } from "../src/chat/context.js";
+import { CARRY_BYTES, digestContext, pickOffered, render, select, STOP, type Chosen } from "../src/chat/context.js";
 import { chatScope, reconcileChat } from "../src/chat/scope.js";
 import { LivingChat, LIVING_LIMITS, type Turn } from "../src/chat/living.js";
 import { DigestTurns } from "../src/chat/digest-turns.js";
@@ -801,6 +801,41 @@ test("a reply to a digest answer that is oversized keeps part of its question an
   assert.equal(message.match(/Chat reply 2/g)?.length ?? 0, 1);
   const carried = message.slice(message.indexOf("\n") + 1, message.indexOf("\nThe person's message:"));
   assert.ok(Buffer.byteLength(carried, "utf8") <= 8 * 1024, `${Buffer.byteLength(carried, "utf8")} bytes carried`);
+  // A digest named in the message, with no reply, is held to the same limit.
+  await say(w, bot, "what did the morning digest say about the dentist?");
+  const named = lastMessage(w);
+  const namedCarried = named.slice(named.indexOf("\n") + 1, named.indexOf("\nThe person's message:"));
+  assert.match(namedCarried, /Morning digest/);
+  assert.ok(Buffer.byteLength(namedCarried, "utf8") <= 8 * 1024, `${Buffer.byteLength(namedCarried, "utf8")} bytes carried when named`);
+});
+
+// Intent: what a message about a digest is given never passes the 8 KiB the context may carry, however a reply, a naming message, the briefing and the earlier exchanges happen to add up, headings and joins included.
+test("the context given for a digest question stays within 8 KiB whatever sizes its parts have", () => {
+  const snapshot = { chatId: OWNER, messageId: 900, provider: "k", name: "morning", title: "Morning digest", kind: "digest" as const, sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: Array.from({ length: 20 }, (_, i) => ({ text: `Calendar: Event ${i} ${"padding ".repeat(40)}`, from: [] })), sources: [] };
+  const turn = (id: number, size: number): Turn => ({ id, subject: null, snapshot: 900, digest: true, userMessage: id * 10, replyMessage: id * 10 + 1, user: `question ${id} ${"q".repeat(size)}`, reply: `answer ${id} ${"a".repeat(size)}`, at: WEDNESDAY - HOUR + id });
+  for (let size = 300; size < 420; size++) {
+    // Many small exchanges, so the earlier turns fill whatever room is left to within a few bytes.
+    const turns = [turn(1, size), ...Array.from({ length: 150 }, (_, i) => turn(i + 2, 20 + ((size * 7 + i * 13) % 31))), turn(200, size * 6)];
+    const base = { forgotten: false, asksAboutSources: false, terms: [], turns, snapshots: [snapshot], picked: snapshot } satisfies Chosen;
+    for (const chosen of [base, { ...base, target: turns[0] }, { ...base, target: turns[turns.length - 1] }] as Chosen[]) {
+      const text = digestContext(chosen);
+      assert.ok(Buffer.byteLength(text, "utf8") <= CARRY_BYTES, `${Buffer.byteLength(text, "utf8")} bytes at size ${size}`);
+      if (chosen.target) assert.equal(text.match(/The exchange the person is replying to:/g)?.length, 1);
+    }
+  }
+});
+
+// Intent: an exchange about a digest leaves the ledger when it is 24 hours old, not only when every exchange is.
+test("an exchange about a digest is deleted from the ledger 24 hours after its own time, the newer one staying", () => {
+  const w = world();
+  const held = new DigestTurns(w.store, false);
+  held.record("k", WEDNESDAY, { snapshot: 900, userMessage: 1, replyMessage: 2, user: "first dentist question", reply: "At nine.", at: WEDNESDAY });
+  held.record("k", WEDNESDAY + 23 * HOUR, { snapshot: 900, userMessage: 3, replyMessage: 4, user: "second question", reply: "Later.", at: WEDNESDAY + 23 * HOUR });
+  held.expire(WEDNESDAY + 25 * HOUR);
+  assert.doesNotMatch(w.store.setting("chat_digest_turns")!, /first dentist question/);
+  assert.match(w.store.setting("chat_digest_turns")!, /second question/);
+  held.expire(WEDNESDAY + 48 * HOUR);
+  assert.equal(w.store.setting("chat_digest_turns"), undefined);
 });
 
 // Intent: the approved disk choice limits retention to 24 hours, and RAM mode keeps the conversation off the state folder.

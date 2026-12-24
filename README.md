@@ -248,7 +248,7 @@ saved or looked up enters as its title, version, date, advisory numbers and link
 summary. The conversation is kept in a file of its own in the state folder, so a restart keeps it
 (`TUBER_CHAT_MEMORY=ram` keeps it in memory-backed storage that is gone when Tuber stops). It is deleted
 whole by `/new` (which also clears any question waiting for a yes), by a change of the gateway, and after 24 hours with no message;
-at the 40th exchange Tuber starts a new one and says so. Exchanges about a morning digest are the exception to the file: they are kept apart, in Tuber's ledger (or only in memory with `TUBER_CHAT_MEMORY=ram`), and are deleted by `/new` and a change of gateway like the conversation, but each expires 24 hours after its own time, not with the conversation's quiet clock. Nothing is compacted or summarized by a model. A change of model, even to another
+at the 40th exchange Tuber starts a new one and says so. Exchanges about a morning digest are the exception to the file: they are kept apart, in Tuber's ledger (or only in memory with `TUBER_CHAT_MEMORY=ram`), and are deleted by `/new` and a change of gateway like the conversation, but each stops being recalled 24 hours after its own time, not with the conversation's quiet clock, and its words leave the ledger at the bot's next idle sweep or next digest exchange. Nothing is compacted or summarized by a model. A change of model, even to another
 company's, keeps it, so what you told one company can be read by another. The model check runs the tool cases,
 the routing policy (code, no model) and three tool-free chat cases (one a real two-message conversation) through the same
 renderer and instructions chat uses, with its own output cap for each kind so the whole

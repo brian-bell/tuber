@@ -263,23 +263,36 @@ export function render(chosen: Chosen, limit = CARRY_BYTES): string {
 
 // The earlier turns written out, newest last and the oldest dropped first, for an answer that is not added to the conversation: a forwarded
 // message, or a yes or no nothing was waiting for.
-// The one exchange a reply points at, marked as such, with each side cut so that it always fits whole in the bytes given.
+// The one exchange a reply points at, marked as such and cut so that all of it, label and times included, fits in `bytesLeft`.
 export function targetText(turn: Turn, bytesLeft: number): string {
-  const side = Math.max(256, Math.floor(bytesLeft / 2) - 200);
+  const side = Math.max(256, Math.floor((bytesLeft - 200) / 2));
   return [`The exchange the person is replying to:`, `[${stamp(turn.at)}] You: ${cut(turn.user, side)}`, ...(turn.reply ? [`[${stamp(turn.at)}] Tuber: ${cut(turn.reply, side)}`] : [])].join("\n");
 }
 
+// What a message about a digest is given, as one text of at most CARRY_BYTES: the briefing, the exchange a reply points at (up to half), and
+// as many of the other exchanges about that digest as the rest holds. The newlines between the parts are counted.
+export function digestContext(chosen: Chosen): string {
+  const turns = carriedTurns(chosen);
+  const target = chosen.target ? turns.find((turn) => turn.replyMessage === chosen.target!.replyMessage) : undefined;
+  const rest = turns.filter((turn) => turn !== target);
+  const briefing = render({ ...chosen, target: undefined }, target ? CARRY_BYTES / 2 : (CARRY_BYTES * 3) / 4);
+  const picked = target ? targetText(target, CARRY_BYTES / 2) : "";
+  const joins = 2;
+  return [briefing, earlierText(rest, bytes(briefing) + bytes(picked) + joins), picked].filter(Boolean).join("\n");
+}
+
 // The earlier turns written out within the carry limit less `reserve` bytes already spent on the rest of the context.
+const EARLIER = "Earlier in this conversation:\n";
 export function earlierText(turns: Turn[], reserve = 0): string {
   const lines = turns.map((turn) => [`[${stamp(turn.at)}] You: ${turn.user}`, ...(turn.reply ? [`[${stamp(turn.at)}] Tuber: ${turn.reply}`] : [])].join("\n"));
   const kept: string[] = [];
-  let size = 0;
+  let size = bytes(EARLIER);
   for (const line of lines.reverse()) {
     size += bytes(line) + 1;
     if (size > CARRY_BYTES - reserve) break;
     kept.unshift(line);
   }
-  return kept.length > 0 ? `Earlier in this conversation:\n${kept.join("\n")}` : "";
+  return kept.length > 0 ? `${EARLIER}${kept.join("\n")}` : "";
 }
 
 // The briefing a person picked from those offered: by replying to one, or by naming exactly one.

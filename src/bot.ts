@@ -19,7 +19,7 @@ import { extractUrls } from "./links.js";
 import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission, type Unsent } from "./receipt.js";
 import { chatTurn, livingTurn } from "./chat/answer.js";
 import { factsReply, savedFacts } from "./chat/facts.js";
-import { type Chosen, CARRY_BYTES as LIMIT, carriedTurns, earlierText, pickOffered, render, select, targetText, terms } from "./chat/context.js";
+import { type Chosen, carriedTurns, digestContext, earlierText, pickOffered, render, select, terms } from "./chat/context.js";
 import { LIVING_LIMITS, LivingChat, type Guard, type Turn } from "./chat/living.js";
 import { DigestTurns } from "./chat/digest-turns.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
@@ -1043,15 +1043,8 @@ export class Bot {
   // The context of an answer that is not added to the living conversation. The exchange a reply points at is written out once, whole, after the
   // others, so a full context never drops its question and its answer is not given twice.
   private stateless(chosen: Chosen): string {
-    if (!chosen.target?.digest) return [render(chosen), earlierText(carriedTurns(chosen))].filter(Boolean).join("\n");
-    const turns = carriedTurns(chosen);
-    const target = chosen.target ? turns.filter((turn) => turn.replyMessage === chosen.target!.replyMessage) : [];
-    const rest = turns.filter((turn) => !target.includes(turn));
-    // One 8 KiB limit for the whole context: half for the briefing, up to a quarter for the selected exchange, the rest for the other turns.
-    const briefing = render({ ...chosen, target: undefined }, LIMIT / 2);
-    const picked = target[0] ? targetText(target[0], LIMIT / 2) : "";
-    const spent = Buffer.byteLength(briefing, "utf8") + Buffer.byteLength(picked, "utf8");
-    return [briefing, earlierText(rest, spent), picked].filter(Boolean).join("\n");
+    if (chosen.picked?.kind === "digest" || chosen.target?.digest) return digestContext(chosen);
+    return [render(chosen), earlierText(carriedTurns(chosen))].filter(Boolean).join("\n");
   }
 
   // The living conversation's exchanges and those about a digest, oldest first, for deciding what a follow-up points to.

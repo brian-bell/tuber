@@ -1,7 +1,7 @@
 // The exchanges about a morning digest, kept apart from the living conversation. The digest holds the owner's calendar, and the living
 // conversation reaches the model whole on every later message, so an exchange about a digest is never written there. It is kept here, in the
 // ledger, and comes back only to a message that names that digest or replies to one of these exchanges (chat/context.ts decides which).
-// With TUBER_CHAT_MEMORY=ram nothing is written to disk, as for the living conversation. It goes when the living conversation does: on /new and on a change of gateway. Each exchange also expires 24 hours after its own time, whatever the living conversation did meanwhile, and only the 12 newest exchanges are kept, so a 13th pushes the oldest out.
+// With TUBER_CHAT_MEMORY=ram nothing is written to disk, as for the living conversation. It goes when the living conversation does: on /new and on a change of gateway. Each exchange also stops being recalled 24 hours after its own time, whatever the living conversation did meanwhile, and its words are deleted at the next idle sweep (expire) or digest exchange, and only the 12 newest exchanges are kept, so a 13th pushes the oldest out.
 import type { Ledger } from "../ledger.js";
 import { LIVING_LIMITS, type Turn } from "./living.js";
 
@@ -50,14 +50,21 @@ export class DigestTurns {
 
   record(scope: string, now: number, turn: Omit<Turn, "id" | "subject" | "digest">): void {
     const turns = [...this.held(scope, now), { ...turn, id: 0, subject: null, digest: true as const }].slice(-KEPT);
+    this.write(scope, turns);
+  }
+
+  private write(scope: string, turns: Turn[]): void {
     if (this.ram) this.inRam = { scope, turns };
     else this.ledger.setSetting(KEY, JSON.stringify({ scope, turns } satisfies Held));
   }
 
-  // The words of a quiet day are gone, not only hidden.
+  // An exchange's words leave the ledger once it is 24 hours old, not only when every exchange is.
   expire(now: number): void {
     const held = this.read();
-    if (held && !held.turns.some((turn) => now - turn.at < LIVING_LIMITS.quietMs)) this.clear();
+    if (!held) return;
+    const turns = held.turns.filter((turn) => now - turn.at < LIVING_LIMITS.quietMs);
+    if (turns.length === 0) this.clear();
+    else if (turns.length < held.turns.length) this.write(held.scope, turns);
   }
 
   clear(): void {
