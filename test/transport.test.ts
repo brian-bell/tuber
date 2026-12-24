@@ -109,14 +109,15 @@ test("a name that never resolves ends a feed hop at its deadline", { timeout: 5_
 
 // Intent: same limit, as the installed timer runs it: a process with nothing else open must reach the deadline of a name that never answers, not exit early.
 test("a process whose only pending work is a stalled name check still rejects at the hop deadline", { timeout: 10_000 }, async () => {
+  // The child is killed after 4 seconds, so a regression that leaves the interval running fails this test at once instead of holding the runner open.
   const module = new URL("../src/briefings/public.js", import.meta.url).href;
   const script = `import { followPublic } from ${JSON.stringify(module)};
 try { await followPublic("https://feed.example.net/atom", { fetch: async () => new Response(""), resolve: () => new Promise(() => {}), headers: {}, timeoutMs: 200 }); } catch (e) { console.log("rejected"); }`;
   const out = await new Promise<{ code: number | null; text: string }>((resolve) => {
-    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "ignore"], timeout: 4_000, killSignal: "SIGKILL" });
     let text = "";
     child.stdout.on("data", (chunk) => { text += chunk; });
     child.on("close", (code) => resolve({ code, text }));
   });
-  assert.deepEqual(out, { code: 0, text: "rejected\n" });
+  assert.deepEqual(out, { code: 0, text: "rejected\n" }, "the child exits cleanly after the rejection");
 });
