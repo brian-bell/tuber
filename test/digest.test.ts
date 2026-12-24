@@ -4,8 +4,8 @@ import { apply, ChangeError, newBriefing, preview, probedSource } from "../src/b
 import { runDue, runNow, plan, type BriefDeps } from "../src/briefings/run.js";
 import { etInstant } from "../src/briefings/time.js";
 import type { BriefingDef, SourceDef } from "../src/briefings/types.js";
-import { render, select } from "../src/chat/context.js";
-import { ChatMemory } from "../src/chat/memory.js";
+import { carriedTurns, earlierText, render as renderContext, select } from "../src/chat/context.js";
+import type { Turn } from "../src/chat/living.js";
 import { moon, sunset } from "../src/digest/astro.js";
 import { overlaps, readCalendar } from "../src/digest/calendar.js";
 import { composeDigest, grounded, keepWritten } from "../src/digest/compose.js";
@@ -412,14 +412,33 @@ test("what a digest leaves in the log, the status record and the reply index nam
   assert.equal(ledger.snapshots(OWNER, "k", "1970-01-01T00:00:00Z")[0]!.kind, "digest");
 });
 
+
+// What a message about a digest is given: the recalled context, then the exchanges carried with it as the bot writes them out.
+const render = (chosen: Parameters<typeof renderContext>[0]) => [renderContext(chosen), earlierText(carriedTurns(chosen))].join("\n");
+
+// Exchanges made by hand, for tests of how select and render treat a digest's exchanges; the conversation's own tests read them from its file.
+class Held {
+  private readonly list: Turn[] = [];
+  static ram(): Held {
+    return new Held();
+  }
+  record(_chat: number, turn: Omit<Turn, "id" | "subject">): void {
+    this.list.push({ id: this.list.length, subject: null, ...turn });
+  }
+  turns(_chat: number, _now: number, before = Number.MAX_SAFE_INTEGER): Turn[] {
+    return this.list.filter((turn) => turn.userMessage < before).sort((a, b) => a.userMessage - b.userMessage);
+  }
+}
+const selectFrom = (memory: Held, ledger: Parameters<typeof select>[1], scope: string, incoming: Parameters<typeof select>[3]) => select(memory.turns(incoming.chatId, incoming.now, incoming.messageId), ledger, scope, incoming);
+
 // --- chat recall --------------------------------------------------------------------------------
 
 test("chat recall leaves a digest out unless the message replies to it or names it", async (t) => {
   const { ledger, deps, def } = setup(t);
   await runNow(deps, def, new Tally());
   const sentAt = ledger.snapshots(OWNER, "k", "1970-01-01T00:00:00Z")[0]!;
-  const memory = ChatMemory.ram();
-  const asked = (text: string, replyTo?: number) => select(memory, ledger, "k", { chatId: OWNER, messageId: 500, replyTo, text, now: MORNING.getTime() + 3_600_000 });
+  const memory = Held.ram();
+  const asked = (text: string, replyTo?: number) => selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 500, replyTo, text, now: MORNING.getTime() + 3_600_000 });
   const plain = asked("what is the weather like later?");
   assert.ok("snapshots" in plain && plain.snapshots.length === 0);
   const today = asked("what did today's digest say?");
@@ -603,18 +622,18 @@ test("after the owner asks about the digest, an unrelated question carries neith
   deps.web = { lookup: { search, page, resolve, read: world.web.read } };
   await runNow(deps, def, new Tally());
   const sentAt = ledger.snapshots(OWNER, "k", "1970-01-01T00:00:00Z")[0]!;
-  const memory = ChatMemory.ram();
+  const memory = Held.ram();
   const at = MORNING.getTime() + 3_600_000;
   memory.record(OWNER, { snapshot: sentAt.messageId, userMessage: 500, replyMessage: 501, user: "who did the Penguins play?", reply: "They lost 4-3 to Buffalo.", at });
-  const unrelated = select(memory, ledger, "k", { chatId: OWNER, messageId: 600, replyTo: undefined, text: "what is a good book on gardening?", now: at + 60_000 });
+  const unrelated = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 600, replyTo: undefined, text: "what is a good book on gardening?", now: at + 60_000 });
   assert.ok("turns" in unrelated);
   assert.equal(unrelated.turns.length, 0);
   assert.equal(unrelated.snapshots.length, 0);
   assert.doesNotMatch(render(unrelated), /Penguins|Buffalo/);
-  const reply = select(memory, ledger, "k", { chatId: OWNER, messageId: 601, replyTo: sentAt.messageId, text: "where did that score come from?", now: at + 60_000 });
+  const reply = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 601, replyTo: sentAt.messageId, text: "where did that score come from?", now: at + 60_000 });
   assert.ok("snapshots" in reply);
   assert.match(render(reply), /Source page-1 \(www\.espn\.com, https:\/\/www\.espn\.com\/nhl\/recap\/_\/gameId\/401\)/);
-  const exchange = select(memory, ledger, "k", { chatId: OWNER, messageId: 602, replyTo: 501, text: "and then?", now: at + 60_000 });
+  const exchange = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 602, replyTo: 501, text: "and then?", now: at + 60_000 });
   assert.ok("snapshots" in exchange);
   assert.match(render(exchange), /They lost 4-3 to Buffalo/);
 });
@@ -627,10 +646,10 @@ test("the pages a digest's Sports rows stand on are carried for a question about
   deps.web = { lookup: { search, page, resolve, read: world.web.read } };
   await runNow(deps, def, new Tally());
   const sentAt = ledger.snapshots(OWNER, "k", "1970-01-01T00:00:00Z")[0]!;
-  const memory = ChatMemory.ram();
+  const memory = Held.ram();
   const at = MORNING.getTime() + 3_600_000;
   const ask = (messageId: number, text: string) => {
-    const chosen = select(memory, ledger, "k", { chatId: OWNER, messageId, replyTo: sentAt.messageId, text, now: at });
+    const chosen = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId, replyTo: sentAt.messageId, text, now: at });
     assert.ok("snapshots" in chosen);
     return render(chosen);
   };
@@ -644,7 +663,7 @@ test("the pages a digest's Sports rows stand on are carried for a question about
   const sunset = ask(707, "What's your source for the sunset?");
   assert.doesNotMatch(sunset, /espn\.com/);
   memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 708, replyMessage: 709, user: "who plays?", reply: "Penguins: https://www.espn.com/nhl/recap/_/gameId/401.", at });
-  const earlier = select(memory, ledger, "k", { chatId: OWNER, messageId: 713, replyTo: sentAt.messageId, text: "What's your source for the sunset?", now: at + 30_000 });
+  const earlier = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 713, replyTo: sentAt.messageId, text: "What's your source for the sunset?", now: at + 30_000 });
   assert.ok("snapshots" in earlier);
   assert.doesNotMatch(render(earlier), /espn\.com/);
   // The section's own name and the words of the request do not pick claims: "Sports" is in every Sports row's text.
@@ -653,13 +672,13 @@ test("the pages a digest's Sports rows stand on are carried for a question about
   assert.doesNotMatch(named, /gameId\/402/);
   // An earlier answer's pages come back only when they are pages of the claims this question is about.
   memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 704, replyMessage: 705, user: "who plays?", reply: "Penguins: https://www.espn.com/nhl/recap/_/gameId/401. Wolves: https://www.espn.com/nba/game/_/gameId/402.", at });
-  const mixed = select(memory, ledger, "k", { chatId: OWNER, messageId: 706, replyTo: sentAt.messageId, text: "Give me the source for the Penguins in Sports", now: at + 30_000 });
+  const mixed = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 706, replyTo: sentAt.messageId, text: "Give me the source for the Penguins in Sports", now: at + 30_000 });
   assert.ok("snapshots" in mixed);
   assert.match(render(mixed), /Penguins: https:\/\/www\.espn\.com\/nhl\/recap\/_\/gameId\/401/);
   assert.match(render(mixed), /Wolves: \[page left out\]/);
   // A page a digest answer named earlier is not brought back by a question that is not about sources.
   memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 710, replyMessage: 711, user: "where did that come from?", reply: "From https://www.espn.com/nhl/recap/_/gameId/401.", at });
-  const later = select(memory, ledger, "k", { chatId: OWNER, messageId: 712, replyTo: 711, text: "and the Penguins' next game?", now: at + 60_000 });
+  const later = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 712, replyTo: 711, text: "and the Penguins' next game?", now: at + 60_000 });
   assert.ok("snapshots" in later);
   assert.doesNotMatch(render(later), /espn\.com/);
 });
@@ -958,16 +977,16 @@ test("an exchange about one digest is not restored by naming another, even when 
   const { ledger, deps, def } = setup(t, digestDef(SOURCES.filter((entry) => entry.kind === "forecast")));
   await runNow(deps, def, new Tally());
   const sentAt = ledger.snapshots(OWNER, "k", "1970-01-01T00:00:00Z")[0]!;
-  const memory = ChatMemory.ram();
+  const memory = Held.ram();
   const at = MORNING.getTime() + 3_600_000;
   memory.record(OWNER, { snapshot: 9999, digest: true, userMessage: 400, replyMessage: 401, user: "what about the other digest?", reply: "Gone digest facts.", at });
   memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 500, replyMessage: 501, user: "is it raining?", reply: "Rain this afternoon.", at });
-  const named = select(memory, ledger, "k", { chatId: OWNER, messageId: 600, replyTo: undefined, text: "what was in the morning digest?", now: at + 60_000 });
+  const named = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 600, replyTo: undefined, text: "what was in the morning digest?", now: at + 60_000 });
   assert.ok("snapshots" in named);
   const text = render(named);
   assert.match(text, /Rain this afternoon/);
   assert.doesNotMatch(text, /Gone digest facts/);
-  const plainAsk = select(memory, ledger, "k", { chatId: OWNER, messageId: 601, replyTo: undefined, text: "what is a good book?", now: at + 60_000 });
+  const plainAsk = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 601, replyTo: undefined, text: "what is a good book?", now: at + 60_000 });
   assert.ok("snapshots" in plainAsk);
   assert.doesNotMatch(render(plainAsk), /Rain this afternoon|Gone digest facts/);
 });

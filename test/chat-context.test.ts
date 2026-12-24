@@ -9,6 +9,7 @@ import { CHAT_INSTRUCTIONS } from "../src/chat/answer.js";
 import { pickOffered, render, select, STOP } from "../src/chat/context.js";
 import { chatScope, reconcileChat } from "../src/chat/scope.js";
 import { LivingChat, LIVING_LIMITS, type Turn } from "../src/chat/living.js";
+import { DigestTurns } from "../src/chat/digest-turns.js";
 import { isOperational, ROUTE_POLICY } from "../src/chat/route.js";
 import { loadConfig } from "../src/config.js";
 import { DeleteGate } from "../src/gate.js";
@@ -1514,6 +1515,28 @@ test("a reply to an exchange about a digest whose record is gone is still that d
   assert.doesNotMatch(lastChat(w), /Penguins|who scored first/);
   await say(w, bot, "look it up");
   assert.doesNotMatch(lastChat(w), /Penguins|who scored first/);
+  // The living conversation, which the model reads whole, never held the digest's exchanges.
+  assert.deepEqual((await kept(w)).map((turn) => turn.user), ["hello there", "what is a good book on gardening?", "look it up"]);
+});
+
+// Intent: the digest holds the owner's calendar, so what was said about it goes when the conversation does: on /new, and in RAM mode never to disk.
+test("exchanges about a digest are forgotten on /new, and in RAM mode are never written", async () => {
+  for (const ram of [false, true]) {
+    const w = world();
+    const bot = boot(w, ram ? { TUBER_CHAT_MEMORY: "ram" } : {});
+    await say(w, bot, "hello there");
+    w.chat.messageId = 1000;
+    w.store.addSnapshot({ chatId: OWNER, messageId: 900, provider: scopeOf(w), name: "morning", title: "Morning digest", kind: "digest", sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: [{ text: "Calendar: Dentist at 9.", from: [] }], sources: [] });
+    await say(w, bot, "when is the dentist?", 900);
+    const first = w.chat.sent.at(-1)!.messageId;
+    assert.equal(w.store.setting("chat_digest_turns") !== undefined, !ram);
+    await say(w, bot, "and after that?", first);
+    assert.match(lastChat(w), /when is the dentist\?/);
+    await say(w, bot, "/new");
+    assert.equal(w.store.setting("chat_digest_turns"), undefined);
+    await say(w, bot, "and after that?", first);
+    assert.doesNotMatch(lastChat(w), /dentist/);
+  }
 });
 
 // Intent: "Look it up" means the message just before it, and only for an ordinary one: right after a digest exchange it takes no older question as its subject, so no chooser call carries one.
@@ -1524,9 +1547,7 @@ test("an unthreaded 'look it up' right after a digest exchange sends no older qu
   const bot = boot(w, env);
   await say(w, bot, "what is the capital of France?");
   w.chat.messageId = 1000;
-  const memory = new ChatMemory(w.store.database);
-  memory.scope(chatScope(config(env), w.store, OWNER));
-  memory.record(OWNER, { snapshot: 900, digest: true, userMessage: 990, replyMessage: 991, user: "who did the Penguins play?", reply: "They lost 4-3 to Buffalo.", at: WEDNESDAY });
+  new DigestTurns(w.store, false).record(chatScope(config(env), w.store, OWNER), WEDNESDAY, { snapshot: 900, userMessage: 990, replyMessage: 991, user: "who did the Penguins play?", reply: "They lost 4-3 to Buffalo.", at: WEDNESDAY });
   const before = w.model.asked.length;
   await say(w, bot, "look it up");
   const seen = JSON.stringify(w.model.asked.slice(before).map((call) => call.prompt));

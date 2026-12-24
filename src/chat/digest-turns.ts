@@ -1,0 +1,63 @@
+// The exchanges about a morning digest, kept apart from the living conversation. The digest holds the owner's calendar, and the living
+// conversation reaches the model whole on every later message, so an exchange about a digest is never written there. It is kept here, in the
+// ledger, and comes back only to a message that names that digest or replies to one of these exchanges (chat/context.ts decides which).
+// With TUBE_CHAT_MEMORY=ram nothing is written to disk, as for the living conversation. It goes when the living conversation does: on /new, on a change of gateway, after the same quiet day, and with the 12th newer exchange.
+import type { Ledger } from "../ledger.js";
+import { LIVING_LIMITS, type Turn } from "./living.js";
+
+const KEY = "chat_digest_turns";
+const KEPT = 12;
+
+interface Held {
+  scope: string;
+  turns: Turn[];
+}
+
+export class DigestTurns {
+  private inRam: Held | undefined;
+
+  constructor(
+    private readonly ledger: Ledger,
+    private readonly ram: boolean,
+  ) {}
+
+  private read(): Held | undefined {
+    if (this.ram) return this.inRam;
+    const raw = this.ledger.setting(KEY);
+    if (raw === undefined) return undefined;
+    try {
+      return JSON.parse(raw) as Held;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private held(scope: string, now: number): Turn[] {
+    const held = this.read();
+    return held && held.scope === scope ? held.turns.filter((turn) => now - turn.at < LIVING_LIMITS.quietMs) : [];
+  }
+
+  // Oldest first, only the exchanges whose question came before `before`, each marked as a digest exchange whatever became of its briefing.
+  turns(scope: string, now: number, before = Number.MAX_SAFE_INTEGER): Turn[] {
+    return this.held(scope, now)
+      .filter((turn) => turn.userMessage < before)
+      .map((turn) => ({ ...turn, digest: true as const }));
+  }
+
+  record(scope: string, now: number, turn: Omit<Turn, "id" | "subject" | "digest">): void {
+    const turns = [...this.held(scope, now), { ...turn, id: 0, subject: null, digest: true as const }].slice(-KEPT);
+    if (this.ram) this.inRam = { scope, turns };
+    else this.ledger.setSetting(KEY, JSON.stringify({ scope, turns } satisfies Held));
+  }
+
+  // The words of a quiet day are gone, not only hidden.
+  expire(now: number): void {
+    const held = this.read();
+    if (held && !held.turns.some((turn) => now - turn.at < LIVING_LIMITS.quietMs)) this.clear();
+  }
+
+  clear(): void {
+    this.inRam = undefined;
+    this.ledger.database.prepare("DELETE FROM settings WHERE name = ?").run(KEY);
+  }
+}
