@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { LoopTool } from "./loop.js";
+import type { LoopTool, Sink } from "./loop.js";
 
 export const INSTRUCTIONS = `You are Tuber, the import assistant for one person's reading library on reading-lite.
 You act only through your tools, so never say something was done unless a tool result says so.
@@ -14,13 +14,13 @@ Reply in one or two short lines: the link and what happened. If no tool can do w
 // What each tool does, kept apart from how, so the check set can run the same
 // definitions against stand-ins.
 export interface ToolHandlers {
-  import_url(input: { url: string }): Promise<unknown>;
-  get_reading(input: { reading_id: string }): Promise<unknown>;
-  list_inbox(input: Record<string, never>): Promise<unknown>;
-  get_inbox_item(input: { item_id: string }): Promise<unknown>;
-  get_diagnostics(input: { reading_id: string }): Promise<unknown>;
-  ask_to_delete_reading(input: { reading_id: string }): Promise<unknown>;
-  status(input: Record<string, never>): Promise<unknown>;
+  import_url(input: { url: string }, sink: Sink): Promise<unknown>;
+  get_reading(input: { reading_id: string }, sink: Sink): Promise<unknown>;
+  list_inbox(input: Record<string, never>, sink: Sink): Promise<unknown>;
+  get_inbox_item(input: { item_id: string }, sink: Sink): Promise<unknown>;
+  get_diagnostics(input: { reading_id: string }, sink: Sink): Promise<unknown>;
+  ask_to_delete_reading(input: { reading_id: string }, sink: Sink): Promise<unknown>;
+  status(input: Record<string, never>, sink: Sink): Promise<unknown>;
   propose_routine_change(input: {
     action: "set_time" | "turn_on" | "turn_off" | "add_source" | "remove_source" | "set_prompt" | "remove" | "add_routine";
     name: string;
@@ -32,11 +32,11 @@ export interface ToolHandlers {
     prompt?: string | undefined;
     title?: string | undefined;
     source_urls?: string[] | undefined;
-  }): Promise<unknown>;
-  run_routine(input: { name: string }): Promise<unknown>;
-  latest_version(input: { subject: string }): Promise<unknown>;
-  release_notes(input: { subject: string; version?: string | undefined }): Promise<unknown>;
-  advisories(input: { ecosystem: "maven" | "go" | "rust" | "npm" | "pip"; package: string }): Promise<unknown>;
+  }, sink: Sink): Promise<unknown>;
+  run_routine(input: { name: string }, sink: Sink): Promise<unknown>;
+  latest_version(input: { subject: string }, sink: Sink): Promise<unknown>;
+  release_notes(input: { subject: string; version?: string | undefined }, sink: Sink): Promise<unknown>;
+  advisories(input: { ecosystem: "maven" | "go" | "rust" | "npm" | "pip"; package: string }, sink: Sink): Promise<unknown>;
 }
 
 const DEFINITIONS = {
@@ -118,5 +118,11 @@ export function toolDescriptions(): { name: string; description: string; schema:
 export function loopTools(handlers: ToolHandlers, only?: ToolName[]): LoopTool[] {
   return Object.entries(DEFINITIONS)
     .filter(([name]) => !only || only.includes(name as ToolName))
-    .map(([name, { description, schema }]) => ({ name, description, schema: schema as z.ZodType, run: handlers[name as ToolName] as (input: unknown) => Promise<unknown> }));
+    .map(([name, { description, schema }]) => ({
+      name,
+      description,
+      schema: schema as z.ZodType,
+      replaySafe: READING_TOOLS.includes(name as ToolName),
+      run: handlers[name as ToolName] as (input: unknown, sink: Sink) => Promise<unknown>,
+    }));
 }

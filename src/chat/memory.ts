@@ -66,11 +66,13 @@ export class ChatMemory {
   // Everything kept belongs to one bot, chat and gateway, named by `key`. Asked
   // for another, the old one's turns are gone for good: switching back does not
   // bring them back.
-  scope(key: string): void {
+  // True when the turns were dropped because the scope is another one.
+  scope(key: string): boolean {
     const held = this.db.prepare("SELECT provider FROM chat_scope WHERE id = 1").get();
-    if (held && String(held.provider) === key) return;
+    if (held && String(held.provider) === key) return false;
     this.clear();
     this.db.prepare("INSERT INTO chat_scope (id, provider) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET provider = excluded.provider").run(key);
+    return true;
   }
 
   // /new, and a change of gateway: no turn survives.
