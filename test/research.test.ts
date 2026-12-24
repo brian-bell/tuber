@@ -1417,6 +1417,31 @@ test("a page that gives only its publication day keeps that day in the reader's 
   assert.match(readerHeader('<meta property="article:published_time" content="2026-12-23">'), /\(nhl\.com; published 2026-12-23\)$/);
 });
 
+// Intent: a lookup's answer and the facts it keeps for later questions give a page's publication day in New York, as the reader is
+// told it. NHL.com's recap of Tuesday 2026-12-22's game, stamped 2026-12-23T04:23:00Z (11:23 PM Eastern), was listed and kept as
+// published Wednesday; a preview that gives only its day keeps that day.
+test("a lookup's answer and its kept facts date a recap posted late on Tuesday evening as Tuesday's, and a day-only page by its own day", async () => {
+  const w = world();
+  w.clock.at = Date.parse("2026-12-24T12:02:17.628Z");
+  const RECAP = "https://www.nhl.com/news/buffalo-sabres-pittsburgh-penguins-game-recap-december-22-2026";
+  const PREVIEW = "https://www.example.com/sabres-penguins-preview";
+  const page = (url: string, title: string, head: string, text: string) => pageAt(url, `<html><head><title>${title}</title>${head}</head><body><main><p>${text}</p></main></body></html>`);
+  w.results.next = () => [result(RECAP), result(PREVIEW)];
+  w.pages.set(RECAP, page(RECAP, "Benson breaks third-period tie, Sabres defeat Penguins to win sixth straight | NHL.com", '<script type="application/ld+json">{"datePublished":"2026-12-23T04:23:00Z"}</script>', "PITTSBURGH -- Zach Benson broke a tie with 7:01 remaining in the third period, helping the Buffalo Sabres extend their winning streak to six games with a 4-3 victory against the Pittsburgh Penguins at PPG Paints Arena on Tuesday."));
+  w.pages.set(PREVIEW, page(PREVIEW, "Sabres at Penguins preview", '<meta property="article:published_time" content="2026-12-22">', "The Buffalo Sabres visit the Pittsburgh Penguins at PPG Paints Arena on Tuesday, looking for a sixth straight win."));
+  w.reader.answer = (evidence) => answers(claim("The Sabres beat the Penguins 4-3 on Tuesday.", idOf(evidence, "4-3 victory")), claim("The Sabres played at PPG Paints Arena.", idOf(evidence, "looking for a sixth")));
+
+  const asked = await say(w, "who won the Penguins game last night?");
+  await w.bot.idle();
+
+  const text = w.chat.texts.at(-1)!;
+  assert.match(text, /\(nhl\.com; published 2026-12-22; retrieved Dec 24, 7:02 AM ET\)/, text);
+  assert.match(text, /\(example\.com; published 2026-12-22; retrieved/, text);
+  const kept = (await w.bot["living"].turns(OWNER, w.clock.at)).find((turn) => turn.userMessage === asked)!;
+  assert.ok(kept.reply.includes(`| NHL.com" (published 2026-12-22) ${RECAP}`), kept.reply);
+  assert.ok(kept.reply.includes(`"Sabres at Penguins preview" (published 2026-12-22) ${PREVIEW}`), kept.reply);
+});
+
 test("the freshness note is about the pages the answer cites, not every page that opened", async () => {
   const w = world();
   const OLD = "https://old.example.com/story";
@@ -1474,6 +1499,17 @@ test("a feed served as a feed is read with the briefings' parser, and a body tha
   const feed = await opened("application/atom+xml", ATOM);
   assert.ok("page" in feed && feed.page.published === "2026-12-11T12:00:00.000Z" && feed.page.passages[0]!.startsWith("Announcing Rust 1.90.0 (2026-12-11)"), JSON.stringify(feed));
   assert.deepEqual(await opened("application/rss+xml", "<rss><channel><title>x</title></channel></rss>"), { failed: "it is not a feed or a web page" });
+});
+
+// Intent: a feed's passages give each entry's publication day in New York, as a page's header does. An entry stamped
+// 2026-12-23 04:23 GMT, NHL.com's recap posted at 11:23 PM Eastern on Tuesday, read as Wednesday's.
+test("a feed entry posted late on Tuesday evening, New York time, is dated Tuesday in the feed's passages", async () => {
+  const url = "https://www.nhl.com/rss/news";
+  const RSS = `<?xml version="1.0"?><rss version="2.0"><channel><title>NHL.com News</title><item><title>Benson breaks third-period tie, Sabres defeat Penguins to win sixth straight</title><link>https://www.nhl.com/news/buffalo-sabres-pittsburgh-penguins-game-recap-december-22-2026</link><pubDate>Wed, 23 Dec 2026 04:23:00 GMT</pubDate><description>Zach Benson broke a tie with 7:01 remaining in the third period.</description></item></channel></rss>`;
+  const feed = await openPage(async () => ({ url, status: 200, contentType: "application/rss+xml", body: RSS }), async () => ["93.184.216.34"], url, () => Date.parse("2026-12-24T12:02:17.628Z"), new AbortController().signal);
+
+  assert.ok("page" in feed, JSON.stringify(feed));
+  assert.equal(feed.page.passages[0], "Benson breaks third-period tie, Sabres defeat Penguins to win sixth straight (2026-12-22): Zach Benson broke a tie with 7:01 remaining in the third period.");
 });
 
 test("what reaches the search adapter is only the public subject's content words, and a question with more than that is refused with nothing sent", async () => {

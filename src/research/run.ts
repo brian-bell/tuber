@@ -5,7 +5,7 @@ import type { Fetch } from "../repair/browser.js";
 import type { Search, SearchResult } from "./brave.js";
 import { NO_FIT, leftOut } from "./fit.js";
 import { RESEARCH_LIMITS, TOPIC_MARK } from "./limits.js";
-import { availableLinks, numberedLinks, openPage, type OpenedPage } from "./pages.js";
+import { availableLinks, numberedLinks, openPage, publishedDay, type OpenedPage } from "./pages.js";
 import { buildEvidence, parseReaderOutput, verifyReading, type Read, type Read1 } from "./reader.js";
 import { asksForForecast, asksForNow, isFollowUp, MAX_QUERY_CHARS, MAX_QUERY_WORDS, publicQuery } from "./query.js";
 
@@ -133,10 +133,8 @@ const sourceKey = (url: string) => {
   return `${u.hostname.replace(/^www\./, "")}${u.pathname.replace(/\/$/, "")}${u.search}`;
 };
 
-const dayOf = (iso: string) => iso.slice(0, 10);
-
 function describe(page: OpenedPage, n: number, now: number): string {
-  const when = page.published ? `published ${dayOf(page.published)}${now - Date.parse(page.published) > RESEARCH_LIMITS.staleMs ? ", more than 3 days before this check" : ""}` : "no publication date found";
+  const when = page.published ? `published ${publishedDay(page.published)}${now - Date.parse(page.published) > RESEARCH_LIMITS.staleMs ? ", more than 3 days before this check" : ""}` : "no publication date found";
   return `[${n}] ${page.title || new URL(page.url).hostname} (${new URL(page.url).hostname.replace(/^www\./, "")}; ${when}; retrieved ${stamp(page.retrievedAt)})\n${page.url}`;
 }
 
@@ -374,7 +372,7 @@ export async function research(deps: ResearchDeps, request: Request, signal: Abo
   if (standing.length > 0 && standing.every((page) => !page.published)) note.push("No page gives a publication date, so I cannot say how current this is.");
   else if (standing.length > 0 && standing.every((page) => page.published && done - Date.parse(page.published) > RESEARCH_LIMITS.staleMs)) note.push("Every page with a date is more than 3 days old, so this may be out of date.");
 
-  const facts = [...(searches && subject ? [`${TOPIC_MARK} "${subject}" (retrieved ${stamp(done)})`] : []), ...opened.map((page) => `"${page.title || new URL(page.url).hostname}" (${page.published ? `published ${dayOf(page.published)}` : "undated"}) ${page.url}`)];
+  const facts = [...(searches && subject ? [`${TOPIC_MARK} "${subject}" (retrieved ${stamp(done)})`] : []), ...opened.map((page) => `"${page.title || new URL(page.url).hostname}" (${page.published ? `published ${publishedDay(page.published)}` : "undated"}) ${page.url}`)];
   const mode = deps.read ? "excerpts" : "metadata";
   const answered = read !== undefined && read.claims.length + read.conflicts.length > 0;
   const ended: Ended = { result: answered ? "answered" : opened.length > 0 ? "unanswered" : "no_pages", opened: opened.length, failed: failures.length, slow: slowPages, plain: opened.filter((page) => page.how === "plain").length };

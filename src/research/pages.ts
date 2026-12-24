@@ -4,6 +4,7 @@
 import { parseHTML } from "linkedom";
 import { assertPublic, type ProbeDeps } from "../briefings/probe.js";
 import { parseFeed } from "../briefings/readers.js";
+import { etParts } from "../briefings/time.js";
 import { paywalled } from "../repair/extract.js";
 import type { Fetch } from "../repair/browser.js";
 
@@ -21,6 +22,14 @@ export interface OpenedPage {
 }
 
 export type Opened = { page: OpenedPage } | { failed: string };
+
+// A publication day as the owner counts days, in New York: NHL.com stamps a recap posted at 11:23 PM Eastern with the next
+// day's UTC date. A stamp of exactly midnight UTC is a page that gave only a day (a bare "2026-12-23" parses to it), and keeps that
+// day, as the briefings' readers do; read in New York it would fall on the evening before.
+export function publishedDay(iso: string): string {
+  const at = Date.parse(iso);
+  return at % 86_400_000 === 0 ? new Date(at).toISOString().slice(0, 10) : etParts(new Date(at)).date;
+}
 
 export function availableLinks(pages: OpenedPage[], tried: Set<string>): { url: string; label: string }[] {
   const lists = [...pages].reverse().map((page) => (page.links ?? []).filter((link) => !tried.has(link.url)));
@@ -167,7 +176,7 @@ function readFeed(body: string, base: string, now: number): Omit<OpenedPage, "ur
   const title = /<title[^>]*>([^<]{1,160})<\/title>/i.exec(body)?.[1]?.trim() ?? "";
   return {
     title,
-    passages: items.slice(0, 20).map((item) => clean(`${item.title}${item.date && Number.isFinite(Date.parse(item.date)) ? ` (${item.date.slice(0, 10)})` : ""}${item.text ? `: ${item.text.slice(0, 200)}` : ""}`)),
+    passages: items.slice(0, 20).map((item) => clean(`${item.title}${item.date && Number.isFinite(Date.parse(item.date)) ? ` (${publishedDay(item.date)})` : ""}${item.text ? `: ${item.text.slice(0, 200)}` : ""}`)),
     ...(dates.length > 0 ? { published: new Date(Math.max(...dates)).toISOString() } : {}),
   };
 }

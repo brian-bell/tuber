@@ -7,10 +7,10 @@ import { ask } from "../model/call.js";
 import { z } from "zod";
 import { terms } from "../chat/context.js";
 import { stamp } from "../chat/context.js";
-import { etParts } from "../briefings/time.js";
 import type { Model } from "../model/providers.js";
 import { RESEARCH_LIMITS } from "./limits.js";
-import { availableLinks, numberedLinks, type OpenedPage } from "./pages.js";
+// buildEvidence's own text is part of the model check set's version (READER_POLICY), so it keeps calling the page's day `day`.
+import { availableLinks, numberedLinks, publishedDay as day, type OpenedPage } from "./pages.js";
 
 // The reader's model thinks before it writes and spends most of its output on it: a full-size stat table took up to 2,233
 // tokens of thinking in a measured run, and the written answer never more than 285. 1,500 cut those calls off.
@@ -62,14 +62,6 @@ export interface Evidence {
   // Passage id to the page (1-based) and the passage's words.
   spans: Map<string, { page: number; text: string }>;
 }
-
-// A page's publication day as the owner counts days, in New York: NHL.com stamps a recap posted at 11:23 PM Eastern with the next
-// day's UTC date. A stamp of exactly midnight UTC is a page that gave only a day (a bare "2026-12-23" parses to it), and keeps that
-// day, as the briefings' readers do; read in New York it would fall on the evening before.
-const day = (iso: string) => {
-  const at = Date.parse(iso);
-  return at % 86_400_000 === 0 ? new Date(at).toISOString().slice(0, 10) : etParts(new Date(at)).date;
-};
 
 // Picks the passages of each page that share words with the question, with a figure, or that open
 // the page, in the page's own order, and fits them with their headers in the limit.

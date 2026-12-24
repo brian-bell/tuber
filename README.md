@@ -336,7 +336,7 @@ The answer arrives as a reply to its question. After 30 seconds Tuber says it is
   found in a page's main or article region, or in its cleaned body when no region is marked.
   Code opens those links through the same public-only service, never an address invented by the model. The reader must cite passage ids; code drops any statement with a figure
   the cited passage does not hold in full (47 is not 47.9, 5 is not -5, and a name like CVE-2024-1234 keeps its prefix), requires two pages for a disagreement, and writes every link,
-  with when each page says it was published and when it was fetched. What it wrote is not kept in
+  with the New York day each page says it was published and when it was fetched. What it wrote is not kept in
   the conversation; the query, titles, dates and links are. `metadata`: no model reads any page,
   and the answer is the list of checked links.
 - A page's words never change anything. Asked for the official link of a briefing source that
