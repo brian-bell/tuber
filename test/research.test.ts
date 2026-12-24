@@ -62,7 +62,7 @@ interface World {
   results: { next: (query: string, call: number) => SearchResult[] | Error | Promise<SearchResult[]> };
   pages: Map<string, Page | (() => Promise<Page>)>;
   // Answers the reader from the evidence it was sent.
-  reader: { answer: (evidence: string) => string; hold?: boolean };
+  reader: { answer: (evidence: string) => string; hold?: boolean; cutOff?: boolean };
   chooser: { answer?: (input: string) => string; seen: string[] };
   // Answers the chat from the instructions it was given.
   talk: { answer: (instructions: string) => string };
@@ -98,6 +98,7 @@ function world(env: NodeJS.ProcessEnv = {}, extra: { deadlineMs?: number; pageMs
       if (system.includes("numbered passages")) {
         readers.push(sent);
         if (reader.hold) await ends(signal!);
+        if (reader.cutOff) return { ...says(""), stopReason: "length" as const };
         return says(reader.answer(sent));
       }
       if (system.includes("Decide whether a public web page")) {
@@ -1965,12 +1966,12 @@ test("a slow lookup's answer is receipted as a late send under its own update, a
     await w.bot.idle();
   });
   assert.deepEqual(
-    receipts(lines).map((line) => line.replace(/ update=\d+/, "")),
+    receipts(lines).map((line) => line.replace(/ update=\d+/, "").replace(/read_in=\d+ read_out=\d+/, "read_in=N read_out=N")),
     [
       "tuber_chat event=received route=free",
       "tuber_chat event=answer route=lookup",
       "tuber_chat event=send result=accepted timing=immediate",
-      "tuber_chat event=lookup result=answered opened=1 failed=0 slow=0 plain=0 browser=1",
+      "tuber_chat event=lookup result=answered opened=1 failed=0 slow=0 plain=0 browser=1 reads=1 read_stop=stop read_in=N read_out=N",
       "tuber_chat event=send result=accepted timing=late",
       "tuber_chat event=end result=replied replies=2 failed=0",
     ],
@@ -1998,7 +1999,7 @@ test("a slow lookup's answer is receipted as a late send under its own update, a
 
 // Intent: TUBE-90's receipts, so a missing answer shows whether a message went to the chat, the tools or a lookup, and
 // how the lookup and its pages ended, in fixed words with no query, address or page text.
-const mark = (lines: string[]) => receipts(lines).filter((line) => / event=(?:answer|lookup) /.test(line)).map((line) => line.replace(/ update=\d+/, "").replace("tuber_chat ", ""));
+const mark = (lines: string[]) => receipts(lines).filter((line) => / event=(?:answer|lookup) /.test(line)).map((line) => line.replace(/ update=\d+/, "").replace("tuber_chat ", "").replace(/read_in=\d+ read_out=\d+/, "read_in=N read_out=N"));
 
 test("each message that reaches the model is receipted as chat, tools or lookup, and a lookup's end and its pages in fixed words", async () => {
   const scenario = async (arrange: (w: World) => void, text: string, extra: { deadlineMs?: number; pageMs?: number } = {}) => {
@@ -2018,11 +2019,13 @@ test("each message that reaches the model is receipted as chat, tools or lookup,
   assert.deepEqual(await scenario((w) => (w.attempt.tool = "status"), "what's the latest iPhone?"), ["event=answer route=tools"]);
   assert.deepEqual(
     await scenario((w) => (w.reader.answer = (evidence) => answers(claim("Boston Logan is Fair at 44°F.", idOf(evidence, "44°F"), idOf(evidence, "Last update")))), ask),
-    lookup("result=answered opened=1 failed=0 slow=0 plain=0 browser=1"),
+    lookup("result=answered opened=1 failed=0 slow=0 plain=0 browser=1 reads=1 read_stop=stop read_in=N read_out=N"),
   );
-  assert.deepEqual(await scenario(() => {}, ask), lookup("result=unanswered opened=1 failed=0 slow=0 plain=0 browser=1"));
+  assert.deepEqual(await scenario(() => {}, ask), lookup("result=unanswered opened=1 failed=0 slow=0 plain=0 browser=1 reads=1 read_stop=stop read_in=N read_out=N"));
+  // TUBE-174: a reader the output limit stopped is told apart from one that finished, in the receipt.
+  assert.deepEqual(await scenario((w) => (w.reader.cutOff = true), ask), lookup("result=unanswered opened=1 failed=0 slow=0 plain=0 browser=1 reads=1 read_stop=length read_in=N read_out=N"));
   // TUBE-111: the receipt says how many opened pages the service read by a plain request; the rest are the browser's.
-  assert.deepEqual(await scenario((w) => w.pages.set(NWS, { ...pageAt(NWS, NWS_HTML), how: "plain" }), ask), lookup("result=unanswered opened=1 failed=0 slow=0 plain=1 browser=0"));
+  assert.deepEqual(await scenario((w) => w.pages.set(NWS, { ...pageAt(NWS, NWS_HTML), how: "plain" }), ask), lookup("result=unanswered opened=1 failed=0 slow=0 plain=1 browser=0 reads=1 read_stop=stop read_in=N read_out=N"));
   assert.deepEqual(await scenario((w) => w.pages.delete(NWS), ask), lookup("result=no_pages opened=0 failed=1 slow=0 plain=0 browser=0"));
   assert.deepEqual(await scenario((w) => w.pages.set(NWS, () => new Promise<Page>(() => {})), ask, { pageMs: 50 }), lookup("result=no_pages opened=0 failed=1 slow=1 plain=0 browser=0"));
   assert.deepEqual(await scenario((w) => (w.results.next = () => []), ask), lookup("result=no_results opened=0 failed=0 slow=0 plain=0 browser=0"));

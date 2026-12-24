@@ -30,6 +30,11 @@ function readerAnswer(prompt: unknown[]): string {
   const sent = said(prompt.at(-1)!);
   if (sent.includes("historical uptime")) return JSON.stringify({ claims: [], conflicts: [], links: [1] });
   if (sent.includes("Celtics")) return JSON.stringify({ claims: [], conflicts: [] });
+  if (sent.includes("leading passers")) {
+    const row = sent.split("\n").find((line) => /^S\d+\.\d+: .*Joe Burrow/.test(line))!;
+    const next = sent.split("\n")[sent.split("\n").indexOf(row) + 1]!;
+    return JSON.stringify({ claims: [{ text: "Joe Burrow leads with 4016 passing yards.", spans: [row.slice(0, row.indexOf(":")), next.slice(0, next.indexOf(":"))] }], conflicts: [] });
+  }
   const line = sent.split("\n").find((row) => /^S\d+\.\d+: .*(?:47°F|operational)/.test(row))!;
   const id = line.slice(0, line.indexOf(":"));
   return JSON.stringify({ claims: [{ text: line.includes("47°F") ? "It is 47°F with light rain in Boston." : "The service is operational.", spans: [id] }], conflicts: [] });
@@ -279,6 +284,10 @@ test("with search on in excerpts mode each model is also checked as the reader, 
   const readers = mock.asked.filter((call) => JSON.stringify(call.prompt[0]).includes("numbered passages"));
   assert.equal(readers.length, READER_CASES.length + 1);
   for (const call of readers) assert.equal(call.maxTokens, READER_OUTPUT_TOKENS);
+  // TUBE-174: the check includes a full-size stat table, the page whose thinking passed the old 1,500-token limit.
+  const table = readers.find((call) => said(call.prompt.at(-1)!).includes("leading passers"))!;
+  assert.ok(Buffer.byteLength(said(table.prompt.at(-1)!)) > 5_500);
+  assert.equal(READER_OUTPUT_TOKENS, 4_000);
   assert.equal(checkResult(searching(), store, spec), true);
   assert.equal(checkResult(config(), store, spec), undefined);
 
