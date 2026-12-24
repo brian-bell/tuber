@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { apply, ChangeError, newBriefing, preview, probedSource } from "../src/briefings/edit.js";
 import { runDue, runNow, plan, type BriefDeps } from "../src/briefings/run.js";
 import { etInstant } from "../src/briefings/time.js";
@@ -10,7 +10,7 @@ import { moon, sunset } from "../src/digest/astro.js";
 import { overlaps, readCalendar } from "../src/digest/calendar.js";
 import { composeDigest, grounded, keepWritten } from "../src/digest/compose.js";
 import { DigestSourceError, isDigest, parseDigestAddress, teamOf } from "../src/digest/sources.js";
-import { sportsPart, type SportsWeb } from "../src/digest/sports.js";
+import { SPORTS_MS, sportsPart, type SportsWeb } from "../src/digest/sports.js";
 import { RESEARCH_LIMITS } from "../src/research/limits.js";
 import { clockET, weatherPart } from "../src/digest/weather.js";
 import { CALENDAR_EVENTS_SCOPE, CALENDAR_LIST_SCOPE, GoogleAuth, GoogleError } from "../src/google.js";
@@ -717,9 +717,7 @@ test("a final dated today is not yesterday's, and a page that does not answer in
   assert.deepEqual((await sportsPart([PENGUINS], dated, undefined, MORNING)).lines, ["I could not confirm the games for Penguins."]);
   const slow = sportsWeb();
   const hung: SportsWeb = { ...slow.web, page: (url, signal) => (url === RECAP ? new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("timed out")))) : slow.web.page(url, signal)) };
-  // The lookup's own deadline is an AbortSignal.timeout, which does not keep Node 22's event loop alive while the page hangs.
-  const alive = setInterval(() => undefined, 1_000);
-  const part = await sportsPart([PENGUINS, WOLVES], hung, undefined, MORNING).finally(() => clearInterval(alive));
+  const part = await sportsPart([PENGUINS, WOLVES], hung, undefined, MORNING);
   assert.deepEqual(part.lines, ["Today:", "• The Timberwolves play at the Milwaukee Bucks, away, at 8:00 PM ET on FanDuel Sports Network North.", "I could not confirm the games for Penguins."]);
 });
 
@@ -814,6 +812,89 @@ test("a game stands when the passage that gives its Eastern start names today's 
   const friday = new Date("2026-12-25T12:00:00.000Z");
   const lookup: SportsWeb = { ...world.web, search: async () => [{ url: preview }, { url: schedule }], page: async (url) => ({ url, body: pages[url]!, contentType: "text/html", status: 200 }), now: () => friday.getTime() };
   assert.deepEqual((await sportsPart([WOLVES], lookup, undefined, friday)).lines, ["Today:", "• The Minnesota Timberwolves host the Oklahoma City Thunder at 8 p.m. EST; TV channel not confirmed."]);
+});
+
+const PIRATES = { league: "mlb", espn: "23", name: "Pirates", full: "Pittsburgh Pirates" } as const;
+// The Sports part of Thursday 2026-12-24 as it ran: the owner's five teams in order, and each lookup's search, pages and reader in
+// milliseconds. The pages' times are when the brief job's journal shows the lookup's two browser units start and stop, at most 7.9 s
+// because every page that morning was read within its own 8 s; each reader's is the rest of the gap before the next lookup's pages, less
+// an 800 ms search, and the last one's is most of the 11.4 s before the message went out. The Timberwolves' second reader had not
+// answered 21.4 s in, when the 40 seconds their two lookups then shared ran out.
+const DEC24_TEAMS = [STEELERS, PENGUINS, PIRATES, WOLVES, CHELSEA];
+const DEC24_MS: [search: number, pages: number, reader: number][] = [
+  [800, 1_600, 2_290], [800, 7_660, 6_420],
+  [800, 2_200, 6_480], [800, 7_450, 9_020],
+  [800, 7_840, 4_210], [800, 1_220, 2_020],
+  [800, 7_620, 4_550], [800, 4_800, 21_400],
+  [800, 7_900, 3_340], [800, 7_900, 10_000],
+];
+
+// A wait on node:test's mock clock that gives up, as a real search, page or reader does, when its signal is aborted.
+const waited = (ms: number, signal: AbortSignal | undefined) =>
+  new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }, { once: true });
+  });
+
+// Runs that morning's Sports part on the mock clock, with the Timberwolves' second reader taking `slowest` ms. That morning every team
+// but the Timberwolves was off both days, and the Timberwolves were off on the 24th after winning 104-96 at Milwaukee on the 23rd, which
+// ESPN's recap (recorded the next morning) dates; the reader here finds just that.
+async function dec24(t: TestContext, slowest: number) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const recap = "https://www.espn.com/nba/game/_/gameId/401910181/timberwolves-bucks";
+  const world = sportsWeb({ claim: (question) => (question.includes("Timberwolves") && question.includes("final score") ? [{ text: "The Minnesota Timberwolves beat the Milwaukee Bucks 104-96 on the road.", phrase: "defeating the Milwaukee Bucks 104-96", also: ["Dec 23, 2026, 10:44 pm"] }] : []) });
+  const times = DEC24_MS.map(([search, pages, reader], at) => [search, pages, at === 7 ? slowest : reader] as const);
+  let at = -1;
+  const timed: SportsWeb = {
+    ...world.web,
+    search: async (query, signal) => {
+      at += 1;
+      const found = await world.web.search(query, signal);
+      await waited(times[at]![0], signal);
+      return query.includes("Timberwolves") ? [{ url: recap }] : found;
+    },
+    page: async (url, signal) => {
+      await waited(times[at]![1], signal);
+      return url === recap ? { url, body: F("wolves-recap.html"), contentType: "text/html", status: 200 } : world.web.page(url, signal);
+    },
+    read: async (prompt, signal) => {
+      await waited(times[at]![2], signal);
+      return world.web.read!(prompt, signal);
+    },
+    now: () => new Date("2026-12-24T12:00:00.000Z").getTime(),
+  };
+  let done = false;
+  const part = sportsPart(DEC24_TEAMS, timed, undefined, new Date("2026-12-24T12:00:00.000Z")).finally(() => (done = true));
+  let ms = 0;
+  // A tenth of a second at a time, each step's answers settling before the next.
+  for (; ; ms += 100) {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (done) break;
+    t.mock.timers.tick(100);
+  }
+  return { lines: (await part).lines, ms, answered: world.read.length };
+}
+
+// Intent: each team's yesterday and today lookups both get time to finish inside the Sports part's 200 seconds, so one slow reader does
+// not leave the team's other game unconfirmed. On 2026-12-24 the Timberwolves' second reader was cut off 21.4 s in, which alone named them
+// unconfirmed though they were off that day; given here 25 s, a little more than it had, it answers.
+test("a team's second lookup is not cut short by the time its first took, so the slow Timberwolves reader of Dec 24 answers", async (t) => {
+  const run = await dec24(t, 25_000);
+  assert.deepEqual(run.lines, ["Yesterday:", "• The Minnesota Timberwolves beat the Milwaukee Bucks 104-96 on the road."]);
+  assert.equal(run.answered, 10);
+});
+
+// Intent: the same words, for the teams after a reader that does not answer: the reader is given up to two minutes of its own, and the
+// lookup ends with its share of the part's time, so Chelsea's two lookups still run and the part ends within its 200 seconds.
+test("a reader that does not answer ends with its own share of the time, and the team after it still gets both its lookups", async (t) => {
+  const run = await dec24(t, 2 * 60_000);
+  assert.deepEqual(run.lines, ["Yesterday:", "• The Minnesota Timberwolves beat the Milwaukee Bucks 104-96 on the road.", "I could not confirm the games for Timberwolves."]);
+  // Every reader but the Timberwolves' second answers, Chelsea's two included.
+  assert.equal(run.answered, 9);
+  assert.ok(run.ms <= SPORTS_MS, `the part took ${run.ms} ms`);
 });
 
 // Intent: the owner's approved ten searches a morning, kept when Telegram refuses the message and the slot is tried again.
