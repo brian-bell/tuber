@@ -252,14 +252,14 @@ test("a description naming teams beside a pasted feed address is refused as mixe
   assert.equal(w.store.briefings().find((def) => def.name === "mix"), undefined);
 });
 
-test("a turn that ends while the checks run leaves no question a yes could save", async () => {
+test("a turn that ends during the last check leaves no question a yes could save", async () => {
   const stopped = new AbortController();
   const w = world(() => WANTED, () => undefined, (url) => {
     if (url.host === "api.github.com") stopped.abort(new Error("the turn ended"));
     return services(url);
   });
   const chat = (w.bot as unknown as { briefings: { propose(input: object, typed: boolean, context: object): Promise<string> } }).briefings;
-  await assert.rejects(chat.propose({ action: "add_routine", name: "llm", title: "LLM", days: ["mon"], time: "8am", prompt: "x", reads: DESCRIPTION }, true, { find: async () => parseWanted(JSON.stringify(WANTED)), text: DESCRIPTION, signal: stopped.signal }), /the turn ended/);
+  await assert.rejects(chat.propose({ action: "add_routine", name: "llm", title: "LLM", days: ["mon"], time: "8am", prompt: "x", reads: DESCRIPTION }, true, { find: async () => parseWanted(JSON.stringify({ projects: WANTED.projects })), text: DESCRIPTION, signal: stopped.signal }), /the turn ended/);
   await w.say("yes");
   assert.equal(llm(w), undefined);
 });
