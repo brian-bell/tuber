@@ -1398,6 +1398,25 @@ test("a page's date is only what it marks as published, never a bare time or a d
   assert.equal(dated('<meta property="article:published_time" content="2026-12-19T00:00:00Z">'), undefined);
 });
 
+// The reader's header for one page, read the morning of Thursday 2026-12-24, when the digest's lookup opened NHL.com's recap.
+const readerHeader = (head: string): string => {
+  const thursday = Date.parse("2026-12-24T12:02:17.628Z");
+  const url = "https://www.nhl.com/news/buffalo-sabres-pittsburgh-penguins-game-recap-december-22-2026";
+  const page = { url, retrievedAt: thursday, ...readHtml(`<html><head><title>Benson breaks third-period tie, Sabres defeat Penguins to win sixth straight | NHL.com</title>${head}</head><body><p>PITTSBURGH -- Zach Benson broke a tie with 7:01 remaining in the third period, helping the Buffalo Sabres extend their winning streak to six games with a 4-3 victory against the Pittsburgh Penguins at PPG Paints Arena on Tuesday.</p></body></html>`, thursday, url) };
+  return buildEvidence("Penguins final score", [page], thursday).text.split("\n").find((line) => line.startsWith("[S1]"))!;
+};
+
+// Intent: the reader is told when a page was published in the owner's days, which are New York's. NHL.com's recap of Tuesday
+// 2026-12-22's game gives datePublished 2026-12-23T04:23:00Z, 11:23 PM Eastern on Tuesday, and its UTC day told the reader Wednesday.
+test("the reader is told a page's publication day in New York, so a recap posted late on Tuesday evening reads as Tuesday's", () => {
+  assert.match(readerHeader('<script type="application/ld+json">{"datePublished":"2026-12-23T04:23:00Z"}</script>'), /\(nhl\.com; published 2026-12-22\)$/);
+});
+
+// Intent: the same; a page that gives only its day was published that day, and would fall on the evening before if read in New York.
+test("a page that gives only its publication day keeps that day in the reader's header", () => {
+  assert.match(readerHeader('<meta property="article:published_time" content="2026-12-23">'), /\(nhl\.com; published 2026-12-23\)$/);
+});
+
 test("the freshness note is about the pages the answer cites, not every page that opened", async () => {
   const w = world();
   const OLD = "https://old.example.com/story";
