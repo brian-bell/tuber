@@ -175,8 +175,9 @@ and changing the prompt changes only the prompt. Setting up spends no search. `/
   Tuber opens at most two public pages for each search, only through the browser service, and a tool-free model reads short
   passages of them; code keeps a statement only when every score and time in it stands in the passages it cites, and
   the message has no links. Teams that are off are left out, and with no game at all it says "Nobody plays." A game the
-  search did not find is a game missed, so that line can be wrong; a team whose search or pages failed is named as
-  unconfirmed.
+  search did not find is a game missed, so that line can be wrong, and an answer about another day's game counts as
+  none found; a team whose search or pages failed, or whose answer code could not check although a page it cites
+  names that day, is named as unconfirmed.
 
 A part that cannot be read says so in one line and the rest goes out. Without the calendar permission the Calendar part
 says to sign in to Google again with setup. The log, the status record and the reply index keep how many events there
