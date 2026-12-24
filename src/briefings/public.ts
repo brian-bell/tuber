@@ -43,7 +43,7 @@ const LOCAL_NAME = /(^|\.)(localhost|local|internal|lan|home|corp|intranet|local
 
 // Throws unless the address is an https one with no credentials whose host is a
 // public name or address.
-export async function assertPublic(raw: string, deps: { resolve: (host: string) => Promise<string[]> }): Promise<URL> {
+export async function assertPublic(raw: string, deps: { resolve?: ((host: string) => Promise<string[]>) | undefined }): Promise<URL> {
   let url: URL;
   try {
     url = new URL(raw);
@@ -59,6 +59,8 @@ export async function assertPublic(raw: string, deps: { resolve: (host: string) 
     return url;
   }
   if (LOCAL_NAME.test(host)) throw new ProbeError("that name is local, so it is refused");
+  // Without a resolver only the name itself is judged; the transport's own lookup (transport.ts) still refuses a private answer when it connects.
+  if (!deps.resolve) return url;
   let addresses: string[];
   try {
     addresses = await deps.resolve(host);
@@ -71,3 +73,36 @@ export async function assertPublic(raw: string, deps: { resolve: (host: string) 
   return url;
 }
 
+
+export const MAX_HOPS = 3;
+
+// A GET that follows redirects itself, judging every hop (the first address included) with assertPublic before the request is made. `transport`
+// is what connects: in production publicFetch, which refuses a private address when it connects. Throws ProbeError for a refused destination, a
+// redirect to nowhere or too many hops; a failure of the request itself is left to the caller to name.
+export async function followPublic(raw: string, deps: { fetch: typeof fetch; resolve?: ((host: string) => Promise<string[]>) | undefined; headers: Record<string, string>; timeoutMs: number }): Promise<Response> {
+  let target = raw;
+  for (let hop = 0; hop <= MAX_HOPS; hop++) {
+    const url = await assertPublic(target, deps);
+    const res = await deps.fetch(url.toString(), { headers: deps.headers, signal: AbortSignal.timeout(deps.timeoutMs), redirect: "manual" });
+    if (res.status >= 300 && res.status < 400) {
+      const next = res.headers.get("location");
+      if (!next) throw new ProbeError("it redirected nowhere");
+      target = new URL(next, url).toString();
+      continue;
+    }
+    return res;
+  }
+  throw new ProbeError("it redirected too many times");
+}
+
+// A promise that gives up when the signal aborts, for a step with no signal of its own (a name lookup, a Google call): the step may finish
+// in the background, but nothing waits for it.
+export function until<T>(signal: AbortSignal | undefined, work: Promise<T>): Promise<T> {
+  if (!signal) return work;
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}

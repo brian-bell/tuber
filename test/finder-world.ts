@@ -84,6 +84,6 @@ export function world(finder: (message: string, asked: Asked) => object | string
     await bot.handle(update);
     return chat.texts.at(-1)!;
   };
-  return { say, forwarded, store, requested, finderAsked, google, chat };
+  return { say, forwarded, store, requested, finderAsked, google, chat, bot };
 }
 

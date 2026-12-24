@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { resolveAll } from "./briefings/public.js";
+import { publicFetch } from "./briefings/transport.js";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Bot } from "./bot.js";
@@ -179,7 +180,7 @@ async function brief(config: Config, ledger: Ledger, args: string[]): Promise<nu
   }
   const { telegramToken, telegramOwnerId } = config;
   const chat = telegramToken && telegramOwnerId ? new TelegramClient(config.telegramUrl, telegramToken) : undefined;
-  const read = { fetch, resolve: resolveAll, page: browserFetch(config.browserSocket) };
+  const read = { fetch, transport: publicFetch, resolve: resolveAll, page: browserFetch(config.browserSocket) };
   const deps = (send: boolean): BriefDeps => ({
     ledger,
     chat: send ? chat : undefined,

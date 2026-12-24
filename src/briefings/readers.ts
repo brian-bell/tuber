@@ -9,7 +9,7 @@ import type { Search } from "../research/brave.js";
 import type { Opened } from "../research/pages.js";
 import { chosenQuery } from "../research/query.js";
 import { USER_AGENT } from "../sources/web.js";
-import { assertPublic, ProbeError } from "./public.js";
+import { followPublic, ProbeError } from "./public.js";
 import type { SourceDef } from "./types.js";
 
 export const SOURCE_TIMEOUT_MS = 30_000;
@@ -39,8 +39,10 @@ export interface ReadDeps {
   fetch: typeof fetch;
   // Opens a web page in the browser service. Absent where it is not installed.
   page: ((url: string) => Promise<Page>) | undefined;
-  // Every address a name resolves to; each redirect hop of a read is checked as a public https destination with it. Without it only the address itself is judged, not what a name resolves to.
+  // Every address a name resolves to; each hop of a feed's redirects is checked with it. Without it the name itself is judged but not what it resolves to.
   resolve?: (host: string) => Promise<string[]>;
+  // What a feed is read through when it is not `fetch`: the transport that connects only to public addresses (transport.ts).
+  transport?: typeof fetch;
   // The start of the window, for sources that take a date in their address.
   since: Date;
   // The clock the observation time of each source is taken from.
@@ -68,43 +70,43 @@ const SEARCH_PAGE_MS = 8_000;
 
 const REFUSED = [401, 403, 429, 451];
 
-const MAX_HOPS = 3;
-
-// Each hop of a redirect is judged as the first address was, before it is requested: a source that sends a reader to a private or non-https
-// address is not followed there.
 async function get(url: string, deps: ReadDeps): Promise<string> {
   if (!url.startsWith("https://")) throw new SourceError("not an https address");
-  let target = url;
-  for (let hop = 0; hop <= MAX_HOPS; hop++) {
-    try {
-      await assertPublic(target, { resolve: deps.resolve ?? (async () => ["93.184.216.34"]) });
-    } catch (err) {
-      throw new SourceError(err instanceof ProbeError ? `refused: ${err.message}` : "refused", true);
-    }
-    let res: Response;
-    try {
-      res = await deps.fetch(target, {
-        headers: { "user-agent": USER_AGENT, accept: "application/json, application/xml, text/xml, text/plain, */*" },
-        signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
-        redirect: "manual",
-      });
-    } catch (err) {
-      throw new SourceError(/timeout|abort/i.test(String(err)) ? "timed out" : "unreachable");
-    }
-    if (res.status >= 300 && res.status < 400) {
-      const next = res.headers.get("location");
-      if (!next) throw new SourceError("redirected nowhere");
-      target = new URL(next, target).toString();
-      continue;
-    }
-    if (!res.ok) throw new SourceError(`HTTP ${res.status}`, REFUSED.includes(res.status));
-    try {
-      return (await res.text()).slice(0, MAX_BODY_CHARS);
-    } catch {
-      throw new SourceError("timed out");
-    }
+  let res: Response;
+  try {
+    res = await deps.fetch(url, {
+      headers: { "user-agent": USER_AGENT, accept: "application/json, application/xml, text/xml, text/plain, */*" },
+      signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+      redirect: "follow",
+    });
+  } catch (err) {
+    throw new SourceError(/timeout|abort/i.test(String(err)) ? "timed out" : "unreachable");
   }
-  throw new SourceError("redirected too many times");
+  if (!res.ok) throw new SourceError(`HTTP ${res.status}`, REFUSED.includes(res.status));
+  try {
+    return (await res.text()).slice(0, MAX_BODY_CHARS);
+  } catch {
+    throw new SourceError("timed out");
+  }
+}
+
+// A feed's address is the owner's or a model's, so it is read through the checked request: every hop public https, and the connection itself
+// public-only. Other sources are fixed services and are read as they always were.
+async function getFeed(url: string, deps: ReadDeps): Promise<string> {
+  if (!url.startsWith("https://")) throw new SourceError("not an https address");
+  let res: Response;
+  try {
+    res = await followPublic(url, { fetch: deps.transport ?? deps.fetch, resolve: deps.resolve, headers: { "user-agent": USER_AGENT, accept: "application/atom+xml, application/rss+xml, application/xml, text/xml, */*" }, timeoutMs: SOURCE_TIMEOUT_MS });
+  } catch (err) {
+    if (err instanceof ProbeError) throw new SourceError(`refused: ${err.message}`, true);
+    throw new SourceError(/timeout|abort/i.test(String(err)) ? "timed out" : "unreachable");
+  }
+  if (!res.ok) throw new SourceError(`HTTP ${res.status}`, REFUSED.includes(res.status));
+  try {
+    return (await res.text()).slice(0, MAX_BODY_CHARS);
+  } catch {
+    throw new SourceError("timed out");
+  }
 }
 
 async function json<T>(url: string, deps: ReadDeps): Promise<T> {
@@ -469,7 +471,7 @@ async function savedSearch(source: SourceDef, deps: ReadDeps): Promise<RawItem[]
 export async function readSource(source: SourceDef, deps: ReadDeps): Promise<RawItem[]> {
   switch (source.kind) {
     case "feed":
-      return parseFeed(await get(source.url, deps), source.url).slice(0, MAX_PER_SOURCE);
+      return parseFeed(await getFeed(source.url, deps), source.url).slice(0, MAX_PER_SOURCE);
     case "github-releases":
       return githubReleases(source, deps);
     case "github-issues":

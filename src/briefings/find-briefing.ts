@@ -5,7 +5,7 @@
 // probed before anything is saved; every other address is written here.
 import { sameSource } from "./edit.js";
 import { ECOSYSTEMS } from "./lookup.js";
-import { ProbeError } from "./public.js";
+import { ProbeError, until } from "./public.js";
 import { privateQueryReason } from "../research/query.js";
 import { probeSource, savedSearchOf, type ProbeDeps } from "./probe.js";
 import { readSource, SourceError } from "./readers.js";
@@ -46,8 +46,9 @@ export interface FindOptions {
 
 export async function findBriefing(wanted: Wanted, deps: ProbeDeps & { now: () => Date }, options: FindOptions = {}): Promise<FoundBriefing> {
   const { signal } = options;
-  const send: typeof fetch = signal ? (input, init) => deps.fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }) : deps.fetch;
-  const probing: ProbeDeps = { ...deps, fetch: send };
+  const bound = (f: typeof fetch): typeof fetch => (signal ? (input, init) => f(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }) : f);
+  const send = bound(deps.fetch);
+  const probing: ProbeDeps = { ...deps, fetch: send, ...(deps.resolve ? { resolve: (host: string) => until(signal, deps.resolve!(host)) } : {}), ...(deps.transport ? { transport: bound(deps.transport) } : {}) };
   const found: FoundBriefing = { sources: [], notFound: [] };
   const now = deps.now();
   const since = new Date(now.getTime() - WINDOW_DAYS * 86_400_000);
@@ -89,7 +90,7 @@ export async function findBriefing(wanted: Wanted, deps: ProbeDeps & { now: () =
       // service knows would be saved as a source that never has an item.
       let items;
       try {
-        items = await readSource(source, { fetch: send, resolve: deps.resolve, page: undefined, since });
+        items = await readSource(source, { fetch: send, transport: probing.transport, resolve: probing.resolve, page: undefined, since });
       } catch (err) {
         throw new ProbeError(err instanceof SourceError ? `GitHub's advisories: ${err.message}` : "GitHub's advisories could not be read");
       }

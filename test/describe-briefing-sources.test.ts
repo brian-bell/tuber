@@ -173,7 +173,7 @@ test("a repeat of a search or project, in any case, takes no slot, and what the 
   assert.equal(w.requested.filter((url) => url.includes("/repos/vllm-project/vllm/releases")).length, 1, "the repeat is not requested");
   assert.match(question, /Search: LLM evaluation tooling \(a description saves at most 3 new searches/);
 
-  // A routine that already saves one of the searches has two slots left for new ones, not one.
+  // A routine that already saves one of the searches still takes three new ones: its own repeat takes no slot.
   const saved = { id: "s", label: "Search: LLM serving news", kind: "search" as const, url: "https://search.brave.com/search?q=LLM+serving+news", official: false, optional: true, params: { q: "LLM serving news" } };
   const found = await findBriefing({ calendars: [], place: null, teams: [], projects: [], packages: [], feeds: [], arxiv: [], unread: [], searches: ["llm serving news", "a", "b", "c", "d"] }, { fetch, resolve: async () => ["93.184.216.34"], now: () => new Date(THURSDAY) }, { existing: [saved] });
   assert.deepEqual(found.sources.map((source) => source.params?.q), ["a", "b", "c"]);
@@ -243,4 +243,23 @@ test("the finder's answer keeps each candidate whole, so a long address or searc
   const wanted = parseWanted(`{"projects":["vllm-project/vllm"],"packages":[{"ecosystem":"pip","name":"transformers"}],"feeds":["${FEED}"],"arxiv":["retrieval augmented generation"],"searches":["LLM inference serving news"]}`);
   assert.deepEqual(wanted, { calendars: [], place: null, teams: [], ...WANTED, unread: [] });
   assert.throws(() => parseWanted('{"packages":[{"ecosystem":"cobol","name":"x"}]}'));
+});
+
+test("a description naming teams beside a pasted feed address is refused as mixed before the pasted address is opened", async () => {
+  const w = world(() => ({ calendars: [], teams: [{ name: "Steelers", league: "nfl" }] }), () => ["propose_routine_change", { action: "add_routine", name: "mix", title: "Mix", days: ["mon"], time: "8am", prompt: "x", reads: "the Steelers", source_urls: [FEED] }], services);
+  assert.match(await w.say("Every Monday at 8 send me the Steelers and " + FEED), /not both/);
+  assert.deepEqual(w.requested, [], "neither the pasted address nor any service was asked");
+  assert.equal(w.store.briefings().find((def) => def.name === "mix"), undefined);
+});
+
+test("a turn that ends while the checks run leaves no question a yes could save", async () => {
+  const stopped = new AbortController();
+  const w = world(() => WANTED, () => undefined, (url) => {
+    if (url.host === "api.github.com") stopped.abort(new Error("the turn ended"));
+    return services(url);
+  });
+  const chat = (w.bot as unknown as { briefings: { propose(input: object, typed: boolean, context: object): Promise<string> } }).briefings;
+  await assert.rejects(chat.propose({ action: "add_routine", name: "llm", title: "LLM", days: ["mon"], time: "8am", prompt: "x", reads: DESCRIPTION }, true, { find: async () => parseWanted(JSON.stringify(WANTED)), text: DESCRIPTION, signal: stopped.signal }), /the turn ended/);
+  await w.say("yes");
+  assert.equal(llm(w), undefined);
 });

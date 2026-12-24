@@ -1,7 +1,7 @@
 // Decides whether an address the owner gave may become a briefing source. It must
 // be an https address that reaches a public host, and it must answer with dated
 // items: a page with no dates cannot say what is new, so it is not saved.
-import { assertPublic, ProbeError } from "./public.js";
+import { assertPublic, followPublic, ProbeError } from "./public.js";
 import { feedTitle, parseFeed, readSource, SEARCH_PAGES, SourceError } from "./readers.js";
 import type { SourceDef } from "./types.js";
 import { MAX_QUERY_CHARS, MAX_QUERY_WORDS, chosenQuery, privateQueryReason } from "../research/query.js";
@@ -14,6 +14,8 @@ export interface ProbeDeps {
   fetch: typeof fetch;
   // Every address a name resolves to.
   resolve: (host: string) => Promise<string[]>;
+  // What a feed is fetched through when it is not `fetch`: in production the transport that connects only to public addresses (transport.ts).
+  transport?: typeof fetch | undefined;
   // The owner's Google sign-in, which a digest's calendar address is checked with; absent where there is none.
   google?: CalendarReader | undefined;
 }
@@ -53,33 +55,17 @@ function savedSearch(url: URL): Probed | undefined {
   return savedSearchOf(url.searchParams.get("q")!);
 }
 
-const MAX_HOPS = 3;
-
-// Every hop of a redirect is checked as the first address was.
+// Every hop of a redirect is checked as the first address was, and the request goes out on the transport that connects only to public addresses.
 async function fetchChecked(raw: string, deps: ProbeDeps): Promise<string> {
-  let target = raw;
-  for (let hop = 0; hop <= MAX_HOPS; hop++) {
-    const url = await assertPublic(target, deps);
-    let res: Response;
-    try {
-      res = await deps.fetch(url.toString(), {
-        headers: { "user-agent": USER_AGENT, accept: "application/atom+xml, application/rss+xml, application/xml, text/xml, */*" },
-        signal: AbortSignal.timeout(30_000),
-        redirect: "manual",
-      });
-    } catch {
-      throw new ProbeError("it did not answer");
-    }
-    if (res.status >= 300 && res.status < 400) {
-      const next = res.headers.get("location");
-      if (!next) throw new ProbeError("it redirected nowhere");
-      target = new URL(next, url).toString();
-      continue;
-    }
-    if (!res.ok) throw new ProbeError(`it answered HTTP ${res.status}`);
-    return (await res.text()).slice(0, 4_000_000);
+  let res: Response;
+  try {
+    res = await followPublic(raw, { fetch: deps.transport ?? deps.fetch, resolve: deps.resolve, headers: { "user-agent": USER_AGENT, accept: "application/atom+xml, application/rss+xml, application/xml, text/xml, */*" }, timeoutMs: 30_000 });
+  } catch (err) {
+    if (err instanceof ProbeError) throw err;
+    throw new ProbeError("it did not answer");
   }
-  throw new ProbeError("it redirected too many times");
+  if (!res.ok) throw new ProbeError(`it answered HTTP ${res.status}`);
+  return (await res.text()).slice(0, 4_000_000);
 }
 
 const GITHUB_REPO = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/releases)?\/?$/i;

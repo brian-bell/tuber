@@ -6,6 +6,7 @@ import type { SourceDef } from "../briefings/types.js";
 import { GoogleError } from "../google.js";
 import { USER_AGENT } from "../sources/web.js";
 import { unlinked, type CalendarReader } from "./calendar.js";
+import { until } from "../briefings/public.js";
 import { parseDigestAddress } from "./sources.js";
 import { ForecastError, gridOf } from "./weather.js";
 
@@ -271,11 +272,20 @@ export interface Described {
 }
 
 // Everything the finder named, found: calendars through the owner's list, the place through Open-Meteo and the forecast service, teams through ESPN's lists.
-export async function describeFound(wanted: Wanted, deps: { google?: CalendarReader | undefined; fetch: typeof fetch }): Promise<Described> {
+export async function describeFound(wanted: Wanted, deps: { google?: CalendarReader | undefined; fetch: typeof fetch }, signal?: AbortSignal): Promise<Described> {
   // A description of a briefing's projects or feeds is not told that a digest has three parts.
   const briefing = wanted.projects.length + wanted.packages.length + wanted.feeds.length + wanted.arxiv.length + wanted.searches.length > 0;
   const digest = wanted.calendars.length > 0 || wanted.place !== null || wanted.teams.length > 0;
-  const parts = [await findCalendars(deps.google, wanted.calendars), await findPlace(wanted.place, deps.fetch), await findTeams(wanted.teams, deps.fetch)];
+  // Each part checks the turn's deadline before it starts and cannot outlive it: its requests carry the signal and its Google call is abandoned at it.
+  const send: typeof fetch = signal ? (input, init) => deps.fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }) : deps.fetch;
+  const google = deps.google && signal ? ({ ...deps.google, call: (...args: Parameters<CalendarReader["call"]>) => until(signal, deps.google!.call(...args)) } as CalendarReader) : deps.google;
+  signal?.throwIfAborted();
+  const calendars = await findCalendars(google, wanted.calendars);
+  signal?.throwIfAborted();
+  const place = await findPlace(wanted.place, send);
+  signal?.throwIfAborted();
+  const teams = await findTeams(wanted.teams, send);
+  const parts = [calendars, place, teams];
   return {
     sources: parts.flatMap((part) => part.sources),
     notRead: [...parts.flatMap((part) => part.notRead), ...wanted.unread.map((entry) => `${entry} (${briefing && !digest ? "not something a briefing can read" : "a digest has only Calendar, Weather and Sports"})`)],

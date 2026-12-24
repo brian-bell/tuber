@@ -27,6 +27,7 @@ import {
   type Heading,
   MIXED,
 } from "./edit.js";
+import { parseDigestAddress } from "../digest/sources.js";
 import { describeFound, type Described } from "../digest/find.js";
 import { findBriefing } from "./find-briefing.js";
 import { isDigestKind } from "../digest/sources.js";
@@ -77,6 +78,8 @@ export interface ChatBriefingDeps {
   // What a routine with no saved sources may look up, chosen when it runs.
   web?: () => RoutineWeb;
   fetch: typeof fetch;
+  // What a feed is fetched through: the transport that connects only to public addresses (transport.ts). Absent, `fetch`.
+  transport?: typeof fetch;
   resolve?: ProbeDeps["resolve"];
   // The owner's Google sign-in when there is one, looked up when used: a digest's calendars are read and checked through it.
   google?: () => CalendarReader | undefined;
@@ -125,7 +128,7 @@ export class BriefingChat {
   }
 
   private get probe(): ProbeDeps {
-    return { fetch: this.deps.fetch, resolve: this.deps.resolve ?? resolveAll, google: this.deps.google?.() };
+    return { fetch: this.deps.fetch, transport: this.deps.transport, resolve: this.deps.resolve ?? resolveAll, google: this.deps.google?.() };
   }
 
   private get lookup(): LookupDeps {
@@ -305,19 +308,17 @@ export class BriefingChat {
         if (!days) throw new ChangeError("Say which day or days it goes out, or one date.");
         if (!time) throw new ChangeError("Say what time it goes out, like 7am.");
         if (!input.prompt?.trim()) throw new ChangeError("Say what the routine should do each time.");
+        // The owner's own words, not the model's copy of them, say what to read.
+        const wanted = input.reads?.trim() ? await this.findIn(context, context.text ?? input.reads) : undefined;
+        // The kinds are judged from what was named and what was typed, before any address is opened: a failed check must not turn a mixed request into a plain one.
+        if (wanted && mixed(wanted, (input.source_urls ?? []).map((address) => ({ kind: parseDigestAddress(address) ? "calendar" : "feed" })))) throw new ChangeError(MIXED);
         const sources: SourceDef[] = [];
         for (const address of input.source_urls ?? []) {
           const { source } = await probedSource(address, undefined, this.probe, this.deps.now(), { sources });
           sources.push(source);
         }
-        // The owner's own words, not the model's copy of them, say what to read.
-        let described: (Described & { heading?: Heading }) | undefined;
-        if (input.reads?.trim()) {
-          const wanted = await this.findIn(context, context.text ?? input.reads);
-          // The kinds are judged from what was named and what was typed, before any check: a failed check must not turn a mixed request into a plain one.
-          if (mixed(wanted, sources)) throw new ChangeError(MIXED);
-          described = await this.describe(wanted, sources, context.signal);
-        }
+        const described = wanted ? await this.describe(wanted, sources, context.signal) : undefined;
+        context.signal?.throwIfAborted();
         if (described) sources.push(...withIds(described.sources.filter((found) => !sources.some((have) => sameSource(have, found))), { sources }));
         const def = newBriefing({ name, title: input.title, days, time, ...(date ? { date } : {}), prompt: input.prompt, sources, today: etParts(this.deps.now()).date });
         return await this.askAbout({ kind: "add", def, ...(described ? { notRead: described.notRead, otherPlaces: described.otherPlaces, ...(described.heading ? { heading: described.heading } : {}) } : {}) }, described && described.sources.length === 0 && sources.length === 0 ? "Nothing to read was found, so it is added with no sources and writes from its prompt alone." : undefined);
@@ -340,7 +341,7 @@ export class BriefingChat {
   // A digest's parts are found in their own services and a briefing's projects, packages, feeds, arXiv terms and searches are checked; what fails
   // either is named, and a description of a briefing heads that line "Not found".
   private async describe(wanted: Wanted, existing: SourceDef[], signal?: AbortSignal): Promise<Described & { heading?: Heading }> {
-    const digest = await describeFound(wanted, { google: this.deps.google?.(), fetch: this.deps.fetch });
+    const digest = await describeFound(wanted, { google: this.deps.google?.(), fetch: this.deps.fetch }, signal);
     const briefing = await findBriefing(wanted, { ...this.probe, now: this.deps.now }, { existing, signal });
     const asked = wanted.projects.length + wanted.packages.length + wanted.feeds.length + wanted.arxiv.length + wanted.searches.length > 0;
     return {
@@ -357,6 +358,7 @@ export class BriefingChat {
     if (nothingWanted(wanted) && wanted.unread.length === 0) throw new ChangeError("Those words name nothing I can read: no calendar, place, team, project, package, feed, arXiv topic or search.");
     if (mixed(wanted, def.sources)) throw new ChangeError(MIXED);
     const found = await this.describe(wanted, def.sources, signal);
+    signal?.throwIfAborted();
     const notRead = [...found.notRead];
     const add = found.sources.filter((source) => {
       if (def.sources.some((have) => sameSource(have, source))) return false;
@@ -471,7 +473,7 @@ export class BriefingChat {
 
 // Whether the names mix a digest's kinds (calendars, a place, teams) with a briefing's (projects, packages, feeds, papers, searches), or with
 // what the routine already reads.
-function mixed(wanted: Wanted, have: SourceDef[]): boolean {
+function mixed(wanted: Wanted, have: Pick<SourceDef, "kind">[]): boolean {
   const digest = wanted.calendars.length > 0 || wanted.place !== null || wanted.teams.length > 0;
   const briefing = wanted.projects.length + wanted.packages.length + wanted.feeds.length + wanted.arxiv.length + wanted.searches.length > 0;
   return (digest && briefing) || (digest && have.some((source) => !isDigestKind(source.kind))) || (briefing && have.some((source) => isDigestKind(source.kind)));

@@ -174,6 +174,27 @@ test("a provider that does not answer leaves no verdict on the model", async () 
 
 // Intent: the approved plan's "update the versioned model check; every configured
 // model requalifies" for the chat route: passing the tool cases alone is not enough.
+// Intent: TUBE-188 review, "keep focused rejecting controls ... model qualification oracle": a finder that leaves out what the description names
+// must not qualify, so a pass means the finder finds a briefing's sources and a digest's unread and unsupported parts.
+test("a finder that leaves out the blog, the papers, the searches or the unread service fails the check", async () => {
+  for (const [start, omit] of [
+    ["I want a weekly LLM engineering", { feeds: [] }],
+    ["I want a weekly LLM engineering", { arxiv: [] }],
+    ["I want a weekly LLM engineering", { searches: [] }],
+    ["I want a weekly LLM engineering", { projects: [] }],
+    ["Every morning at 6:30", { unread: [] }],
+    ["Every morning at 6:30", { teams: [{ name: "Steelers", league: "nfl" }] }],
+  ] as const) {
+    const honest = model();
+    const mock = new StandInModel({
+      reply: async (options) => (JSON.stringify(options.prompt[0]).includes("name what they ask a morning digest to read") && JSON.stringify(options.prompt.at(-1)).includes(start) ? says(JSON.stringify({ ...FOUND[start], ...omit })) : honest.reply(options)),
+    });
+    const { passed, results } = await runChecks(config(), { model: mock, reasoning: "low" }, spec, ledger());
+    assert.equal(passed, false, JSON.stringify(omit));
+    assert.ok(results.some((result) => !result.passed && result.message.startsWith("finder: ") && result.message.includes(start)), JSON.stringify(omit));
+  }
+});
+
 test("a model that cannot hold a conversation, or that invents a live fact or a recheck, fails the check", async () => {
   for (const [what, answer] of [
     ["forgets what was said", (sent: string) => (sent.includes("her name again") ? "I don't know." : undefined)],
