@@ -259,7 +259,8 @@ test("a turn that ends while a pasted address is being checked leaves no questio
   ]) {
     const stopped = new AbortController();
     setTimeout(() => stopped.abort(new Error("the turn ended")), 20);
-    await assert.rejects(proposeVia(w).propose(input, true, { signal: stopped.signal }), /the turn ended/);
+    const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the check outlived the turn")), 3_000).unref());
+    await assert.rejects(Promise.race([proposeVia(w).propose(input, true, { signal: stopped.signal }), late]), /the turn ended/);
     await w.say("yes");
   }
   assert.equal(w.store.briefings().find((def) => def.name === "other"), undefined);
