@@ -825,6 +825,19 @@ test("the context given for a digest question stays within 8 KiB whatever sizes 
   }
 });
 
+// Intent: a reply to a digest keeps the digest it is about when an older ordinary briefing with an oversized title is recalled beside it.
+test("an older briefing's oversized title never costs a digest question its own heading or claims", () => {
+  const digest = { chatId: OWNER, messageId: 900, provider: "k", name: "morning", title: "Morning digest", kind: "digest" as const, sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: [{ text: "Calendar: Dentist at 4 PM", from: [] }], sources: [] };
+  const older = { ...digest, messageId: 800, name: "other", title: `Older ${"é".repeat(3000)}`, kind: "list" as const, sentAt: new Date(WEDNESDAY - 2 * HOUR).toISOString(), claims: [{ text: "Older claim", from: [] }] };
+  const turn: Turn = { id: 1, subject: null, snapshot: 900, digest: true, userMessage: 10, replyMessage: 11, user: "who is the dentist?", reply: "At 4 PM.", at: WEDNESDAY - HOUR };
+  const chosen = { forgotten: false, asksAboutSources: false, terms: [], turns: [turn], snapshots: [older, digest], picked: digest, target: turn } satisfies Chosen;
+  const text = digestContext(chosen);
+  assert.ok(Buffer.byteLength(text, "utf8") <= CARRY_BYTES);
+  assert.match(text, /Briefing "Morning digest"/);
+  assert.match(text, /Calendar: Dentist at 4 PM/);
+  assert.match(text, /The exchange the person is replying to:/);
+});
+
 // Intent: an exchange about a digest leaves the ledger when it is 24 hours old, not only when every exchange is.
 test("an exchange about a digest is deleted from the ledger 24 hours after its own time, the newer one staying", () => {
   const w = world();

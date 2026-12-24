@@ -284,7 +284,9 @@ export function digestContext(chosen: Chosen): string {
   const target = chosen.target ? turns.find((turn) => turn.replyMessage === chosen.target!.replyMessage) : undefined;
   const rest = turns.filter((turn) => turn !== target);
   const room = target ? CARRY_BYTES / 2 : (CARRY_BYTES * 3) / 4;
-  const briefing = clamp(render({ ...chosen, target: undefined }, room), room);
+  // The digest asked about comes first and every title is shortened, so what is cut to fit is another briefing's lines, never this digest's.
+  const snapshots = chosen.snapshots.map((snapshot) => ({ ...snapshot, title: cut(snapshot.title, 200) })).sort((a, b) => Number(b.messageId === chosen.picked?.messageId) - Number(a.messageId === chosen.picked?.messageId));
+  const briefing = clamp(render({ ...chosen, snapshots, target: undefined }, room), room);
   const picked = target ? targetText(target, CARRY_BYTES / 2) : "";
   const joins = 2;
   return [briefing, earlierText(rest, bytes(briefing) + bytes(picked) + joins), picked].filter(Boolean).join("\n");

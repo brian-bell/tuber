@@ -632,10 +632,10 @@ test("after the owner asks about the digest, an unrelated question carries neith
   assert.doesNotMatch(render(unrelated), /Penguins|Buffalo/);
   const reply = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 601, replyTo: sentAt.messageId, text: "where did that score come from?", now: at + 60_000 });
   assert.ok("snapshots" in reply);
-  assert.match(render(reply), /Source page-1 \(www\.espn\.com, https:\/\/www\.espn\.com\/nhl\/recap\/_\/gameId\/401\)/);
+  assert.match(digestContext(reply), /Source page-1 \(www\.espn\.com, https:\/\/www\.espn\.com\/nhl\/recap\/_\/gameId\/401\)/);
   const exchange = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 602, replyTo: 501, text: "and then?", now: at + 60_000 });
   assert.ok("snapshots" in exchange);
-  assert.match(render(exchange), /They lost 4-3 to Buffalo/);
+  assert.match(digestContext(exchange), /They lost 4-3 to Buffalo/);
 });
 
 // Intent: "source details on request": a Sports page is carried when a question asks where a fact came from, not for any question about the game.
@@ -680,7 +680,7 @@ test("the pages a digest's Sports rows stand on are carried for a question about
   memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 710, replyMessage: 711, user: "where did that come from?", reply: "From https://www.espn.com/nhl/recap/_/gameId/401.", at });
   const later = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 712, replyTo: 711, text: "and the Penguins' next game?", now: at + 60_000 });
   assert.ok("snapshots" in later);
-  assert.doesNotMatch(render(later), /espn\.com/);
+  assert.doesNotMatch(digestContext(later), /espn\.com/);
 });
 
 test("a pasted ESPN address that is not a team's page is left to the ordinary path", () => {
@@ -983,7 +983,7 @@ test("an exchange about one digest is not restored by naming another, even when 
   memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 500, replyMessage: 501, user: "is it raining?", reply: "Rain this afternoon.", at });
   const named = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 600, replyTo: undefined, text: "what was in the morning digest?", now: at + 60_000 });
   assert.ok("snapshots" in named);
-  const text = render(named);
+  const text = digestContext(named);
   assert.match(text, /Rain this afternoon/);
   assert.doesNotMatch(text, /Gone digest facts/);
   const plainAsk = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 601, replyTo: undefined, text: "what is a good book?", now: at + 60_000 });
