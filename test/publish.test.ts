@@ -576,3 +576,19 @@ test("the real publisher's replies for an unanswered check keep the checker's ho
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+// Intent: the captain's choice "Remove Restrict updates from main" (TUBE-178): with no rule left to refuse it, the publisher's
+// own code is the guard, so against a GitHub that accepts every request it still asks for no merge and no write to main.
+test("against a GitHub that refuses nothing, the publisher still never merges or writes to main, on a first run, a lost answer and a repeat", async () => {
+  const { github, publisher, request } = setup();
+  (github as unknown as { deny: () => [number, unknown] }).deny = () => [200, {}];
+  let lost = true;
+  github.drop = (method, path) => (lost && method === "POST" && path.endsWith("/pulls") ? ((lost = false), "after") : undefined);
+  assert.equal((await publisher.publish(request())).ok, true);
+  assert.equal((await publisher.publish(request())).ok, true);
+  const writes = objectWrites(github).map((w) => `${w.method} ${w.path.replace(/^\/repos\/[^/]+\/[^/]+/, "")}`);
+  assert.ok(writes.length > 0);
+  assert.deepEqual(writes.filter((w) => !/^POST \/(git\/(blobs|trees|commits|refs)|pulls)$/.test(w)), []);
+  assert.equal(github.refs.get("refs/heads/main"), github.base);
+  assert.equal(github.pulls.length, 1);
+});

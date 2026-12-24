@@ -38,7 +38,7 @@ export function ruleset() {
       enforcement: "active",
       current_user_can_bypass: "never",
       conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
-      rules: [{ type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }],
+      rules: [{ type: "deletion" }, { type: "non_fast_forward" }],
     },
     review: {
       id: 4,
@@ -64,7 +64,7 @@ export function ruleset() {
       target: "branch",
       enforcement: "active",
       current_user_can_bypass: "never",
-      conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/heads/tuber-auto/**"] } },
+      conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/heads/tuber-auto/**", "~DEFAULT_BRANCH"] } },
       rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }],
     },
     tags: {

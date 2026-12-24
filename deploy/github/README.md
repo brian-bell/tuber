@@ -9,10 +9,10 @@ repository's own `main` ruleset and replace nothing in it.
 
 | File | Effect |
 | --- | --- |
-| `ruleset-main-update.json` | no direct update, force push or deletion of `main`. Only a repository administrator may bypass, and only through a pull request. |
+| `ruleset-main-update.json` | no force push or deletion of `main`. It has no Restrict updates rule, so a merge through a pull request needs no bypass; the publisher's code, not GitHub, keeps the App from merging. Only a repository administrator may bypass, and only through a pull request. |
 | `ruleset-main-test.json` | `main` changes only with a passing `test` check reported by GitHub Actions (app 15368) on a branch that is up to date with `main`. It has no bypass list, so an administrator's merge needs the check too. |
 | `ruleset-main-review.json` | `main` changes only by pull request, with no approving review required (the rule asks for 0 approvals and none of the last push). A repository administrator may bypass it only through a pull request. The owner merges their own pull request once `test` passes. |
-| `ruleset-branches.json` | no one but an administrator creates, moves or deletes a branch outside `tuber-auto/*`. |
+| `ruleset-branches.json` | no one but an administrator creates, moves or deletes a branch outside `tuber-auto/*`, and not `main`, which the ruleset above covers. |
 | `ruleset-tags.json` | no one but an administrator creates, moves or deletes a tag. |
 
 `src/publish/policy.ts` holds the same list, and `test/publish-rules.test.ts` holds the two together.
