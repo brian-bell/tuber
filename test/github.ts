@@ -47,7 +47,7 @@ export function ruleset() {
       enforcement: "active",
       current_user_can_bypass: "never",
       conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
-      rules: [{ type: "pull_request", parameters: { required_approving_review_count: 1, dismiss_stale_reviews_on_push: true, require_last_push_approval: true } }],
+      rules: [{ type: "pull_request", parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: true, require_last_push_approval: false } }],
     },
     tests: {
       id: 5,

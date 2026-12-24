@@ -29,10 +29,11 @@ export const ACTIONS_APP_ID = 15368;
 
 // main: no direct update, force push or deletion (an administrator may bypass this
 // one only through a pull request); the test check from GitHub Actions on a branch
-// that is up to date, in a ruleset nobody bypasses; and one review of the last push,
-// which an administrator may bypass only through a pull request, so the owner of a
-// repository with no other collaborator can merge their own pull request once test
-// passes. Every other branch and every tag is closed to the App, except tuber-auto/*.
+// that is up to date, in a ruleset nobody bypasses; and a pull request with no
+// approval required (the rule's approval count is 0 and the last pusher may merge),
+// so the owner of a repository with no other collaborator merges their own pull
+// request once test passes. The name still says "one review" because the check finds
+// the live ruleset by name. Every other branch and every tag is closed to the App, except tuber-auto/*.
 export const POLICY: RulesetSpec[] = [
   { name: "tuber main: update only by a human through a pull request", target: "branch", include: ["~DEFAULT_BRANCH"], exclude: [], rules: [{ type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }] },
   {
@@ -47,7 +48,7 @@ export const POLICY: RulesetSpec[] = [
     target: "branch",
     include: ["~DEFAULT_BRANCH"],
     exclude: [],
-    rules: [{ type: "pull_request", minimum: { required_approving_review_count: 1, dismiss_stale_reviews_on_push: true, require_last_push_approval: true } }],
+    rules: [{ type: "pull_request", minimum: { dismiss_stale_reviews_on_push: true } }],
   },
   { name: "tuber branches: only tuber-auto/* may be created by the App", target: "branch", include: ["~ALL"], exclude: [`refs/heads/${BRANCH_PREFIX}**`], rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }] },
   { name: "tuber tags: human only", target: "tag", include: ["~ALL"], exclude: [], rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }] },
