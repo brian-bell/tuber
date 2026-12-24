@@ -4,6 +4,7 @@ import { QuestionHold } from "./briefings/admission.js";
 import { BriefingChat, NOT_TYPED } from "./briefings/chat.js";
 import { briefingScope, briefingWeb, briefingWriter } from "./briefings/model.js";
 import { assertPublic, resolveAll, type ProbeDeps } from "./briefings/probe.js";
+import { publicFetch } from "./briefings/transport.js";
 import { ChangeGate } from "./briefings/gate.js";
 import { parseCommand, type Command } from "./command.js";
 import { BUILD_LIMITS } from "./build/limits.js";
@@ -243,7 +244,7 @@ export class Bot {
       chat,
       ownerId,
       statusDir: config.statusDir,
-      read: { fetch: web?.fetch ?? fetch, page: web?.page ?? browserFetch(config.browserSocket) },
+      read: { fetch: web?.fetch ?? fetch, transport: web?.fetch ?? publicFetch, resolve: web?.resolve ?? resolveAll, page: web?.page ?? browserFetch(config.browserSocket) },
       writer: () => briefingWriter(config, ledger, (spec) => this.model(spec)),
       web: () =>
         briefingWeb(config, ledger, (spec) => this.model(spec), {
@@ -257,6 +258,7 @@ export class Bot {
           now: () => this.now,
         }),
       fetch: web?.fetch ?? fetch,
+      transport: web?.fetch ?? publicFetch,
       ...(web?.resolve ? { resolve: web.resolve } : {}),
       google: () => this.deps.last30?.google ?? googleAuth(config),
       now: () => new Date(this.now),

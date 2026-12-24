@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { briefDeps } from "./briefings/deps.js";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Bot } from "./bot.js";
@@ -178,19 +179,7 @@ async function brief(config: Config, ledger: Ledger, args: string[]): Promise<nu
   }
   const { telegramToken, telegramOwnerId } = config;
   const chat = telegramToken && telegramOwnerId ? new TelegramClient(config.telegramUrl, telegramToken) : undefined;
-  const read = { fetch, page: browserFetch(config.browserSocket) };
-  const deps = (send: boolean): BriefDeps => ({
-    ledger,
-    chat: send ? chat : undefined,
-    ownerId: telegramOwnerId,
-    read,
-    writer: briefingWriter(config, ledger, (spec) => makeModel(config, ledger, spec)),
-    google: googleAuth(config),
-    // A preview sends nothing, so it spends no search either.
-    ...(send ? { web: briefingWeb(config, ledger, (spec) => makeModel(config, ledger, spec)) } : {}),
-    now,
-    ...(telegramOwnerId !== undefined ? { scope: briefingScope(config, ledger, telegramOwnerId) } : {}),
-  });
+  const deps = (send: boolean): BriefDeps => briefDeps(config, ledger, chat, send, now);
   const needChat = () => {
     if (!chat) throw new SetupFault("TUBER_TELEGRAM_TOKEN and TUBER_TELEGRAM_OWNER_ID must both be set");
   };

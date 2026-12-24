@@ -24,8 +24,13 @@ import {
   when,
   withIds,
   type Change,
+  type Heading,
+  MIXED,
 } from "./edit.js";
+import { parseDigestAddress } from "../digest/sources.js";
 import { describeFound, type Described } from "../digest/find.js";
+import { findBriefing } from "./find-briefing.js";
+import { isDigestKind } from "../digest/sources.js";
 import { nothingWanted, type Wanted } from "./finder.js";
 import { ChangeGate } from "./gate.js";
 import {
@@ -40,7 +45,7 @@ import {
   type Ecosystem,
   type LookupDeps,
 } from "./lookup.js";
-import { ProbeError, resolveAll, type ProbeDeps } from "./probe.js";
+import { boundTo, ProbeError, resolveAll, type ProbeDeps } from "./probe.js";
 import { type ReadDeps } from "./readers.js";
 import { errorText } from "../log.js";
 import { runNow, type BriefDeps } from "./run.js";
@@ -73,6 +78,8 @@ export interface ChatBriefingDeps {
   // What a routine with no saved sources may look up, chosen when it runs.
   web?: () => RoutineWeb;
   fetch: typeof fetch;
+  // What a feed is fetched through: the transport that connects only to public addresses (transport.ts). Absent, `fetch`.
+  transport?: typeof fetch;
   resolve?: ProbeDeps["resolve"];
   // The owner's Google sign-in when there is one, looked up when used: a digest's calendars are read and checked through it.
   google?: () => CalendarReader | undefined;
@@ -95,14 +102,16 @@ export interface Proposal {
   prompt?: string | undefined;
   title?: string | undefined;
   source_urls?: string[] | undefined;
-  // What to read, in the owner's words: calendars, a place for the weather, teams. Code finds each one; the model writes no address.
+  // What to read, in the owner's words: a digest's calendars, place and teams, or a briefing's topics, projects, packages, feeds and searches. Code finds and checks each one; the model writes no address.
   reads?: string | undefined;
 }
 
 // What a proposal may use beyond the model's own fields: the owner's typed message and the source finder, a tool-free call that reads it.
 export interface ProposeContext {
   text?: string | undefined;
-  find?: ((message: string, now: Date) => Promise<Wanted>) | undefined;
+  find?: ((message: string, now: Date, signal?: AbortSignal) => Promise<Wanted>) | undefined;
+  // The tool turn's deadline: the finder and every check made for what it named stop with it.
+  signal?: AbortSignal | undefined;
 }
 
 export const NOT_TYPED = "A routine changes or runs only from words you type yourself, not from a forwarded or inline-bot message.";
@@ -119,7 +128,7 @@ export class BriefingChat {
   }
 
   private get probe(): ProbeDeps {
-    return { fetch: this.deps.fetch, resolve: this.deps.resolve ?? resolveAll, google: this.deps.google?.() };
+    return { fetch: this.deps.fetch, transport: this.deps.transport, resolve: this.deps.resolve ?? resolveAll, google: this.deps.google?.() };
   }
 
   private get lookup(): LookupDeps {
@@ -271,9 +280,9 @@ export class BriefingChat {
         return await this.askAbout({ kind: "enabled", name: this.def(name).name, enabled: input.action === "turn_on" });
       case "add_source": {
         const def = this.def(name);
-        if (!input.source_url && input.reads?.trim()) return await this.askToFind(def, await this.findIn(context, context.text ?? input.reads), true);
+        if (!input.source_url && input.reads?.trim()) return await this.askToFind(def, await this.findIn(context, context.text ?? input.reads), true, context.signal);
         if (!input.source_url) throw new ChangeError("Say what to add: a calendar, a place for the weather or a team.");
-        const { source, note } = await probedSource(input.source_url, undefined, this.probe, this.deps.now(), def);
+        const { source, note } = await this.probeTyped(input.source_url, def, context.signal);
         return await this.askAbout({ kind: "add_source", name: def.name, source }, note);
       }
       case "remove_source": {
@@ -284,7 +293,7 @@ export class BriefingChat {
       }
       case "find_sources": {
         const def = this.def(name);
-        return await this.askToFind(def, await this.findIn(context, def.prompt), false);
+        return await this.askToFind(def, await this.findIn(context, def.prompt), false, context.signal);
       }
       case "set_prompt":
         return await this.askAbout({ kind: "prompt", name: this.def(name).name, prompt: input.prompt ?? "" });
@@ -299,40 +308,70 @@ export class BriefingChat {
         if (!days) throw new ChangeError("Say which day or days it goes out, or one date.");
         if (!time) throw new ChangeError("Say what time it goes out, like 7am.");
         if (!input.prompt?.trim()) throw new ChangeError("Say what the routine should do each time.");
+        // The owner's own words, not the model's copy of them, say what to read.
+        const wanted = input.reads?.trim() ? await this.findIn(context, context.text ?? input.reads) : undefined;
+        // The kinds are judged from what was named and what was typed, before any address is opened: a failed check must not turn a mixed request into a plain one.
+        if (wanted && mixed(wanted, (input.source_urls ?? []).map((address) => ({ kind: parseDigestAddress(address) ? "calendar" : "feed" })))) throw new ChangeError(MIXED);
         const sources: SourceDef[] = [];
         for (const address of input.source_urls ?? []) {
-          const { source } = await probedSource(address, undefined, this.probe, this.deps.now(), { sources });
+          const { source } = await this.probeTyped(address, { sources }, context.signal);
           sources.push(source);
         }
-        // The owner's own words, not the model's copy of them, say what to read.
-        const described = input.reads?.trim() ? await this.describe(await this.findIn(context, context.text ?? input.reads)) : undefined;
+        const described = wanted ? await this.describe(wanted, sources, context.signal) : undefined;
+        context.signal?.throwIfAborted();
         if (described) sources.push(...withIds(described.sources.filter((found) => !sources.some((have) => sameSource(have, found))), { sources }));
         const def = newBriefing({ name, title: input.title, days, time, ...(date ? { date } : {}), prompt: input.prompt, sources, today: etParts(this.deps.now()).date });
-        return await this.askAbout({ kind: "add", def, ...(described ? { notRead: described.notRead, otherPlaces: described.otherPlaces } : {}) }, described && described.sources.length === 0 && sources.length === 0 ? "Nothing to read was found, so it is added with no sources and writes from its prompt alone." : undefined);
+        return await this.askAbout({ kind: "add", def, ...(described ? { notRead: described.notRead, otherPlaces: described.otherPlaces, ...(described.heading ? { heading: described.heading } : {}) } : {}) }, described && described.sources.length === 0 && sources.length === 0 ? "Nothing to read was found, so it is added with no sources and writes from its prompt alone." : undefined);
       }
     }
   }
 
 
-  // The source finder's answer for these words: the model names, and code finds each one and writes every address.
+  // A typed address checked inside a tool turn: the turn's deadline stops the check, and an ended turn reports that, not a failed check.
+  private async probeTyped(address: string, to: { sources: SourceDef[] }, signal: AbortSignal | undefined): ReturnType<typeof probedSource> {
+    signal?.throwIfAborted();
+    try {
+      const probed = await probedSource(address, undefined, boundTo(this.probe, signal), this.deps.now(), to);
+      signal?.throwIfAborted();
+      return probed;
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
+    }
+  }
+
+  // The source finder's answer for these words: the model names, and code finds each one and writes every address (a feed's is the model's, probed).
   private async findIn(context: ProposeContext, message: string): Promise<Wanted> {
     if (!context.find) throw new ChangeError("I cannot work out what to read from words just now. Give the address instead.");
     try {
-      return await context.find(message, this.deps.now());
+      return await context.find(message, this.deps.now(), context.signal);
     } catch {
+      context.signal?.throwIfAborted();
       throw new ChangeError("I could not work out what to read from those words in time. Ask again, or say which calendars, place and teams you mean.");
     }
   }
 
-  private describe(wanted: Wanted): Promise<Described> {
-    return describeFound(wanted, { google: this.deps.google?.(), fetch: this.deps.fetch });
+  // A digest's parts are found in their own services and a briefing's projects, packages, feeds, arXiv terms and searches are checked; what fails
+  // either is named, and a description of a briefing heads that line "Not found".
+  private async describe(wanted: Wanted, existing: SourceDef[], signal?: AbortSignal): Promise<Described & { heading?: Heading }> {
+    const digest = await describeFound(wanted, { google: this.deps.google?.(), fetch: this.deps.fetch }, signal);
+    const briefing = await findBriefing(wanted, { ...this.probe, now: this.deps.now }, { existing, signal });
+    const asked = wanted.projects.length + wanted.packages.length + wanted.feeds.length + wanted.arxiv.length + wanted.searches.length > 0;
+    return {
+      sources: [...digest.sources, ...briefing.sources],
+      notRead: [...digest.notRead, ...briefing.notFound],
+      otherPlaces: digest.otherPlaces,
+      ...(asked && wanted.calendars.length + wanted.teams.length === 0 && !wanted.place ? { heading: "Not found" as const } : {}),
+    };
   }
 
   // Sources found for an existing routine become one question. `replace` lets a found place replace the forecast; find_sources adds what is missing
   // and removes nothing, so it leaves a forecast the routine already has.
-  private async askToFind(def: BriefingDef, wanted: Wanted, replace: boolean): Promise<string> {
-    if (nothingWanted(wanted) && wanted.unread.length === 0) throw new ChangeError("Those words name no calendar, place or team to read.");
-    const found = await this.describe(wanted);
+  private async askToFind(def: BriefingDef, wanted: Wanted, replace: boolean, signal?: AbortSignal): Promise<string> {
+    if (nothingWanted(wanted) && wanted.unread.length === 0) throw new ChangeError("Those words name nothing I can read: no calendar, place, team, project, package, feed, arXiv topic or search.");
+    if (mixed(wanted, def.sources)) throw new ChangeError(MIXED);
+    const found = await this.describe(wanted, def.sources, signal);
+    signal?.throwIfAborted();
     const notRead = [...found.notRead];
     const add = found.sources.filter((source) => {
       if (def.sources.some((have) => sameSource(have, source))) return false;
@@ -342,7 +381,7 @@ export class BriefingChat {
       }
       return true;
     });
-    return await this.askAbout({ kind: "find_sources", name: def.name, add, notRead, otherPlaces: found.otherPlaces });
+    return await this.askAbout({ kind: "find_sources", name: def.name, add, notRead, otherPlaces: found.otherPlaces, ...(found.heading ? { heading: found.heading } : {}) });
   }
 
   // --- running --------------------------------------------------------------
@@ -443,6 +482,14 @@ export class BriefingChat {
     const result = await findAdvisories(ecosystem, name.trim(), this.lookup);
     return { text: renderAdvisories(ecosystem, name.trim(), result), model: advisoriesForModel(result) };
   }
+}
+
+// Whether the names mix a digest's kinds (calendars, a place, teams) with a briefing's (projects, packages, feeds, papers, searches), or with
+// what the routine already reads.
+function mixed(wanted: Wanted, have: Pick<SourceDef, "kind">[]): boolean {
+  const digest = wanted.calendars.length > 0 || wanted.place !== null || wanted.teams.length > 0;
+  const briefing = wanted.projects.length + wanted.packages.length + wanted.feeds.length + wanted.arxiv.length + wanted.searches.length > 0;
+  return (digest && briefing) || (digest && have.some((source) => !isDigestKind(source.kind))) || (briefing && have.some((source) => isDigestKind(source.kind)));
 }
 
 function sourceIdOf(def: BriefingDef, wanted: string): string {

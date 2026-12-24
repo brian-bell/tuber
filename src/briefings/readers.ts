@@ -9,6 +9,7 @@ import type { Search } from "../research/brave.js";
 import type { Opened } from "../research/pages.js";
 import { chosenQuery } from "../research/query.js";
 import { USER_AGENT } from "../sources/web.js";
+import { followPublic, ProbeError } from "./public.js";
 import type { SourceDef } from "./types.js";
 
 export const SOURCE_TIMEOUT_MS = 30_000;
@@ -38,6 +39,10 @@ export interface ReadDeps {
   fetch: typeof fetch;
   // Opens a web page in the browser service. Absent where it is not installed.
   page: ((url: string) => Promise<Page>) | undefined;
+  // Every address a name resolves to; each hop of a feed's redirects is checked with it. Without it the name itself is judged but not what it resolves to.
+  resolve?: (host: string) => Promise<string[]>;
+  // What a feed is read through when it is not `fetch`: the transport that connects only to public addresses (transport.ts).
+  transport?: typeof fetch;
   // The start of the window, for sources that take a date in their address.
   since: Date;
   // The clock the observation time of each source is taken from.
@@ -75,6 +80,25 @@ async function get(url: string, deps: ReadDeps): Promise<string> {
       redirect: "follow",
     });
   } catch (err) {
+    throw new SourceError(/timeout|abort/i.test(String(err)) ? "timed out" : "unreachable");
+  }
+  if (!res.ok) throw new SourceError(`HTTP ${res.status}`, REFUSED.includes(res.status));
+  try {
+    return (await res.text()).slice(0, MAX_BODY_CHARS);
+  } catch {
+    throw new SourceError("timed out");
+  }
+}
+
+// A feed's address is the owner's or a model's, so it is read through the checked request: every hop public https, and the connection itself
+// public-only. Other sources are fixed services and are read as they always were.
+async function getFeed(url: string, deps: ReadDeps): Promise<string> {
+  if (!url.startsWith("https://")) throw new SourceError("not an https address");
+  let res: Response;
+  try {
+    res = await followPublic(url, { fetch: deps.transport ?? deps.fetch, resolve: deps.resolve, headers: { "user-agent": USER_AGENT, accept: "application/atom+xml, application/rss+xml, application/xml, text/xml, */*" }, timeoutMs: SOURCE_TIMEOUT_MS });
+  } catch (err) {
+    if (err instanceof ProbeError) throw new SourceError(`refused: ${err.message}`, true);
     throw new SourceError(/timeout|abort/i.test(String(err)) ? "timed out" : "unreachable");
   }
   if (!res.ok) throw new SourceError(`HTTP ${res.status}`, REFUSED.includes(res.status));
@@ -124,6 +148,32 @@ function inner(block: string, name: string): string | undefined {
   const value = match[1]!.trim();
   const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(value);
   return cdata ? cdata[1]! : decodeEntities(value);
+}
+
+// A name is shown in a chat that links addresses and formats markup, and a feed chooses its own title, so what could become a link, a mention or
+// formatting is taken out: addresses, bare domain names and markup characters. An ordinary name is left as it is.
+const LINKABLE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s)\]>]*|\bwww\.[^\s)\]>]*|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|ai|app|co|edu|gov|info|me|xyz|ly|us|uk|de|fr|ru|cn|jp|in|tv|gg|sh|to)\b[^\s)\]>]*/gi;
+export function plainName(text: string): string {
+  return text
+    .replace(LINKABLE, " ")
+    .replace(/[\[\]<>`]/g, " ")
+    // Emphasis written around a word, but not the underscore inside snake_case or the # in C#.
+    .replace(/(?<!\w)([*_~])(?=\S)([^*_~]*?\S)\1(?!\w)/g, "$2")
+    .replace(/\(\s*\)/g, " ")
+    .replace(/(^|\s)[@#](?=\w)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// A feed's own title, as displayed before the owner's yes: the first title before its first item or entry, decoded as item titles are.
+// The feed is remote and can be megabytes, and cleaning a title scans all of it, so only the start of the document is read and a title longer than
+// any real one gets no name; the caller then shows the host, which the approved question allows.
+const TITLE_HEAD = 20_000;
+const TITLE_MOST = 400;
+export function feedTitle(xml: string): string | undefined {
+  const text = inner(xml.slice(0, TITLE_HEAD).split(/<(?:item|entry)[\s>]/)[0] ?? "", "title")?.replace(/<[^>]*>/g, "").replace(/[\u0000-\u001f\s]+/g, " ").trim();
+  if (!text || text.length > TITLE_MOST) return undefined;
+  return plainName(text).slice(0, 80).trim() || undefined;
 }
 
 function feedLink(block: string, base: string): string | undefined {
@@ -441,7 +491,7 @@ async function savedSearch(source: SourceDef, deps: ReadDeps): Promise<RawItem[]
 export async function readSource(source: SourceDef, deps: ReadDeps): Promise<RawItem[]> {
   switch (source.kind) {
     case "feed":
-      return parseFeed(await get(source.url, deps), source.url).slice(0, MAX_PER_SOURCE);
+      return parseFeed(await getFeed(source.url, deps), source.url).slice(0, MAX_PER_SOURCE);
     case "github-releases":
       return githubReleases(source, deps);
     case "github-issues":

@@ -31,7 +31,7 @@ export interface AgentDeps {
   // delete a reading.
   typed?: boolean;
   // The tool-free call that names what a routine should read from the owner's words (briefings/finder.ts), made with the model that runs the tools.
-  find?: (message: string, now: Date) => Promise<Wanted>;
+  find?: (message: string, now: Date, signal?: AbortSignal) => Promise<Wanted>;
 }
 
 // The model sees titles, sizes and results, never body text.
@@ -53,7 +53,7 @@ function diagnosis(full: Record<string, unknown>): Record<string, unknown> {
 
 const HOW_TO_DELETE = "To delete a reading, send: delete <its link>. One at a time.";
 
-export function liveHandlers(deps: AgentDeps, text: string): ToolHandlers {
+export function liveHandlers(deps: AgentDeps, text: string, signal?: AbortSignal): ToolHandlers {
   const target = deleteTarget(text);
   let asked = false;
   // A tool that fails tells the model why, so it can say so.
@@ -102,7 +102,7 @@ export function liveHandlers(deps: AgentDeps, text: string): ToolHandlers {
     return model;
   };
   return {
-    propose_routine_change: (input, sink) => refusal(sink, once(sink, () => deps.briefings.propose(input, typed, { text, find: deps.find }))),
+    propose_routine_change: (input, sink) => refusal(sink, once(sink, () => deps.briefings.propose(input, typed, { text, find: deps.find, signal }))),
     run_routine: (input, sink) => refusal(sink, once(sink, () => deps.briefings.runRoutine(input, typed))),
     latest_version: ({ subject }, sink) => refusal(sink, async () => remember(sink, lookup(sink, await deps.briefings.latestVersion(subject)), versionFacts)),
     release_notes: ({ subject, version }, sink) => refusal(sink, async () => remember(sink, lookup(sink, await deps.briefings.releaseNotes(subject, version)), notesFacts)),
@@ -170,6 +170,8 @@ export async function runTurn(model: Model, deps: AgentDeps, text: string, facts
   // What the tools produced is sent as code wrote it, not as the model retells it. It is read from the tool results' details, which a run's
   // file keeps, so a run a restart finished or cut off is answered from the words it already has.
   let sinks: Sink[] = [];
+  // The run's own limit; the tools that make requests stop with it.
+  const deadline = AbortSignal.timeout(8 * 60_000);
   const message = routine ? `(This replies to a message from the routine named ${routine}.)\n${text}` : text;
   const words = () => {
     const outputs: string[] = [];
@@ -180,10 +182,10 @@ export async function runTurn(model: Model, deps: AgentDeps, text: string, facts
     const result = await runLoop(model, {
       instructions: INSTRUCTIONS,
       message,
-      tools: loopTools(liveHandlers({ find: (message, now) => findWanted(model, message, now), ...deps }, text), readOnly ? READING_TOOLS : undefined),
+      tools: loopTools(liveHandlers({ find: (message, now, signal) => findWanted(model, message, now, signal), ...deps }, text, deadline), readOnly ? READING_TOOLS : undefined),
       maxTurns: MAX_STEPS,
       maxTokens: MAX_OUTPUT_TOKENS,
-      signal: AbortSignal.timeout(8 * 60_000),
+      signal: deadline,
       onSinks: (found) => (sinks = found),
       ...(store ? { store } : {}),
     });

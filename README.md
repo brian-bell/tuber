@@ -228,9 +228,30 @@ nothing until your next message, typed by you, says yes. `run_routine` asks the 
 message can neither propose a change, confirm one nor run a routine. Reply to a routine's message with "move it to 8am" and the
 model is told which routine you mean, and nothing it said.
 
-A source is saved only when it is an https feed or a GitHub project on a public
-host (loopback, private and link-local addresses are refused, redirects included)
-and it answers with dated items. A feed or page routine added in words has no sources until you add one; a morning digest is described in words instead, as above.
+A source is saved only when it is an https feed, a GitHub project, a package's GitHub advisories, an arXiv query or a saved search's words, and the
+destination is judged public. A feed is the one kind fetched directly from an address anyone can name: its host must be public, every redirect hop is
+checked, and it is fetched, at setup and at each run, only over connections that can reach public addresses, because the address checked is the
+address connected to. A GitHub project's releases and a package's advisories are read from fixed GitHub endpoints that Tuber writes, with no such
+check, and a saved search's pages are opened only by the browser service's public-only unit. Everything but a saved search must answer with dated
+items when it is saved; a saved search spends no search at setup, and is filtered to pages dated in its window only when it runs. A briefing is described in words too, as below; a feed or page routine that names nothing Tuber can find has no sources until you add one.
+
+**Describing a briefing in words.**
+
+Say what you want, for example "I want a weekly LLM engineering briefing on Mondays at 8: new releases of inference servers like vLLM, security
+advisories for transformers, a good blog or two, new RAG papers, and news on LLM serving". The source finder also names GitHub projects
+(`owner/name`), package advisories (ecosystem and package), feeds by address, arXiv search terms and Brave search words, and code checks each as a
+typed source is checked:
+
+- **A project** needs GitHub releases with dated items.
+- **A package** needs a dated advisory from GitHub's advisories, the very endpoint the routine reads each run; a name with none on record there cannot be told from a misspelling.
+- **A feed** goes through the feed probe: https on a public host, every redirect checked, dated items. A page that is not a feed is refused.
+- **arXiv terms** become an `export.arxiv.org` query that code writes (at most five terms of six plain words each).
+- **Search words** get the saved-search checks (no link, email, id, key or long number, at most 12 words). At most three searches are saved from one
+  description, since each run spends one of the routines' searches for each; a repeat, or a search the routine already saves, takes no slot.
+
+What fails a check is named under **Not found** with the reason and is never saved. One question lists each source by name (the project, the
+package, the feed's title or host, the arXiv terms, `Search:` words) with the searches a run spends, and your typed yes saves them. Setting up
+spends no search. The finder sees only your typed message (or, for `find_sources`, the routine's saved prompt) and the time, never a page, and code writes every address except a feed's, which the model names and which is probed before it is saved. A request that mixes a digest's calendars, place or teams with a briefing's sources is refused before anything is checked.
 
 A Brave search address, such as `https://search.brave.com/search?q=LLM+evaluation+methodology`, is saved as
 its words, which get the same checks as a typed question's search words: no link, email, id, key or long
