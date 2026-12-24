@@ -784,19 +784,23 @@ test("a reply to a digest answer carries that question and answer once, even aft
 });
 
 // Intent: a reply to a digest answer keeps its question and answer even when the exchange alone is as long as a message may be (Telegram allows 4,096 characters, multibyte ones included).
-test("a reply to a digest answer that is oversized keeps part of its question and of its answer, once", async () => {
+test("a reply to a digest answer that is oversized keeps part of its question and of its answer, labeled, once, inside the 8 KiB the context may carry", async () => {
   const w = world();
   const bot = boot(w);
   await say(w, bot, "hello there");
   w.chat.messageId = 1000;
-  w.store.addSnapshot({ chatId: OWNER, messageId: 900, provider: scopeOf(w), name: "morning", title: "Morning digest", kind: "digest", sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: [{ text: "Calendar: Dentist at 9.", from: [] }], sources: [] });
+  const claims = Array.from({ length: 30 }, (_, i) => ({ text: `Calendar: Event ${i} ${"padding ".repeat(60)}`, from: [] }));
+  w.store.addSnapshot({ chatId: OWNER, messageId: 900, provider: scopeOf(w), name: "morning", title: "Morning digest", kind: "digest", sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims, sources: [] });
   await say(w, bot, `QSTART ${"😀".repeat(3000)} QEND`, 900);
   const first = w.chat.sent.at(-1)!.messageId;
+  for (let i = 0; i < 3; i++) await say(w, bot, `digest filler ${i} ${"x".repeat(3000)}`, 900);
   await say(w, bot, "and who goes with me?", first);
-  const text = lastChat(w);
-  assert.equal(text.match(/QSTART/g)?.length, 1);
-  assert.equal(text.match(/Chat reply 2/g)?.length ?? 0, 1);
-  assert.ok(Buffer.byteLength(text, "utf8") < 24_000);
+  const message = lastMessage(w);
+  assert.equal(message.match(/QSTART/g)?.length, 1);
+  assert.equal(message.match(/The exchange the person is replying to:/g)?.length, 1);
+  assert.equal(message.match(/Chat reply 2/g)?.length ?? 0, 1);
+  const carried = message.slice(message.indexOf("\n") + 1, message.indexOf("\nThe person's message:"));
+  assert.ok(Buffer.byteLength(carried, "utf8") <= 8 * 1024, `${Buffer.byteLength(carried, "utf8")} bytes carried`);
 });
 
 // Intent: the approved disk choice limits retention to 24 hours, and RAM mode keeps the conversation off the state folder.

@@ -1,7 +1,7 @@
 // The exchanges about a morning digest, kept apart from the living conversation. The digest holds the owner's calendar, and the living
 // conversation reaches the model whole on every later message, so an exchange about a digest is never written there. It is kept here, in the
 // ledger, and comes back only to a message that names that digest or replies to one of these exchanges (chat/context.ts decides which).
-// With TUBER_CHAT_MEMORY=ram nothing is written to disk, as for the living conversation. It goes when the living conversation does: on /new and on a change of gateway. Each exchange also expires 24 hours after its own time, whatever the living conversation did meanwhile, and the 13th newer exchange pushes the oldest out.
+// With TUBER_CHAT_MEMORY=ram nothing is written to disk, as for the living conversation. It goes when the living conversation does: on /new and on a change of gateway. Each exchange also expires 24 hours after its own time, whatever the living conversation did meanwhile, and only the 12 newest exchanges are kept, so a 13th pushes the oldest out.
 import type { Ledger } from "../ledger.js";
 import { LIVING_LIMITS, type Turn } from "./living.js";
 
