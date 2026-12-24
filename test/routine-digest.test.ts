@@ -163,6 +163,38 @@ test("when routines have spent their share of the month's searches, the saved se
   assert.match(w.chat.sent[0]!.text, /Search: LLM evaluation methodology \(routines have used their share of this month's searches\)/);
 });
 
+// Intent: the owner's "Raise the routines share to 350": the weekly routine's three saved searches run on 300 spent, where the old share refused them.
+test("with 300 routine searches already spent, a weekly routine's three saved searches are all made, and a fourth would be refused at 350", async () => {
+  const w = world();
+  const extra = (n: number): SourceDef => ({ ...SEARCH_SOURCE, id: `search-${n}`, label: `Search: topic ${n}`, url: `https://search.brave.com/search?q=topic+${n}`, params: { q: `topic ${n}` } });
+  const def = { ...w.store.briefings().find((entry) => entry.name === "llm")!, sources: [FEED_SOURCE, SEARCH_SOURCE, extra(2), extra(3)] };
+  w.store.saveBriefing(def);
+  for (let n = 0; n < 300; n++) assert.ok(w.store.reserveRoutineSearch(MONDAY.getTime() - 1000 - n, 900, 350, WINDOW));
+  await runIt(w);
+  assert.deepEqual(w.searched.map((entry) => entry.query).sort(), ["LLM evaluation methodology", "topic 2", "topic 3"]);
+  assert.equal(w.store.routineSearchesUsed(MONDAY.getTime(), WINDOW), 303);
+  for (let n = 0; n < 47; n++) assert.ok(w.store.reserveRoutineSearch(MONDAY.getTime() + n, 900, 350, WINDOW));
+  assert.equal(w.store.reserveRoutineSearch(MONDAY.getTime() + 99, 900, 350, WINDOW), false);
+});
+
+// Intent: the approved 350-of-900 allowance is one: the weekly routine's three saved searches and the morning digest's Sports run through their own real paths against one near-cap ledger.
+test("a weekly routine's three saved searches and the digest's Sports share the routines' allowance, and the next search is refused", async () => {
+  const w = world();
+  const extra = (n: number): SourceDef => ({ ...SEARCH_SOURCE, id: `search-${n}`, label: `Search: topic ${n}`, url: `https://search.brave.com/search?q=topic+${n}`, params: { q: `topic ${n}` } });
+  w.store.saveBriefing({ ...w.store.briefings().find((entry) => entry.name === "llm")!, sources: [FEED_SOURCE, SEARCH_SOURCE, extra(2), extra(3)] });
+  const team: SourceDef = { id: "penguins", label: "Pittsburgh Penguins", kind: "team", url: "https://www.espn.com/nhl/team/_/name/pit/pittsburgh-penguins", official: false, params: { league: "nhl", espn: "16", name: "Penguins", full: "Pittsburgh Penguins" } };
+  w.store.saveBriefing({ ...newBriefing({ name: "morning", title: "Morning digest", days: [0, 1, 2, 3, 4, 5, 6], time: "06:30", prompt: "Give me a short morning digest.", sources: [team], today: "2026-12-14" }) });
+  const share = RESEARCH_LIMITS.routineSearchesPerWindow;
+  // Five searches are left of the share: three for the weekly routine and the two a single team costs the digest.
+  for (let n = 0; n < share - 5; n++) assert.ok(w.store.reserveRoutineSearch(MONDAY.getTime() - 1000 - n, RESEARCH_LIMITS.searchesPerWindow, share, WINDOW));
+  await runIt(w);
+  const queries = w.searched.map((entry) => entry.query);
+  assert.equal(queries.filter((query) => /^topic \d$|^LLM evaluation methodology$/.test(query)).length, 3);
+  assert.equal(queries.length, 5);
+  assert.equal(w.store.routineSearchesUsed(MONDAY.getTime(), WINDOW), share);
+  assert.equal(w.store.reserveRoutineSearch(MONDAY.getTime() + 1, RESEARCH_LIMITS.searchesPerWindow, share, WINDOW), false);
+});
+
 test("Brave is asked for results it first saw in the window only when a window is given", async () => {
   const asked: string[] = [];
   const send = (async (input: string | URL | Request) => (asked.push(String(input)), new Response(JSON.stringify({ web: { results: [{ url: "https://eng.example.org/judges" }] } })))) as typeof fetch;

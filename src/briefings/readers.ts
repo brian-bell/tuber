@@ -464,5 +464,10 @@ export async function readSource(source: SourceDef, deps: ReadDeps): Promise<Raw
       return webPage(source, deps);
     case "search":
       return savedSearch(source, deps);
+    case "calendar":
+    case "forecast":
+    case "team":
+      // The digest reads these itself (src/digest); as a window source they would be fetched as a page.
+      throw new SourceError("a digest source is not read as a feed");
   }
 }

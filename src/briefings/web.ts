@@ -10,7 +10,7 @@ import { errorText, log } from "../log.js";
 import { chosenQuery, notSearched, privateMessageReason, publicTopic } from "../research/query.js";
 import type { Choice } from "../research/chooser.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
-import { research, type ResearchDeps } from "../research/run.js";
+import { research, type Reserve, type ResearchDeps } from "../research/run.js";
 import type { Ledger } from "../ledger.js";
 import { holdingService } from "./admission.js";
 import { roomFor } from "./render.js";
@@ -68,6 +68,12 @@ export function pageAsked(prompt: string): string | undefined {
   return PAGE_ASK.test(beside) && !aside && !REMINDER.test(beside) && !NOT_OPEN.test(prompt) ? link : undefined;
 }
 const asksToLook = (prompt: string): boolean => asksForCurrent(prompt) || EXPLICIT.test(prompt) || pageAsked(prompt) !== undefined;
+
+// A routine's search, taken from the routines' own share of the month's searches. No retry date: the oldest search in the month frees nothing of that share.
+export const routineReserve = (ledger: Ledger, clock: () => number): Reserve => () =>
+  ledger.reserveRoutineSearch(clock(), RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.routineSearchesPerWindow, RESEARCH_LIMITS.windowMs)
+    ? { ok: true }
+    : { ok: false, freeAt: undefined, why: "routines have used their share of this month's searches, or every search is used" };
 
 export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: BriefingDef, clock: () => Date): Promise<WebResult | undefined> {
   if (!web) return undefined;
@@ -127,11 +133,7 @@ export async function webStep(web: RoutineWeb | undefined, ledger: Ledger, def: 
       const out = await research(
         {
           ...web.lookup!,
-          // No retry date: the oldest search in the month frees nothing of the routines' own share.
-          reserve: () =>
-            ledger.reserveRoutineSearch(live(), RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.routineSearchesPerWindow, RESEARCH_LIMITS.windowMs)
-              ? { ok: true }
-              : { ok: false, freeAt: undefined, why: "routines have used their share of this month's searches, or every search is used" },
+          reserve: routineReserve(ledger, live),
           now: live,
           deadlineMs: RESEARCH_LIMITS.deadlineMs,
           room,

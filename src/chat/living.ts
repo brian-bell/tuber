@@ -50,6 +50,8 @@ export interface Turn {
   at: number;
   // The public subject of a lookup this exchange was, written by code from the query that was sent; null for any other exchange.
   subject: string | null;
+  // An exchange about a morning digest, kept in chat/digest-turns.ts and never in the living conversation.
+  digest?: true;
 }
 
 // What a slow answer must still match when it is written: nothing may be kept after /new or a change of gateway.

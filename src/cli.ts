@@ -185,6 +185,7 @@ async function brief(config: Config, ledger: Ledger, args: string[]): Promise<nu
     ownerId: telegramOwnerId,
     read,
     writer: briefingWriter(config, ledger, (spec) => makeModel(config, ledger, spec)),
+    google: googleAuth(config),
     // A preview sends nothing, so it spends no search either.
     ...(send ? { web: briefingWeb(config, ledger, (spec) => makeModel(config, ledger, spec)) } : {}),
     now,
@@ -262,7 +263,7 @@ async function main(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     const mailbox = auth ? new GmailClient(auth) : undefined;
     if (command === "status") {
       const client = new ReadingLiteClient(config.readingLiteUrl, config.readingLiteToken ?? "");
-      console.log(await statusReport(config, ledger, client, Date.now(), mailbox));
+      console.log(await statusReport(config, ledger, client, Date.now(), mailbox, auth ? () => auth.grantedScopes() : undefined));
       return 0;
     }
     if (command === "skip" || command === "keep") {

@@ -6,9 +6,10 @@ import { test } from "node:test";
 import { said, StandInModel } from "./models.js";
 import { Bot } from "../src/bot.js";
 import { CHAT_INSTRUCTIONS } from "../src/chat/answer.js";
-import { pickOffered, render, select, STOP } from "../src/chat/context.js";
+import { CARRY_BYTES, digestContext, pickOffered, render, select, STOP, type Chosen } from "../src/chat/context.js";
 import { chatScope, reconcileChat } from "../src/chat/scope.js";
 import { LivingChat, LIVING_LIMITS, type Turn } from "../src/chat/living.js";
+import { DigestTurns } from "../src/chat/digest-turns.js";
 import { isOperational, ROUTE_POLICY } from "../src/chat/route.js";
 import { loadConfig } from "../src/config.js";
 import { DeleteGate } from "../src/gate.js";
@@ -739,6 +740,131 @@ test("a conversation is kept across every company's models and ended only by ano
   assert.notEqual(chatScope(at("tuber"), w.store, OWNER), moved);
 });
 
+// Intent: the digest holds the owner's calendar, so the privacy reset (a change of gateway, RAM mode at start) deletes what was said about it, with no chat message needed.
+test("exchanges about a digest are deleted by a change of gateway and by RAM mode at start, before any message", () => {
+  const w = world();
+  const at = (gateway: string) => config({ TUBER_CLOUDFLARE_GATEWAY: gateway });
+  const scope = chatScope(at("tuber"), w.store, OWNER);
+  new DigestTurns(w.store, false).record(scope, WEDNESDAY, { snapshot: 900, userMessage: 1, replyMessage: 2, user: "when is the dentist?", reply: "At nine.", at: WEDNESDAY });
+  assert.equal(new DigestTurns(w.store, false).turns(scope, WEDNESDAY).length, 1);
+  chatScope(at("elsewhere"), w.store, OWNER);
+  assert.equal(w.store.setting("chat_digest_turns"), undefined);
+  assert.equal(new DigestTurns(w.store, false).turns(scope, WEDNESDAY).length, 0);
+
+  new DigestTurns(w.store, false).record(scope, WEDNESDAY, { snapshot: 900, userMessage: 1, replyMessage: 2, user: "when is the dentist?", reply: "At nine.", at: WEDNESDAY });
+  new DigestTurns(w.store, true);
+  assert.equal(w.store.setting("chat_digest_turns"), undefined);
+});
+
+// Intent: an answer sent after a question is not visible to it, as in the living conversation, so a queued follow-up cannot read it.
+test("a question about a digest does not see an answer that was sent after it was typed", () => {
+  const w = world();
+  const held = new DigestTurns(w.store, false);
+  held.record("k", WEDNESDAY, { snapshot: 900, userMessage: 10, replyMessage: 12, user: "when is the dentist?", reply: "At nine.", at: WEDNESDAY });
+  const [seen] = held.turns("k", WEDNESDAY, 11);
+  assert.equal(seen!.user, "when is the dentist?");
+  assert.equal(seen!.reply, "");
+  assert.equal(held.turns("k", WEDNESDAY, 13)[0]!.reply, "At nine.");
+});
+
+// Intent: "ask questions after a digest": a reply to an older digest answer keeps that exchange's question, once with its answer, however much else was said.
+test("a reply to a digest answer carries that question and answer once, even after many other digest exchanges", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "hello there");
+  w.chat.messageId = 1000;
+  w.store.addSnapshot({ chatId: OWNER, messageId: 900, provider: scopeOf(w), name: "morning", title: "Morning digest", kind: "digest", sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: [{ text: "Calendar: Dentist at 9.", from: [] }], sources: [] });
+  await say(w, bot, "when is the dentist?", 900);
+  const first = w.chat.sent.at(-1)!.messageId;
+  for (let i = 0; i < 4; i++) await say(w, bot, `digest filler ${i} ${"x".repeat(1500)}`, 900);
+  await say(w, bot, "and who goes with me?", first);
+  const text = lastChat(w);
+  assert.equal(text.match(/when is the dentist\?/g)?.length, 1);
+  assert.equal(text.match(/Chat reply 2/g)?.length ?? 0, 1);
+});
+
+// Intent: a reply to a digest answer keeps its question and answer even when the exchange alone is as long as a message may be (Telegram allows 4,096 characters, multibyte ones included).
+test("a reply to a digest answer that is oversized keeps part of its question and of its answer, labeled, once, inside the 8 KiB the context may carry", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "hello there");
+  w.chat.messageId = 1000;
+  const claims = Array.from({ length: 30 }, (_, i) => ({ text: `Calendar: Event ${i} ${"padding ".repeat(60)}`, from: [] }));
+  w.store.addSnapshot({ chatId: OWNER, messageId: 900, provider: scopeOf(w), name: "morning", title: "Morning digest", kind: "digest", sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims, sources: [] });
+  await say(w, bot, `QSTART ${"😀".repeat(3000)} QEND`, 900);
+  const first = w.chat.sent.at(-1)!.messageId;
+  for (let i = 0; i < 3; i++) await say(w, bot, `digest filler ${i} ${"x".repeat(3000)}`, 900);
+  await say(w, bot, "and who goes with me?", first);
+  const message = lastMessage(w);
+  assert.equal(message.match(/QSTART/g)?.length, 1);
+  assert.equal(message.match(/The exchange the person is replying to:/g)?.length, 1);
+  assert.equal(message.match(/Chat reply 2/g)?.length ?? 0, 1);
+  const carried = message.slice(message.indexOf("\n") + 1, message.indexOf("\nThe person's message:"));
+  assert.ok(Buffer.byteLength(carried, "utf8") <= 8 * 1024, `${Buffer.byteLength(carried, "utf8")} bytes carried`);
+  // A digest named in the message, with no reply, is held to the same limit.
+  await say(w, bot, "what did the morning digest say about the dentist?");
+  const named = lastMessage(w);
+  const namedCarried = named.slice(named.indexOf("\n") + 1, named.indexOf("\nThe person's message:"));
+  assert.match(namedCarried, /Morning digest/);
+  assert.ok(Buffer.byteLength(namedCarried, "utf8") <= 8 * 1024, `${Buffer.byteLength(namedCarried, "utf8")} bytes carried when named`);
+});
+
+// Intent: what a message about a digest is given never passes the 8 KiB the context may carry, however a reply, a naming message, the briefing and the earlier exchanges happen to add up, headings and joins included.
+test("the context given for a digest question stays within 8 KiB whatever sizes its parts have", () => {
+  const snapshot = { chatId: OWNER, messageId: 900, provider: "k", name: "morning", title: `Morning digest ${"é".repeat(3000)}`, kind: "digest" as const, sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: Array.from({ length: 20 }, (_, i) => ({ text: `Calendar: Event ${i} ${"padding ".repeat(40)}`, from: [] })), sources: [] };
+  const turn = (id: number, size: number): Turn => ({ id, subject: null, snapshot: 900, digest: true, userMessage: id * 10, replyMessage: id * 10 + 1, user: `question ${id} ${"q".repeat(size)}`, reply: `answer ${id} ${"a".repeat(size)}`, at: WEDNESDAY - HOUR + id });
+  for (let size = 300; size < 420; size++) {
+    // Many small exchanges, so the earlier turns fill whatever room is left to within a few bytes.
+    const turns = [turn(1, size), ...Array.from({ length: 150 }, (_, i) => turn(i + 2, 20 + ((size * 7 + i * 13) % 31))), turn(200, size * 6)];
+    const base = { forgotten: false, asksAboutSources: false, terms: [], turns, snapshots: [snapshot], picked: snapshot } satisfies Chosen;
+    for (const chosen of [base, { ...base, target: turns[0] }, { ...base, target: turns[turns.length - 1] }] as Chosen[]) {
+      const text = digestContext(chosen);
+      assert.ok(Buffer.byteLength(text, "utf8") <= CARRY_BYTES, `${Buffer.byteLength(text, "utf8")} bytes at size ${size}`);
+      if (chosen.target) assert.equal(text.match(/The exchange the person is replying to:/g)?.length, 1);
+    }
+  }
+});
+
+// Intent: a reply to a digest keeps the digest it is about when an older ordinary briefing with an oversized title is recalled beside it.
+test("an older briefing's oversized title never costs a digest question its own heading or claims", () => {
+  const digest = { chatId: OWNER, messageId: 900, provider: "k", name: "morning", title: "Morning digest", kind: "digest" as const, sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: [{ text: "Calendar: Dentist at 4 PM", from: [] }], sources: [] };
+  const older = { ...digest, messageId: 800, name: "other", title: `Older ${"é".repeat(3000)}`, kind: "list" as const, sentAt: new Date(WEDNESDAY - 2 * HOUR).toISOString(), claims: [{ text: "Older claim", from: [] }] };
+  const turn: Turn = { id: 1, subject: null, snapshot: 900, digest: true, userMessage: 10, replyMessage: 11, user: "who is the dentist?", reply: "At 4 PM.", at: WEDNESDAY - HOUR };
+  const chosen = { forgotten: false, asksAboutSources: false, terms: [], turns: [turn], snapshots: [older, digest], picked: digest, target: turn } satisfies Chosen;
+  const text = digestContext(chosen);
+  assert.ok(Buffer.byteLength(text, "utf8") <= CARRY_BYTES);
+  assert.match(text, /Briefing "Morning digest"/);
+  assert.match(text, /Calendar: Dentist at 4 PM/);
+  assert.match(text, /The exchange the person is replying to:/);
+});
+
+// Intent: "source details on request": a question for the source of one digest fact keeps that fact's checked page when the briefing is too long, and never the other fact's page.
+test("a source question keeps the page behind the fact asked about when the digest is longer than its share", () => {
+  const digest = {
+    chatId: OWNER, messageId: 900, provider: "k", name: "morning", title: "Morning digest", kind: "digest" as const, sentAt: new Date(WEDNESDAY - HOUR).toISOString(),
+    claims: [{ text: `Sports: Penguins won 4-3. ${"padding ".repeat(80)}`, from: ["page-1"] }, { text: `Sports: Wolves lost 99-90. ${"padding ".repeat(80)}`, from: ["page-2"] }, ...Array.from({ length: 20 }, (_, i) => ({ text: `Calendar: Event ${i} ${"padding ".repeat(60)}`, from: [] }))],
+    sources: [{ id: "page-1", label: "www.espn.com", url: "https://www.espn.com/nhl/recap/_/gameId/401", status: "read" as const, at: new Date(WEDNESDAY - HOUR).toISOString() }, { id: "page-2", label: "www.espn.com", url: "https://www.espn.com/nba/game/_/gameId/402", status: "read" as const, at: new Date(WEDNESDAY - HOUR).toISOString() }],
+  };
+  const chosen = { forgotten: false, asksAboutSources: false, asksWhere: true, terms: ["penguins"], turns: [], snapshots: [digest], picked: digest } satisfies Chosen;
+  const text = digestContext(chosen);
+  assert.ok(Buffer.byteLength(text, "utf8") <= CARRY_BYTES);
+  assert.match(text, /gameId\/401/);
+  assert.doesNotMatch(text, /gameId\/402/);
+});
+
+// Intent: an exchange about a digest leaves the ledger when it is 24 hours old, not only when every exchange is.
+test("an exchange about a digest is deleted from the ledger 24 hours after its own time, the newer one staying", () => {
+  const w = world();
+  const held = new DigestTurns(w.store, false);
+  held.record("k", WEDNESDAY, { snapshot: 900, userMessage: 1, replyMessage: 2, user: "first dentist question", reply: "At nine.", at: WEDNESDAY });
+  held.record("k", WEDNESDAY + 23 * HOUR, { snapshot: 900, userMessage: 3, replyMessage: 4, user: "second question", reply: "Later.", at: WEDNESDAY + 23 * HOUR });
+  held.expire(WEDNESDAY + 25 * HOUR);
+  assert.doesNotMatch(w.store.setting("chat_digest_turns")!, /first dentist question/);
+  assert.match(w.store.setting("chat_digest_turns")!, /second question/);
+  held.expire(WEDNESDAY + 48 * HOUR);
+  assert.equal(w.store.setting("chat_digest_turns"), undefined);
+});
+
 // Intent: the approved disk choice limits retention to 24 hours, and RAM mode keeps the conversation off the state folder.
 test("in RAM mode what an earlier disk run left in the state folder is deleted at start", async () => {
   const w = world();
@@ -1307,7 +1433,7 @@ test("sources that read fine are dropped before the claims when a message asks a
   const memory = new Seeded();
   memory.scope("k");
   const base = snapshotOf();
-  const sources = Array.from({ length: 12 }, (_, i) => ({ ...base.sources[0]!, id: `ok${i}`, label: `Source ${i} ${"reads fine ".repeat(20)}`, status: "read" as const }));
+  const sources = Array.from({ length: 12 }, (_, i) => ({ ...base.sources[0]!, id: `ok${i}`, label: `Source ${i} ${"reads fine ".repeat(20)}`, status: "read" as const, at: new Date(WEDNESDAY - HOUR).toISOString() }));
   const rendered = render({ snapshots: [{ ...base, claims: bigDigest({}).claims, sources: [...sources, ...base.sources] }], picked: undefined, turns: [], forgotten: false, asksAboutSources: true, terms: [] });
 
   assert.ok(Buffer.byteLength(rendered) <= 8 * 1024);
@@ -1493,4 +1619,64 @@ test("the digest a reply is about is carried when three older ones were asked ab
   turnsOf(memory, [90, 91, 92], 20);
 
   assert.match(carried(store, memory, { replyTo: 111, text: "and the second item?" }), /Briefing "Digest 90"/);
+});
+
+// Intent: "ask questions after a digest" without a digest leaking into other chat: a reply to an exchange about a morning digest stays that
+// digest's even after its record is gone, and a bare "look it up" never takes that exchange as its subject.
+test("a reply to an exchange about a digest whose record is gone is still that digest's, and unrelated chat recalls none of it", async () => {
+  const w = world();
+  const bot = boot(w);
+  // The conversation's scope is made with its first message.
+  await say(w, bot, "hello there");
+  // The digest was sent before the questions about it.
+  w.chat.messageId = 1000;
+  w.store.addSnapshot({ chatId: OWNER, messageId: 900, provider: scopeOf(w), name: "morning", title: "Morning digest", kind: "digest", sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: [{ text: "Sports: The Penguins lost 4-3 to the Buffalo Sabres at home.", from: [] }], sources: [] });
+  await say(w, bot, "who did the Penguins play?", 900);
+  const first = w.chat.sent.at(-1)!.messageId;
+  w.store.deleteBriefing("morning");
+  await say(w, bot, "and who scored first?", first);
+  assert.match(lastChat(w), /who did the Penguins play\?/);
+  await say(w, bot, "what is a good book on gardening?");
+  assert.doesNotMatch(lastChat(w), /Penguins|who scored first/);
+  await say(w, bot, "look it up");
+  assert.doesNotMatch(lastChat(w), /Penguins|who scored first/);
+  // The living conversation, which the model reads whole, never held the digest's exchanges.
+  assert.deepEqual((await kept(w)).map((turn) => turn.user), ["hello there", "what is a good book on gardening?", "look it up"]);
+});
+
+// Intent: the digest holds the owner's calendar, so what was said about it goes when the conversation does: on /new, and in RAM mode never to disk.
+test("exchanges about a digest are forgotten on /new, and in RAM mode are never written", async () => {
+  for (const ram of [false, true]) {
+    const w = world();
+    const bot = boot(w, ram ? { TUBER_CHAT_MEMORY: "ram" } : {});
+    await say(w, bot, "hello there");
+    w.chat.messageId = 1000;
+    w.store.addSnapshot({ chatId: OWNER, messageId: 900, provider: scopeOf(w), name: "morning", title: "Morning digest", kind: "digest", sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: [{ text: "Calendar: Dentist at 9.", from: [] }], sources: [] });
+    await say(w, bot, "when is the dentist?", 900);
+    const first = w.chat.sent.at(-1)!.messageId;
+    assert.equal(w.store.setting("chat_digest_turns") !== undefined, !ram);
+    await say(w, bot, "and after that?", first);
+    assert.match(lastChat(w), /when is the dentist\?/);
+    await say(w, bot, "/new");
+    assert.equal(w.store.setting("chat_digest_turns"), undefined);
+    await say(w, bot, "and after that?", first);
+    assert.doesNotMatch(lastChat(w), /dentist/);
+  }
+});
+
+// Intent: "Look it up" means the message just before it, and only for an ordinary one: right after a digest exchange it takes no older question as its subject, so no chooser call carries one.
+test("an unthreaded 'look it up' right after a digest exchange sends no older question to the chooser", async () => {
+  const w = world();
+  const env = { TUBER_SEARCH: "on", TUBER_BRAVE_API_KEY: "brave-test-000000" };
+  for (const spec of ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5"]) w.store.recordCheck(spec, checkKey(config(env), parseSpec(spec)!), true, "2026-12-15T00:00:00Z");
+  const bot = boot(w, env);
+  await say(w, bot, "what is the capital of France?");
+  w.chat.messageId = 1000;
+  new DigestTurns(w.store, false).record(chatScope(config(env), w.store, OWNER), WEDNESDAY, { snapshot: 900, userMessage: 990, replyMessage: 991, user: "who did the Penguins play?", reply: "They lost 4-3 to Buffalo.", at: WEDNESDAY });
+  const before = w.model.asked.length;
+  await say(w, bot, "look it up");
+  const seen = JSON.stringify(w.model.asked.slice(before).map((call) => call.prompt));
+  const chooser = w.model.asked.slice(before).filter((call) => JSON.stringify(call.prompt).includes('\\"message\\":\\"look it up\\"'));
+  assert.ok(chooser.length > 0);
+  assert.doesNotMatch(JSON.stringify(chooser.map((call) => call.prompt)), /capital of France|Penguins/);
 });
