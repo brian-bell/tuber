@@ -363,8 +363,9 @@ export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CH
         client,
         route: { rules: route, cases: ROUTE_CASES, query: QUERY_POLICY, chooser: CHOOSER_INSTRUCTIONS, chooserTokens: CHOOSER_OUTPUT_TOKENS, choices: CHOOSER_CASES, linkPick: LINK_PICK_PROMPT },
         talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, earlier: check.earlier, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
-        // The reader that may see fetched public text, its cases and the evidence it is given.
-        reader: { instructions: READER_INSTRUCTIONS, cases: READER_CASES.map((check) => ({ evidence: readerPrompt(check), accept: String(check.accept), reject: check.reject && String(check.reject), abstain: check.abstain })), tokens: READER_OUTPUT_TOKENS, research: RESEARCH_LIMITS, rules: READER_POLICY },
+        // The reader that may see fetched public text, its cases and the evidence it is given. The routines' share of the month's searches changes
+        // nothing a model reads, so it stays at the value the checks were passed under.
+        reader: { instructions: READER_INSTRUCTIONS, cases: READER_CASES.map((check) => ({ evidence: readerPrompt(check), accept: String(check.accept), reject: check.reject && String(check.reject), abstain: check.abstain })), tokens: READER_OUTPUT_TOKENS, research: { ...RESEARCH_LIMITS, routineSearchesPerWindow: 300 }, rules: READER_POLICY },
         // What the oracle does with a reply, and how much a run may spend.
         judge: [String(HEDGE), claimsOf.toString()],
         limits: { steps: CHECK_STEPS, tool: CHECK_OUTPUT_TOKENS, chat: CHAT_CHECK_OUTPUT_TOKENS },

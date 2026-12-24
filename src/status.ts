@@ -1,5 +1,6 @@
 import type { Config } from "./config.js";
 import { daysLeft } from "./expiry.js";
+import { CALENDAR_EVENTS_SCOPE, CALENDAR_LIST_SCOPE } from "./google.js";
 import type { Mailbox } from "./gmail.js";
 import type { Ledger } from "./ledger.js";
 import { errorText } from "./log.js";
@@ -51,12 +52,24 @@ export function kernelLine(ledger: Ledger): string {
   }
 }
 
+// "read-only" is printed only when both calendar permissions are held, and nothing else holds that text.
+export async function calendarLine(grantedScopes: (() => Promise<string[]>) | undefined): Promise<string> {
+  if (!grantedScopes) return "not set up";
+  try {
+    const held = await grantedScopes();
+    return [CALENDAR_EVENTS_SCOPE, CALENDAR_LIST_SCOPE].every((scope) => held.includes(scope)) ? "read-only" : "sign in to Google again with setup to allow the calendar permissions";
+  } catch (err) {
+    return errorText(err);
+  }
+}
+
 export async function statusReport(
   config: Config,
   ledger: Ledger,
   client: ReadingLite,
   now: number = Date.now(),
   mailbox?: Mailbox,
+  grantedScopes?: () => Promise<string[]>,
 ): Promise<string> {
   let readingLite = "no token set";
   if (config.readingLiteToken) {
@@ -76,6 +89,7 @@ export async function statusReport(
     }
   }
   const expires = config.readingLiteTokenExpires;
+  const calendar = await calendarLine(grantedScopes);
   return [
     `tuber ${VERSION} (${COMMIT})`,
     `reading-lite: ${readingLite}`,
@@ -84,6 +98,7 @@ export async function statusReport(
     `cloudflare gateway: ${gatewayLine(config)}`,
     `telegram: ${config.telegramToken && config.telegramOwnerId ? "configured" : "not configured"}`,
     `gmail: ${gmail}`,
+    `calendar: ${calendar}`,
     `links remembered: ${ledger.readingCount()}`,
     kernelLine(ledger),
     ...(config.trial ? [trialLine(ledger)] : []),

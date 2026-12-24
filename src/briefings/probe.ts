@@ -6,6 +6,7 @@ import { isIP } from "node:net";
 import { parseFeed, readSource, SEARCH_PAGES, SourceError } from "./readers.js";
 import type { SourceDef } from "./types.js";
 import { MAX_QUERY_CHARS, MAX_QUERY_WORDS, chosenQuery, privateQueryReason } from "../research/query.js";
+import type { CalendarReader } from "../digest/calendar.js";
 import { USER_AGENT } from "../sources/web.js";
 
 export class ProbeError extends Error {}
@@ -14,6 +15,8 @@ export interface ProbeDeps {
   fetch: typeof fetch;
   // Every address a name resolves to.
   resolve: (host: string) => Promise<string[]>;
+  // The owner's Google sign-in, which a digest's calendar address is checked with; absent where there is none.
+  google?: CalendarReader | undefined;
 }
 
 export const resolveAll = async (host: string): Promise<string[]> => (await lookup(host, { all: true })).map((entry) => entry.address);

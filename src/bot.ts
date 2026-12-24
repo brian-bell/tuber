@@ -19,14 +19,15 @@ import { extractUrls } from "./links.js";
 import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission, type Unsent } from "./receipt.js";
 import { chatTurn, livingTurn } from "./chat/answer.js";
 import { factsReply, savedFacts } from "./chat/facts.js";
-import { earlierText, pickOffered, render, select, terms } from "./chat/context.js";
+import { type Chosen, carriedTurns, digestContext, earlierText, pickOffered, render, select, terms } from "./chat/context.js";
 import { LIVING_LIMITS, LivingChat, type Guard, type Turn } from "./chat/living.js";
+import { DigestTurns } from "./chat/digest-turns.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
 import { asksForLookup, asksForReplacement, BRIEFING_WORD, BROWSE_CAPABILITY, isOperational, last30Topic, mayAct } from "./chat/route.js";
 import { existsSync } from "node:fs";
 import { Kernel, type LookupHost, type Ref } from "./kernel/kernel.js";
 import { ANSWER_WINDOW_MS, newRef, questionScope, type QuestionKind, type QuestionLink } from "./questions.js";
-import { googleAuth } from "./google.js";
+import { GoogleAuth, googleAuth } from "./google.js";
 import { engineClient, type RunEngine } from "./last30/engine.js";
 import { LAST30_LIMITS } from "./last30/limits.js";
 import { modelAsk } from "./last30/model.js";
@@ -183,6 +184,8 @@ function routed(route: Route, answer: Answer): Answer {
 export class Bot {
   // The one living conversation; see chat/living.ts.
   private readonly living: LivingChat;
+  // The exchanges about a morning digest, which never enter the living conversation.
+  private readonly digestTurns: DigestTurns;
   // The question back "Which briefing do you mean?" waits in a ledger row for the very next message, which takes it.
   // Its scope is the conversation it was put in, so a change of gateway in between leaves it unanswered.
   private readonly asking: string;
@@ -232,6 +235,7 @@ export class Bot {
     deps.gate.beforeEffect = (label) => this.effect(label);
     deps.gate.guarded = (call) => this.guarded(call);
     this.living = new LivingChat(ledger, deps.kernelDir, config.chatMemory === "ram");
+    this.digestTurns = new DigestTurns(ledger, config.chatMemory === "ram");
     this.living.sweep();
     reconcileChat(config, ledger);
     this.briefings = new BriefingChat({
@@ -254,6 +258,7 @@ export class Bot {
         }),
       fetch: web?.fetch ?? fetch,
       ...(web?.resolve ? { resolve: web.resolve } : {}),
+      google: () => this.deps.last30?.google ?? googleAuth(config),
       now: () => new Date(this.now),
       // A run asked for in chat goes on beside the queue, so later messages are answered meanwhile.
       background: (job) => {
@@ -313,7 +318,8 @@ export class Bot {
   }
 
   private status(): Promise<string> {
-    return statusReport(this.deps.config, this.deps.ledger, this.deps.client, this.now, this.deps.mailbox);
+    const auth = this.deps.last30?.google instanceof GoogleAuth ? this.deps.last30.google : googleAuth(this.deps.config);
+    return statusReport(this.deps.config, this.deps.ledger, this.deps.client, this.now, this.deps.mailbox, auth ? () => auth.grantedScopes() : undefined);
   }
 
   // Resolves once the message is handled; the caller need not wait.
@@ -683,6 +689,7 @@ export class Bot {
       case "new":
         // Any message has already closed a waiting question before it gets here.
         await this.living.clear();
+        this.digestTurns.clear();
         this.stopLookup();
         this.deps.ledger.renewChatSession();
         this.runs?.removeAll();
@@ -923,6 +930,7 @@ export class Bot {
 
   private async startOver(): Promise<boolean> {
     await this.living.clear();
+    this.digestTurns.clear();
     return true;
   }
 
@@ -1032,6 +1040,20 @@ export class Bot {
     };
   }
 
+  // The context of an answer that is not added to the living conversation. The exchange a reply points at is written out once, bounded, after the
+  // others, so a full context never drops its question and its answer is not given twice.
+  private stateless(chosen: Chosen): string {
+    if (chosen.picked?.kind === "digest" || chosen.target?.digest) return digestContext(chosen);
+    return [render(chosen), earlierText(carriedTurns(chosen))].filter(Boolean).join("\n");
+  }
+
+  // The living conversation's exchanges and those about a digest, oldest first, for deciding what a follow-up points to.
+  private async exchanges(message: TelegramMessage): Promise<Turn[]> {
+    const chatId = message.chat.id;
+    const turns = await this.living.turns(chatId, this.now, message.message_id);
+    return [...turns, ...this.digestTurns.turns(chatScope(this.deps.config, this.deps.ledger, chatId), this.now, message.message_id)].sort((x, y) => x.userMessage - y.userMessage);
+  }
+
   private get searching(): boolean {
     return this.deps.config.search && !this.deps.config.trial;
   }
@@ -1044,12 +1066,14 @@ export class Bot {
       catch (error) { return { text: `I cannot open that link: ${errorText(error)}.` }; }
     }
     const withoutLink = url ? text.replace(url, "").trim() : text;
-    const turns = await this.living.turns(message.chat.id, this.now, message.message_id);
+    const turns = await this.exchanges(message);
     const basis = message.reply_to_message ? turns.find((turn) => turn.replyMessage === message.reply_to_message!.message_id) : turns.at(-1);
     const topic = basis?.subject ?? undefined;
+    // What a bare "look it up" points to; an exchange about a digest is never a subject to search.
+    const earlier = basis && !basis.digest ? basis.user : undefined;
     const bareLook = /^\s*(?:(?:please|can you|could you)\s+)?look (?:it|that|this) up(?:\s+please)?[.!?]*\s*$/i.test(withoutLink);
     const legacy = asksForLookup(text, message.reply_to_message !== undefined, topic);
-    if (!url && legacy && !(bareLook && basis?.user)) {
+    if (!url && legacy && !(bareLook && earlier)) {
       const fixed = publicQuery(text, topic && isFollowUp(text) ? [topic] : []);
       const privateReason = privateMessageReason(text);
       if (privateReason) return { chatReason: notSearched(privateReason, text) };
@@ -1057,11 +1081,11 @@ export class Bot {
     }
     let selection: Awaited<ReturnType<typeof choose>> | undefined;
     try {
-      selection = await choose(this.model(spec, message.chat.id), text, this.now, topic, bareLook ? basis?.user : undefined, AbortSignal.timeout(10_000));
+      selection = await choose(this.model(spec, message.chat.id), text, this.now, topic, bareLook ? earlier : undefined, AbortSignal.timeout(10_000));
     } catch { /* The existing lookup rules remain the fallback. */ }
     if (!url && selection && !selection.look) return { chatReason: "" };
     if (!url && !selection) return undefined;
-    const question = bareLook && basis?.user ? basis.user : withoutLink;
+    const question = bareLook && earlier ? earlier : withoutLink;
     const reason = privateMessageReason(question) ?? (url ? privateLinkReason(url) : undefined);
     const proposed = !reason && selection?.look && selection.words ? chosenQuery(selection.words) : undefined;
     if (!url && (reason || (proposed && "refused" in proposed))) return { chatReason: reason ? notSearched(reason, question) : proposed && "refused" in proposed ? proposed.refused : "" };
@@ -1082,7 +1106,7 @@ export class Bot {
     const chatId = message.chat.id;
     const replying = message.reply_to_message !== undefined;
     // A follow-up is about the answer replied to, or else the exchange just before it; never one further back.
-    const turns = await this.living.turns(chatId, this.now, message.message_id);
+    const turns = await this.exchanges(message);
     const basis = replying ? turns.find((turn) => turn.replyMessage === message.reply_to_message!.message_id) : turns.at(-1);
     // The subject was written by code when that exchange was a lookup, and is selected by Telegram's number for the exchange; the text of a reply is never read for one.
     const topic = basis?.subject ?? undefined;
@@ -1432,7 +1456,10 @@ export class Bot {
 
   // The scope of the conversation held now; another gateway leaves no run file behind.
   private holdScope(scope: string): void {
-    if (this.living.scope(scope)) this.runs?.removeAll();
+    if (this.living.scope(scope)) {
+      this.digestTurns.clear();
+      this.runs?.removeAll();
+    }
   }
 
   // The conversation a slow answer began in, or none when no model is set up to hold one.
@@ -1458,7 +1485,7 @@ export class Bot {
     // The answer to "Which briefing do you mean?" settles the question that was put, not a new one.
     const pick = typed && waiting && waiting.chatId === chatId && waiting.scope === scope ? pickOffered(this.stillOffered(waiting, scope), message.reply_to_message?.message_id, text) : undefined;
     const said = pick && waiting ? waiting.text : text;
-    const turns = await this.living.turns(chatId, now, message.message_id);
+    const turns = [...(await this.living.turns(chatId, now, message.message_id)), ...this.digestTurns.turns(scope, now, message.message_id)].sort((a, b) => a.userMessage - b.userMessage);
     const chosen = select(turns, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text: said, now, ...(pick ? { pick } : {}) });
     if ("ask" in chosen) {
       currentTrace()?.question();
@@ -1469,13 +1496,15 @@ export class Bot {
     const web = !this.searching ? "off" : refused || !typed || privateMessageReason(said) ? "refused" : "offered";
     // A yes or no that continues no conversation, with no question waiting for it, is not part of one; neither is what was forwarded or
     // composed by an inline bot: it is not their typing. Those are answered with the earlier turns written out, and added to nothing.
-    const kept = typed && !(chosen.turns.length === 0 && CONFIRMATION.test(said.trim())) && this.holds(guard, chatId);
+    // An exchange about a morning digest is never written to the living conversation: it is kept apart and carried only by a message about that digest.
+    const aboutDigest = chosen.picked?.kind === "digest" || chosen.target?.digest === true;
+    const kept = typed && !aboutDigest && !(chosen.turns.length === 0 && CONFIRMATION.test(said.trim())) && this.holds(guard, chatId);
     let reply: string;
     try {
       const model = this.model(spec, chatId);
       reply = kept
         ? (await livingTurn(this.living, model, guard, { chatId, messageId: message.message_id, snapshot: chosen.picked?.messageId ?? null, carried: render(chosen), text: said, now, web })).text
-        : await chatTurn(model, [render(chosen), earlierText(chosen.turns)].filter(Boolean).join("\n"), said, now, web);
+        : await chatTurn(model, this.stateless(chosen), said, now, web);
     } catch (err) {
       // Tuber tries no other model: the setting the owner chose is the only one asked (Auto Router picks inside its checked pool, by Cloudflare).
       return { text: `Model unavailable: ${errorText(err)}` };
@@ -1484,6 +1513,12 @@ export class Bot {
     return {
       text: reply,
       ...(kept ? { remember: (replyMessage: number) => this.living.sent(chatId, message.message_id, replyMessage, guard) } : {}),
+      ...(typed && aboutDigest && this.holds(guard, chatId)
+        ? {
+            remember: (replyMessage: number) =>
+              this.digestTurns.record(scope, now, { snapshot: chosen.picked?.messageId ?? chosen.target?.snapshot ?? null, userMessage: message.message_id, replyMessage, user: said, reply, at: now }),
+          }
+        : {}),
     };
   }
 
@@ -1561,6 +1596,7 @@ export class Bot {
   private async sweepMemory(): Promise<void> {
     try {
       await this.living.expire(this.now);
+      this.digestTurns.expire(this.now);
       this.deps.ledger.pruneSnapshots(this.now);
     } catch (err) {
       log(`could not expire the conversation: ${errorText(err)}`);

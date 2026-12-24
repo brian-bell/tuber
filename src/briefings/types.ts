@@ -13,7 +13,11 @@ export type SourceKind =
   | "ghsa"
   | "html"
   // A search the owner saved, its words in params.q: each run makes that one search and keeps the result pages that give their own date.
-  | "search";
+  | "search"
+  // A morning digest's own kinds (src/digest/sources.ts): addresses code maps to a JSON service and never opens as a page.
+  | "calendar"
+  | "forecast"
+  | "team";
 
 export interface SourceDef {
   // Short and unique within a briefing; what the log and the not-reached line call it.

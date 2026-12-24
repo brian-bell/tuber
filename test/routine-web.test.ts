@@ -35,7 +35,7 @@ import { fixture as last30Fixture } from "./sources.js";
 // with no saved sources whose prompt a public page would answer runs the web lookup at its time, and a 30-day prompt runs the
 // last30days engine, only when search is on or the engine is installed and never in a paid trial; the chooser sees only the
 // routine's prompt and the time; a run makes at most two searches and opens at most eight pages; routines together spend at most
-// 300 of the 900 searches in 30 days; a run that cannot search sends one line saying why; the reply cites only checked passages.
+// 350 of the 900 searches in 30 days; a run that cannot search sends one line saying why; the reply cites only checked passages.
 
 // 3:00 PM on Friday 2026-12-18 in New York, when the recorded Boston page is current.
 const FRIDAY = new Date("2026-12-18T20:00:00.000Z");
@@ -195,7 +195,7 @@ test("search off, a paid trial and a missing key each send one line saying why, 
   }
 });
 
-test("routines stop at 300 searches in 30 days while the month has room, and a full month stops them too", () => {
+test("routines stop at their share of the 900 searches in 30 days while the month has room, and a full month stops them too", () => {
   const store = ledger();
   const now = FRIDAY.getTime();
   // The ledger takes its limits as arguments, so a small month shows the same rule as the real one.
@@ -216,13 +216,14 @@ test("routines stop at 300 searches in 30 days while the month has room, and a f
 
 test("a routine that has spent its share sends one line and asks nothing", async () => {
   const w = world();
-  // The owner's stated share: 300 of the 900.
-  for (let n = 0; n < 300; n++) assert.equal(w.store.reserveRoutineSearch(FRIDAY.getTime() - 1000, 900, 300, WINDOW), true);
+  // The routines' share of the 900.
+  const share = RESEARCH_LIMITS.routineSearchesPerWindow;
+  for (let n = 0; n < share; n++) assert.equal(w.store.reserveRoutineSearch(FRIDAY.getTime() - 1000, RESEARCH_LIMITS.searchesPerWindow, share, WINDOW), true);
   await runIt(w);
   assert.equal(w.chat.sent.length, 1);
-  assert.match(w.chat.sent[0]!.text, /routines have used their 300 searches/);
+  assert.match(w.chat.sent[0]!.text, new RegExp(`routines have used their ${RESEARCH_LIMITS.routineSearchesPerWindow} searches`));
   assert.deepEqual([w.searched, w.chooser, w.opened], [[], [], []]);
-  assert.equal(w.store.routineSearchesUsed(FRIDAY.getTime(), WINDOW), 300);
+  assert.equal(w.store.routineSearchesUsed(FRIDAY.getTime(), WINDOW), share);
 });
 
 test("a routine's lookup makes two searches and opens at most eight pages, and the ledger counts exactly those searches", async () => {
@@ -695,9 +696,9 @@ test("an explicit lookup the run cannot make is said in one line, never answered
   assert.deepEqual(off.written, []);
 
   const spent = world({}, ask);
-  for (let n = 0; n < 300; n++) spent.store.reserveRoutineSearch(FRIDAY.getTime() - 1000, 900, 300, WINDOW);
+  for (let n = 0; n < RESEARCH_LIMITS.routineSearchesPerWindow; n++) spent.store.reserveRoutineSearch(FRIDAY.getTime() - 1000, RESEARCH_LIMITS.searchesPerWindow, RESEARCH_LIMITS.routineSearchesPerWindow, WINDOW);
   await runIt(spent);
-  assert.match(spent.chat.sent[0]!.text, /did not do: routines have used their 300 searches/);
+  assert.match(spent.chat.sent[0]!.text, new RegExp(`did not do: routines have used their ${RESEARCH_LIMITS.routineSearchesPerWindow} searches`));
   assert.deepEqual(spent.written, []);
 
   const down = world();

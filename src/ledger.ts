@@ -50,7 +50,8 @@ export interface BriefingSnapshot {
   provider: string;
   name: string;
   title: string;
-  kind: "briefing" | "list";
+  // A morning digest (src/digest) is recalled only when a message replies to it or names it.
+  kind: "briefing" | "list" | "digest";
   sentAt: string;
   // Every Telegram message the delivery was sent as; messageId is the first of them.
   ids?: number[];
@@ -85,6 +86,10 @@ export interface RepairRow {
   actions: number;
   tries: number;
 }
+
+// Where a digest keeps the Sports result of an unsent morning, so that a deleted routine takes it along.
+export const digestSportsKey = (name: string): string => `digest-sports:${name}`;
+export const digestSpentKey = (name: string): string => `digest-spent:${name}`;
 
 export class Ledger {
   private readonly db: DatabaseSync;
@@ -177,6 +182,10 @@ export class Ledger {
   setting(name: string): string | undefined {
     const row = this.db.prepare("SELECT value FROM settings WHERE name = ?").get(name);
     return row ? String(row.value) : undefined;
+  }
+
+  forgetSetting(name: string): void {
+    this.db.prepare("DELETE FROM settings WHERE name = ?").run(name);
   }
 
   setSetting(name: string, value: string): void {
@@ -593,6 +602,8 @@ export class Ledger {
   deleteBriefing(name: string): void {
     this.db.prepare("DELETE FROM briefings WHERE name = ?").run(name);
     this.db.prepare("DELETE FROM briefing_slots WHERE name = ?").run(name);
+    this.forgetSetting(digestSportsKey(name));
+    this.forgetSetting(digestSpentKey(name));
     this.db.prepare("DELETE FROM briefing_log WHERE name = ?").run(name);
     this.db.prepare("DELETE FROM briefing_snapshots WHERE name = ?").run(name);
   }
@@ -655,6 +666,8 @@ export class Ledger {
           .prepare("INSERT INTO settings (name, value) VALUES ('chat_epoch', '1') ON CONFLICT(name) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)")
           .run();
       }
+      // Exchanges about a digest are conversation words too (chat/digest-turns.ts).
+      this.db.prepare("DELETE FROM settings WHERE name = 'chat_digest_turns'").run();
       this.db.prepare("DELETE FROM settings WHERE name = 'chat_session'").run();
       this.db.prepare("INSERT INTO settings (name, value) VALUES ('chat_identity', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value").run(identity);
       this.db.exec("COMMIT");

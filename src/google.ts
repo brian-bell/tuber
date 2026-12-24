@@ -11,7 +11,10 @@ import { registerSecret } from "./log.js";
 export const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify";
 // Removing a video from a playlist needs more than the read-only scope.
 export const YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl";
-export const GOOGLE_SCOPES = [GMAIL_SCOPE, YOUTUBE_SCOPE];
+// The morning digest reads the owner's calendars and changes none: events and the calendar list, both read-only.
+export const CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events.readonly";
+export const CALENDAR_LIST_SCOPE = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
+export const GOOGLE_SCOPES = [GMAIL_SCOPE, YOUTUBE_SCOPE, CALENDAR_EVENTS_SCOPE, CALENDAR_LIST_SCOPE];
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -54,7 +57,7 @@ async function tokenRequest(form: Record<string, string>, send: typeof fetch): P
 }
 
 export class GoogleAuth {
-  private cached: { token: string; expires: number } | undefined;
+  private cached: { token: string; expires: number; scopes: string[] } | undefined;
 
   constructor(
     private readonly credentials: GoogleCredentials,
@@ -76,8 +79,14 @@ export class GoogleAuth {
     if (typeof body.access_token !== "string") throw new GoogleError(0, "Google sent no access token");
     registerSecret(body.access_token);
     // Renewed a minute early, so a token does not lapse on its way to Google.
-    this.cached = { token: body.access_token, expires: this.now() + (Number(body.expires_in ?? 0) - 60) * 1000 };
+    this.cached = { token: body.access_token, expires: this.now() + (Number(body.expires_in ?? 0) - 60) * 1000, scopes: String(body.scope ?? "").split(" ").filter(Boolean) };
     return body.access_token;
+  }
+
+  // The permissions the sign-in holds, as Google reports them with a fresh access token.
+  async grantedScopes(): Promise<string[]> {
+    await this.accessToken();
+    return this.cached?.scopes ?? [];
   }
 
   // A JSON call to a Google API as the signed-in owner.
@@ -186,7 +195,7 @@ export async function signIn(client: GoogleClient, io: SignInIo): Promise<string
     // Google lets the owner untick a permission on its consent page.
     const granted = String(body.scope ?? "").split(" ");
     if (!GOOGLE_SCOPES.every((scope) => granted.includes(scope))) {
-      throw new GoogleError(0, "not every permission was allowed; sign in again and allow both");
+      throw new GoogleError(0, "not every permission was allowed; sign in again and allow all of them");
     }
     if (typeof body.refresh_token !== "string") throw new GoogleError(0, "Google sent no refresh token");
     return body.refresh_token;

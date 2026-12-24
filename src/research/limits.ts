@@ -7,7 +7,8 @@ export const RESEARCH_LIMITS = {
   pagesAtOnce: 2,
   searchesPerWindow: 900,
   // The share of those that routines may spend together, so a scheduled run cannot use up what the owner's questions need.
-  routineSearchesPerWindow: 300,
+  // 350: the morning digest's 10 a morning (300 in 30 days) and a weekly routine's three saved searches on up to five Mondays (15) fit, with 35 to spare.
+  routineSearchesPerWindow: 350,
   windowMs: 30 * 86_400_000,
   // One lookup runs at a time, outside the chat queue, and is stopped after this.
   deadlineMs: 90_000,

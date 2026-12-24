@@ -6,9 +6,11 @@ import { GoogleAuth, signIn } from "../src/google.js";
 
 // Intent: the agent's spec, "Gmail API with gmail.modify ... your sign-in" and
 // "Remove INBOX and UNREAD", with one Google sign-in that also covers the
-// YouTube playlist (youtube.force-ssl).
+// YouTube playlist (youtube.force-ssl) and the morning digest's two read-only calendar permissions (calendar.events.readonly and
+// calendar.calendarlist.readonly).
 
-const SCOPES = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/youtube.force-ssl";
+const SCOPES =
+  "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/youtube.force-ssl https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 const client = { clientId: "123-abc.apps.googleusercontent.com", clientSecret: "GOCSPX-test-000000" };
 
 // Signs in as a browser on another computer does: by pasting the address it ended on.
@@ -50,7 +52,7 @@ test("sign-in asks for both permissions and returns the lasting token without sh
 test("a sign-in with a permission unticked is refused", async () => {
   const { token } = await pasted("https://www.googleapis.com/auth/gmail.modify");
 
-  await assert.rejects(token, /allow both/);
+  await assert.rejects(token, /allow all of them/);
 });
 
 // Intent: setup's own words, "Enter skips what you do not have": the sign-in step
