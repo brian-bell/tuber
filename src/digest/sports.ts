@@ -125,13 +125,20 @@ function namesWeekday(date: string, passage: string): boolean {
   return [...passage.matchAll(WEEKDAY_WORD)].some((m) => m[0].toLowerCase() === day);
 }
 
-// A statement stands only when the passages it cites name the game's day and the men's side, and it carries what it is for. What it is
-// for, a final's score or a game's Eastern start, must stand in a passage that names the day itself, by its date or its weekday: a date in
-// another passage may be when something was posted, and nhl.com writes each of its times as the UTC day, so without this a Tuesday night
-// recap's score cited beside a "Dec 23" video stamp reads as Wednesday's final, and Tuesday's start from a lineups page that names no day
-// reads as Wednesday's game.
-function tied(text: string, spans: { text: string }[], ask: Ask): boolean {
-  const cited = spans.map((span) => span.text).join("\n");
+// Cited passages are read with the titles of their pages because an ESPN preview names its game's date only in its title, "Thunder vs.
+// Timberwolves (Dec 25, 2026) Pregame - ESPN", which the reader is shown in the page's header but cannot cite, while its game strip gives
+// the start's UTC day and its start line only the weekday.
+function withTitles(spans: { page: number; text: string }[], title: (page: number) => string): string {
+  return [...spans.map((span) => span.text), ...[...new Set(spans.map((span) => span.page))].map(title)].join("\n");
+}
+
+// A statement stands only when the passages it cites, with their pages' titles, name the game's day, the team and the men's side, and it
+// carries what it is for. What it is for, a final's score or a game's Eastern start, must stand in a passage that names the day itself, by
+// its date or its weekday: a date in another passage may be when something was posted, and nhl.com writes each of its times as the UTC day,
+// so without this a Tuesday night recap's score cited beside a "Dec 23" video stamp reads as Wednesday's final, and Tuesday's start from a
+// lineups page that names no day reads as Wednesday's game.
+function tied(text: string, spans: { page: number; text: string }[], ask: Ask, title: (page: number) => string): boolean {
+  const cited = withTitles(spans, title);
   if (!namesDay(ask.date, cited) || OTHER_SIDE.test(cited) || !namesTeam(cited, ask) || !mark(ask).test(text)) return false;
   const given = marks(ask, text);
   return spans.some((span) => marks(ask, span.text).some((one) => given.includes(one)) && (namesDay(ask.date, span.text) || namesWeekday(ask.date, span.text)));
@@ -139,11 +146,12 @@ function tied(text: string, spans: { text: string }[], ask: Ask): boolean {
 
 // A statement code could not keep leaves the game unconfirmed only when it still points at this team's game on the day asked about. On a
 // day a team is off, a reader asked about that day tends to answer with the nearest game on another, and that is no game found. The day
-// may stand anywhere on a cited page, because a reader often cites a recap's score without the separate line that dates it.
-function pointsAtGame(spans: string[], ask: Ask, evidence: Evidence): boolean {
+// may stand anywhere on a cited page, its title included, because a reader often cites a recap's score without the separate line that
+// dates it.
+function pointsAtGame(spans: string[], ask: Ask, evidence: Evidence, title: (page: number) => string): boolean {
   const cited = spans.map((id) => evidence.spans.get(id.trim())).filter((span) => span !== undefined);
-  const text = cited.map((span) => span.text).join("\n");
-  const page = (n: number) => [...evidence.spans.values()].filter((span) => span.page === n).map((span) => span.text).join("\n");
+  const text = withTitles(cited, title);
+  const page = (n: number) => [title(n), ...[...evidence.spans.values()].filter((span) => span.page === n).map((span) => span.text)].join("\n");
   return namesTeam(text, ask) && !OTHER_SIDE.test(text) && mark(ask).test(text) && cited.some((span) => namesDay(ask.date, page(span.page)));
 }
 
@@ -244,13 +252,14 @@ async function lookup(web: SportsWeb, ask: Ask, signal: AbortSignal): Promise<Ou
   try {
     const raw = parseReaderOutput(await web.read(evidence.text, signal));
     const cited = (spans: string[]) => spans.map((id) => evidence.spans.get(id.trim())).filter((span) => span !== undefined);
-    const standing = raw.claims.filter((claim) => tied(claim.text, cited(claim.spans), ask)).flatMap((claim) => {
+    const title = (n: number) => opened[n - 1]?.title ?? "";
+    const standing = raw.claims.filter((claim) => tied(claim.text, cited(claim.spans), ask, title)).flatMap((claim) => {
       if (ask.kind !== "game") return [claim];
       const text = channelChecked(claim.text, claim.spans.map((id) => ({ id: id.trim(), text: evidence.spans.get(id.trim())?.text ?? "" })), ask, [...evidence.spans].map(([id, span]) => ({ id, text: span.text })));
       return text ? [{ ...claim, text }] : [];
     });
     const kept = verifyReading({ claims: standing, conflicts: [] }, evidence).claims.slice(0, 2);
-    if (kept.length === 0 && raw.claims.some((claim) => pointsAtGame(claim.spans, ask, evidence))) return "unconfirmed";
+    if (kept.length === 0 && raw.claims.some((claim) => pointsAtGame(claim.spans, ask, evidence, title))) return "unconfirmed";
     return { lines: kept.map((claim) => ({ text: claim.text, urls: claim.pages.map((n) => publicPage(opened[n - 1]!.url)) })) };
   } catch (err) {
     if (signal.aborted) return "unconfirmed";
