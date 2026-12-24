@@ -4,6 +4,7 @@ import { Bot } from "../src/bot.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
 import { checkKey } from "../src/model/checks.js";
+import { makeModel } from "../src/model/make.js";
 import { parseSpec } from "../src/model/providers.js";
 import { FakeCalendar, FakeChat, config, ledger, Library, OWNER } from "./fakes.js";
 import { calls, says, StandInModel, type Asked } from "./models.js";
@@ -24,7 +25,8 @@ const LISTS: Record<string, string> = {
   "soccer/eng.1": F("espn-soccer-eng.1.json"),
 };
 
-export function world(finder: (message: string, asked: Asked) => object | string, tools: (prompt: Asked["prompt"]) => [string, object] | undefined, extra?: (url: URL) => Response | undefined) {
+// `live` swaps the stand-in model for a real one through the gateway named by `env`, with a ledger and chat of this world's own: test/live/topic-only.ts.
+export function world(finder: (message: string, asked: Asked) => object | string, tools: (prompt: Asked["prompt"]) => [string, object] | undefined, extra?: (url: URL) => Response | undefined, live?: { env: Record<string, string>; spec: string }) {
   const requested: string[] = [];
   const web: typeof fetch = async (input) => {
     const url = new URL(String(input));
@@ -58,8 +60,9 @@ export function world(finder: (message: string, asked: Asked) => object | string
   google.hold("holidays@group.v.calendar.google.com", "Holidays in United States");
   const chat = new FakeChat();
   const store = ledger();
-  const settings = config();
-  store.recordCheck("anthropic/claude-opus-5.5", checkKey(settings, parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
+  const settings = config(live?.env);
+  const liveSpec = live ? parseSpec(live.spec)! : undefined;
+  store.recordCheck(liveSpec?.id ?? "anthropic/claude-opus-5.5", checkKey(settings, liveSpec ?? parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
   const library = new Library();
   const bot = new Bot({
     config: settings,
@@ -69,7 +72,7 @@ export function world(finder: (message: string, asked: Asked) => object | string
     gate: new DeleteGate(library, store, settings.readingLiteUrl),
     ledger: store,
     ownerId: OWNER,
-    modelFor: () => ({ model, reasoning: "low" }),
+    modelFor: (spec) => (liveSpec ? makeModel(settings, store, spec) : { model, reasoning: "low" }),
     web: { fetch: web, resolve: async () => ["93.184.216.34"] },
     last30: { google },
     now: () => THURSDAY,
@@ -85,5 +88,27 @@ export function world(finder: (message: string, asked: Asked) => object | string
     return chat.texts.at(-1)!;
   };
   return { say, forwarded, store, requested, finderAsked, google, chat, bot };
+}
+
+
+const json = (body: string) => new Response(body, { headers: { "content-type": "application/json" } });
+const NOT_A_FEED = fixture("article-wikipedia-tittle.html");
+
+// What the recorded services answer, and what a name the services do not know answers.
+export function briefingServices(url: URL): Response | undefined {
+  if (url.host === "api.github.com" && url.pathname === "/repos/vllm-project/vllm/releases") return json(F("github-releases-vllm.json"));
+  // A release list whose entries are real but carry no date, and a feed the same: they answer, and are still refused.
+  if (url.host === "api.github.com" && url.pathname === "/repos/undated/releases-project/releases") return json(JSON.stringify([{ tag_name: "v1.0.0", name: "v1.0.0", html_url: "https://github.com/undated/releases-project/releases/tag/v1.0.0", prerelease: false, draft: false }]));
+  if (url.host === "api.github.com" && url.pathname.startsWith("/repos/")) return new Response("Not Found", { status: 404 });
+  if (url.host === "api.github.com" && url.pathname === "/advisories") return json(url.searchParams.get("affects") === "transformers" ? F("github-advisories-transformers.json") : "[]");
+  // OSV knows every package asked about; the routine reads GitHub's endpoint alone, so OSV's word is not evidence for it.
+  if (url.host === "api.osv.dev") return json(JSON.stringify({ vulns: [{ id: "OSV-2026-1", summary: "A recorded advisory", published: "2026-12-01T00:00:00Z" }] }));
+  if (url.host === "undated.example.net") return new Response('<?xml version="1.0"?><rss version="2.0"><channel><title>Undated</title><item><title>A post</title><link>https://undated.example.net/post</link><description>No date.</description></item></channel></rss>', { headers: { "content-type": "application/rss+xml" } });
+  if (url.host === "redirects.example.net") return new Response(null, { status: 302, headers: { location: "https://192.168.1.5/feed.xml" } });
+  if (url.host === "quoted.example.net") return new Response(F("feed-simonwillison.xml").replace("<title>Simon Willison's Weblog</title>", "<title>Simon &quot;Willison&#39;s&quot; Weblog &amp; Notes</title>"), { headers: { "content-type": "application/atom+xml" } });
+  if (url.host === "simonwillison.net") return new Response(F("feed-simonwillison.xml"), { headers: { "content-type": "application/atom+xml" } });
+  if (url.host === "export.arxiv.org") return new Response(F("arxiv-rag.xml"), { headers: { "content-type": "application/atom+xml" } });
+  if (url.host === "example.org") return new Response(NOT_A_FEED, { headers: { "content-type": "text/html" } });
+  return undefined;
 }
 

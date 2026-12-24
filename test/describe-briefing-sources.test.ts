@@ -4,8 +4,7 @@ import { newBriefing } from "../src/briefings/edit.js";
 import { parseWanted } from "../src/briefings/finder.js";
 import { findBriefing, MOST_SEARCHES } from "../src/briefings/find-briefing.js";
 import { readSource, SourceError } from "../src/briefings/readers.js";
-import { F, THURSDAY, world } from "./finder-world.js";
-import { fixture } from "./sources.js";
+import { briefingServices as services, F, THURSDAY, world } from "./finder-world.js";
 
 // Intent: the approved plan for describing a briefing's sources in Telegram (TUBE-183, piece describe-briefing-sources), from the owner's words:
 // "i shouldn't have to provide sources. i want to describe what i want and have tuber and the model determine how to get it." Its terms: the
@@ -24,27 +23,6 @@ const WANTED = {
   arxiv: ["retrieval augmented generation"],
   searches: ["LLM inference serving news"],
 };
-
-const json = (body: string) => new Response(body, { headers: { "content-type": "application/json" } });
-const NOT_A_FEED = fixture("article-wikipedia-tittle.html");
-
-// What the recorded services answer, and what a name the services do not know answers.
-function services(url: URL): Response | undefined {
-  if (url.host === "api.github.com" && url.pathname === "/repos/vllm-project/vllm/releases") return json(F("github-releases-vllm.json"));
-  // A release list whose entries are real but carry no date, and a feed the same: they answer, and are still refused.
-  if (url.host === "api.github.com" && url.pathname === "/repos/undated/releases-project/releases") return json(JSON.stringify([{ tag_name: "v1.0.0", name: "v1.0.0", html_url: "https://github.com/undated/releases-project/releases/tag/v1.0.0", prerelease: false, draft: false }]));
-  if (url.host === "api.github.com" && url.pathname.startsWith("/repos/")) return new Response("Not Found", { status: 404 });
-  if (url.host === "api.github.com" && url.pathname === "/advisories") return json(url.searchParams.get("affects") === "transformers" ? F("github-advisories-transformers.json") : "[]");
-  // OSV knows every package asked about; the routine reads GitHub's endpoint alone, so OSV's word is not evidence for it.
-  if (url.host === "api.osv.dev") return json(JSON.stringify({ vulns: [{ id: "OSV-2026-1", summary: "A recorded advisory", published: "2026-12-01T00:00:00Z" }] }));
-  if (url.host === "undated.example.net") return new Response('<?xml version="1.0"?><rss version="2.0"><channel><title>Undated</title><item><title>A post</title><link>https://undated.example.net/post</link><description>No date.</description></item></channel></rss>', { headers: { "content-type": "application/rss+xml" } });
-  if (url.host === "redirects.example.net") return new Response(null, { status: 302, headers: { location: "https://192.168.1.5/feed.xml" } });
-  if (url.host === "quoted.example.net") return new Response(F("feed-simonwillison.xml").replace("<title>Simon Willison's Weblog</title>", "<title>Simon &quot;Willison&#39;s&quot; Weblog &amp; Notes</title>"), { headers: { "content-type": "application/atom+xml" } });
-  if (url.host === "simonwillison.net") return new Response(F("feed-simonwillison.xml"), { headers: { "content-type": "application/atom+xml" } });
-  if (url.host === "export.arxiv.org") return new Response(F("arxiv-rag.xml"), { headers: { "content-type": "application/atom+xml" } });
-  if (url.host === "example.org") return new Response(NOT_A_FEED, { headers: { "content-type": "text/html" } });
-  return undefined;
-}
 
 const addLlm = (): [string, object] => ["propose_routine_change", { action: "add_routine", name: "llm", title: "LLM engineering", days: ["mon"], time: "8am", prompt: "A weekly briefing on LLM engineering: new releases, advisories, posts and papers.", reads: "inference server releases, transformers advisories, a blog, RAG papers, LLM serving news" }];
 const llm = (w: ReturnType<typeof world>) => w.store.briefings().find((def) => def.name === "llm");
