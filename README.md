@@ -125,8 +125,31 @@ feeds that replace it are used.
 
 A routine whose sources are all of the digest's three kinds sends a morning digest instead of a briefing: one plain
 message, every time it goes out (weekends and light days included), with **Calendar**, **Weather** and **Sports**
-in that order, no links and no list of sources. You paste each source as an address and Tuber maps it to a service or
-a team name; none is opened as a page, and a routine cannot mix these with feed or page sources.
+in that order, no links and no list of sources. You describe what to read in your own words and never type an address:
+Tuber finds each calendar, place and team and asks once, listing them by name, before it saves them. An address you paste
+still works, and Tuber maps it to a service or a team name; none is opened as a page, and a routine cannot mix these with
+feed or page sources.
+
+### Describing a digest in words
+
+Say what you want, for example "Every morning at 6:30 send me a digest with my calendar and the Family calendar, the weather
+for Cranberry Township PA, and how the Steelers and Chelsea did", or later "use Wexford for the weather in the morning
+routine", "follow the Pirates in my morning digest" or "remove the Pirates from the morning routine". A model with no tools,
+the source finder, reads only your typed message (or, for `find_sources`, the routine's saved prompt) and the time, and names
+the calendars, at most one place with its state, and the teams with their leagues; what it cannot read it lists as not read.
+Code then finds each one and writes every address:
+
+- **Calendars** are matched in your own Google calendar list by "my calendar" (your primary one), an exact id or an exact title, ignoring case. No model sees a
+  calendar's title; when none matches, the reply lists your calendar titles.
+- **The place** is found through [Open-Meteo's geocoding](https://open-meteo.com/en/docs/geocoding-api) in the United States, in the state you named, the most populous
+  first, and must have a National Weather Service forecast. Place data is from [GeoNames](https://www.geonames.org/), licensed
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Open-Meteo is asked only when you set up or change a place, never when a routine runs.
+- **Teams** are matched in ESPN's team lists for the NFL, NBA, NHL, MLB and the Premier League, La Liga, Bundesliga, Serie A, Ligue 1 and MLS, by display name, short name, name, location and name, or abbreviation. A college or other team is not followed, and the reply says so.
+
+One question lists what was found by name (your own calendar, the place with its county and state, each team with its league), what
+the Sports part costs in searches, what was not read, and the whole prompt, with no address. Your typed yes saves it; a found place
+replaces the digest's forecast, a unique part of a name removes a source, `find_sources` adds only what the saved prompt names and the routine lacks,
+and changing the prompt changes only the prompt. Setting up spends no search. `/routine show` lists a digest's sources by name and kind.
 
 | Source | Address | Read from |
 | --- | --- | --- |
@@ -157,9 +180,9 @@ a team name; none is opened as a page, and a routine cannot mix these with feed 
 
 A part that cannot be read says so in one line and the rest goes out. Without the calendar permission the Calendar part
 says to sign in to Google again with setup. The log, the status record and the reply index keep how many events there
-were, never their titles, and a digest joins chat context only when you reply to it or name it. Ask in chat to add a routine with
-the addresses as its sources (it is made after your typed yes), then `/routine run morning` to see it, or add a source
-later with `/routine source add morning <address>`.
+were, never their titles, and a digest joins chat context only when you reply to it or name it. Ask in chat to add a routine by
+describing what it reads (it is made after your typed yes), then `/routine run morning` to see it, or add a source
+later with `/routine source add morning <address>` or in words.
 
 On the machine (the first two send to the chat; `--print` sends nothing):
 
@@ -204,7 +227,7 @@ model is told which routine you mean, and nothing it said.
 
 A source is saved only when it is an https feed or a GitHub project on a public
 host (loopback, private and link-local addresses are refused, redirects included)
-and it answers with dated items. A routine added in words has no sources until you add one.
+and it answers with dated items. A feed or page routine added in words has no sources until you add one; a morning digest is described in words instead, as above.
 
 A Brave search address, such as `https://search.brave.com/search?q=LLM+evaluation+methodology`, is saved as
 its words, which get the same checks as a typed question's search words: no link, email, id, key or long
@@ -1012,7 +1035,7 @@ Setup with `--trial` limits what trying the agent out can spend on model
 requests. It does not put a ceiling on a whole run.
 
 - Each model request is counted before it is sent, and one that could take the
-  count past 1.25 US dollars is not sent. Only the catalog ids
+  count past 1.50 US dollars is not sent. Only the catalog ids
   `anthropic/claude-opus-5.5` and `google/gemini-3.8-flash` have a price, so other
   models are refused; each price includes Cloudflare's 5 percent fee. The Claude count is the most
   a request can cost. The Gemini count is not: that model has been reported to

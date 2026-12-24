@@ -6,7 +6,7 @@ import type { Ledger } from "./ledger.js";
 // it: reading-lite caps that by the day, with no total over days.
 
 // Microdollars.
-export const TRIAL_LIMIT = 1_250_000;
+export const TRIAL_LIMIT = 1_500_000;
 // Dollars per million tokens, in and out. A model missing here is not sent to.
 const PRICES: Record<string, [number, number]> = {
   // A tenth over the list price, which also covers Cloudflare's 5 percent fee on credits.

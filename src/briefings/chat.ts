@@ -19,9 +19,14 @@ import {
   parseTime,
   preview,
   probedSource,
+  sameSource,
+  searchNote,
   when,
+  withIds,
   type Change,
 } from "./edit.js";
+import { describeFound, type Described } from "../digest/find.js";
+import { nothingWanted, type Wanted } from "./finder.js";
 import { ChangeGate } from "./gate.js";
 import {
   advisoriesForModel,
@@ -36,7 +41,7 @@ import {
   type LookupDeps,
 } from "./lookup.js";
 import { ProbeError, resolveAll, type ProbeDeps } from "./probe.js";
-import { SEARCH_PAGES, type ReadDeps } from "./readers.js";
+import { type ReadDeps } from "./readers.js";
 import { errorText } from "../log.js";
 import { runNow, type BriefDeps } from "./run.js";
 import type { CalendarReader } from "../digest/calendar.js";
@@ -79,7 +84,7 @@ export interface ChatBriefingDeps {
 
 // What the tool route's model may name; code does the rest.
 export interface Proposal {
-  action: "set_time" | "turn_on" | "turn_off" | "add_source" | "remove_source" | "set_prompt" | "remove" | "add_routine";
+  action: "set_time" | "turn_on" | "turn_off" | "add_source" | "remove_source" | "set_prompt" | "remove" | "add_routine" | "find_sources";
   name: string;
   days?: string[] | undefined;
   time?: string | undefined;
@@ -90,6 +95,14 @@ export interface Proposal {
   prompt?: string | undefined;
   title?: string | undefined;
   source_urls?: string[] | undefined;
+  // What to read, in the owner's words: calendars, a place for the weather, teams. Code finds each one; the model writes no address.
+  reads?: string | undefined;
+}
+
+// What a proposal may use beyond the model's own fields: the owner's typed message and the source finder, a tool-free call that reads it.
+export interface ProposeContext {
+  text?: string | undefined;
+  find?: ((message: string, now: Date) => Promise<Wanted>) | undefined;
 }
 
 export const NOT_TYPED = "A routine changes or runs only from words you type yourself, not from a forwarded or inline-bot message.";
@@ -143,7 +156,8 @@ export class BriefingChat {
       `${def.title} (${def.name}): ${def.enabled ? "on" : "off"}, ${when(def)}`,
       `Prompt: ${def.prompt}`,
       isDigest(def) ? `A morning digest: one message every time it goes out, even on a light day, with Calendar, Weather and Sports in that order, no links and no list of sources. Its sources (${def.sources.length}), which code reads through their services and never opens as pages:` : def.sources.length ? `Sources (${def.sources.length}):` : "No sources: it writes from its prompt alone, with nothing checked against a source. If its prompt asks about something a public page would answer, or for the last 30 days, a run looks it up on the web or researches the last 30 days instead (at most 2 searches and 8 pages, from a share of the monthly searches), and says in one line when it cannot.",
-      ...def.sources.map((source) => `• ${source.id}: ${source.label}${source.official ? "" : " (community)"}, ${source.url}`),
+      // A digest's sources are listed by name and kind; the id stays for removing one.
+      ...def.sources.map((source) => (isDigest(def) ? `• ${source.id}: ${source.params?.primary ? "your own calendar" : source.label} (${source.kind === "forecast" ? "weather" : source.kind === "team" ? `team, ${source.params?.competition ?? source.params?.league ?? ""}` : source.kind})` : `• ${source.id}: ${source.label}${source.official ? "" : " (community)"}, ${source.url}`)),
     ].join("\n");
   }
 
@@ -238,7 +252,7 @@ export class BriefingChat {
 
   // What the tool route's model asked for in plain words becomes a question; nothing is
   // changed until the owner says yes.
-  async propose(input: Proposal, typed: boolean): Promise<string> {
+  async propose(input: Proposal, typed: boolean, context: ProposeContext = {}): Promise<string> {
     if (!typed) throw new ChangeError(NOT_TYPED);
     const name = input.name.trim().toLowerCase();
     switch (input.action) {
@@ -257,7 +271,8 @@ export class BriefingChat {
         return await this.askAbout({ kind: "enabled", name: this.def(name).name, enabled: input.action === "turn_on" });
       case "add_source": {
         const def = this.def(name);
-        if (!input.source_url) throw new ChangeError("Give the address of the source to add.");
+        if (!input.source_url && input.reads?.trim()) return await this.askToFind(def, await this.findIn(context, context.text ?? input.reads), true);
+        if (!input.source_url) throw new ChangeError("Say what to add: a calendar, a place for the weather or a team.");
         const { source, note } = await probedSource(input.source_url, undefined, this.probe, this.deps.now(), def);
         return await this.askAbout({ kind: "add_source", name: def.name, source }, note);
       }
@@ -266,6 +281,10 @@ export class BriefingChat {
         const wanted = input.source_id ?? input.source_url;
         if (!wanted) throw new ChangeError(`Say which source to remove. The ${def.title} sources are ${def.sources.map((source) => source.id).join(", ")}.`);
         return await this.askAbout({ kind: "remove_source", name: def.name, id: sourceIdOf(def, wanted) });
+      }
+      case "find_sources": {
+        const def = this.def(name);
+        return await this.askToFind(def, await this.findIn(context, def.prompt), false);
       }
       case "set_prompt":
         return await this.askAbout({ kind: "prompt", name: this.def(name).name, prompt: input.prompt ?? "" });
@@ -285,10 +304,45 @@ export class BriefingChat {
           const { source } = await probedSource(address, undefined, this.probe, this.deps.now(), { sources });
           sources.push(source);
         }
+        // The owner's own words, not the model's copy of them, say what to read.
+        const described = input.reads?.trim() ? await this.describe(await this.findIn(context, context.text ?? input.reads)) : undefined;
+        if (described) sources.push(...withIds(described.sources.filter((found) => !sources.some((have) => sameSource(have, found))), { sources }));
         const def = newBriefing({ name, title: input.title, days, time, ...(date ? { date } : {}), prompt: input.prompt, sources, today: etParts(this.deps.now()).date });
-        return await this.askAbout({ kind: "add", def });
+        return await this.askAbout({ kind: "add", def, ...(described ? { notRead: described.notRead, otherPlaces: described.otherPlaces } : {}) }, described && described.sources.length === 0 && sources.length === 0 ? "Nothing to read was found, so it is added with no sources and writes from its prompt alone." : undefined);
       }
     }
+  }
+
+
+  // The source finder's answer for these words: the model names, and code finds each one and writes every address.
+  private async findIn(context: ProposeContext, message: string): Promise<Wanted> {
+    if (!context.find) throw new ChangeError("I cannot work out what to read from words just now. Give the address instead.");
+    try {
+      return await context.find(message, this.deps.now());
+    } catch {
+      throw new ChangeError("I could not work out what to read from those words in time. Ask again, or say which calendars, place and teams you mean.");
+    }
+  }
+
+  private describe(wanted: Wanted): Promise<Described> {
+    return describeFound(wanted, { google: this.deps.google?.(), fetch: this.deps.fetch });
+  }
+
+  // Sources found for an existing routine become one question. `replace` lets a found place replace the forecast; find_sources adds what is missing
+  // and removes nothing, so it leaves a forecast the routine already has.
+  private async askToFind(def: BriefingDef, wanted: Wanted, replace: boolean): Promise<string> {
+    if (nothingWanted(wanted) && wanted.unread.length === 0) throw new ChangeError("Those words name no calendar, place or team to read.");
+    const found = await this.describe(wanted);
+    const notRead = [...found.notRead];
+    const add = found.sources.filter((source) => {
+      if (def.sources.some((have) => sameSource(have, source))) return false;
+      if (!replace && source.kind === "forecast" && def.sources.some((have) => have.kind === "forecast")) {
+        notRead.push(`${source.label} (it already reads the forecast for ${def.sources.find((have) => have.kind === "forecast")!.label}; ask to use that place to change it)`);
+        return false;
+      }
+      return true;
+    });
+    return await this.askAbout({ kind: "find_sources", name: def.name, add, notRead, otherPlaces: found.otherPlaces });
   }
 
   // --- running --------------------------------------------------------------
@@ -393,17 +447,14 @@ export class BriefingChat {
 
 function sourceIdOf(def: BriefingDef, wanted: string): string {
   const key = wanted.trim().toLowerCase();
-  const found = def.sources.find((source) => source.id === key || source.label.toLowerCase() === key || source.url.toLowerCase() === key);
-  if (!found) throw new ChangeError(`The ${def.title} briefing has no source ${wanted}. Its sources are ${def.sources.map((source) => source.id).join(", ")}.`);
+  const exact = def.sources.find((source) => source.id === key || source.label.toLowerCase() === key || source.url.toLowerCase() === key);
+  // "the Pirates" names the one source whose name has those words in it.
+  const part = key.replace(/^the\s+/, "");
+  const partial = part ? def.sources.filter((source) => [source.label, source.params?.name, source.params?.full].some((name) => name?.toLowerCase().includes(part))) : [];
+  if (!exact && partial.length > 1) throw new ChangeError(`More than one source of the ${def.title} routine has "${wanted}" in its name: ${partial.map((source) => source.label).join(", ")}. Say which.`);
+  const found = exact ?? partial[0];
+  if (!found) throw new ChangeError(`The ${def.title} briefing has no source ${wanted}. Its sources are ${def.sources.map((source) => source.label).join(", ")}.`);
   return found.id;
-}
-
-// What a run of a routine with saved searches spends, said before the owner's yes.
-function searchNote(def: BriefingDef): string {
-  const teams = Math.min(def.sources.filter((source) => source.kind === "team").length, 5);
-  if (teams) return ` Its ${teams} team${teams === 1 ? "" : "s"} spend ${teams * 2} of the routines' searches and open up to ${teams * 4} public pages.`;
-  const count = def.sources.filter((source) => source.kind === "search").length;
-  return count ? ` Its ${count} saved search${count === 1 ? "" : "es"} spend${count === 1 ? "s" : ""} ${count} of the routines' searches and open${count === 1 ? "s" : ""} up to ${count * SEARCH_PAGES} public pages.` : "";
 }
 
 export type BriefCommand =

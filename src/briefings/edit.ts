@@ -6,7 +6,8 @@ import type { Ledger } from "../ledger.js";
 import { probeSource, ProbeError, type ProbeDeps } from "./probe.js";
 import { addDays, etParts, WEEKDAYS, weekdayOf } from "./time.js";
 import type { BriefingDef, SourceDef } from "./types.js";
-import { DigestSourceError, isDigest, mixesKinds, parseDigestAddress, probeDigest } from "../digest/sources.js";
+import { SEARCH_PAGES } from "./readers.js";
+import { DigestSourceError, isDigest, isDigestKind, mixesKinds, parseDigestAddress, probeDigest } from "../digest/sources.js";
 
 export class ChangeError extends Error {}
 
@@ -18,7 +19,9 @@ export type Change =
   | { kind: "remove_source"; name: string; id: string }
   | { kind: "prompt"; name: string; prompt: string }
   | { kind: "remove"; name: string }
-  | { kind: "add"; def: BriefingDef };
+  // What the owner's words named, found by code: sources added in one yes, a found place replacing the digest's forecast. `notRead` is what could not be found.
+  | { kind: "find_sources"; name: string; add: SourceDef[]; notRead: string[]; otherPlaces?: string[] }
+  | { kind: "add"; def: BriefingDef; notRead?: string[]; otherPlaces?: string[] };
 
 // About what one typed Telegram message can carry after "/routine prompt <name>", since Telegram cuts a message at 4,096 characters.
 export const MAX_PROMPT = 4_000;
@@ -140,6 +143,55 @@ export interface Preview {
   title: string;
 }
 
+
+// A digest's sources by part, by name and never by address: "your own calendar" for the owner's primary calendar, a place with its county and
+// state, a team with its league.
+export function digestParts(sources: SourceDef[]): string {
+  const of = (kind: string) => sources.filter((source) => source.kind === kind);
+  const calendars = of("calendar").map((source) => (source.params?.primary ? "your own calendar" : source.label));
+  const teams = of("team").map((source) => `${source.label} (${source.params?.competition ?? (source.params?.league ?? "").toUpperCase()})`);
+  return [
+    `Calendars: ${calendars.join(", ") || "none"}`,
+    `Weather: ${of("forecast").map((source) => source.label).join("; ") || "none"}`,
+    `Teams: ${teams.join(", ") || "none"}`,
+  ].join("\n");
+}
+
+// What a run of a routine with saved searches spends, said before the owner's yes.
+export function searchNote(def: Pick<BriefingDef, "sources">): string {
+  const all = def.sources.filter((source) => source.kind === "team").length;
+  const teams = Math.min(all, 5);
+  if (teams) return ` Its ${teams} team${teams === 1 ? "" : "s"} spend ${teams * 2} of the routines' searches and open up to ${teams * 4} public pages.${all > teams ? ` Only the first five of its ${all} teams are read.` : ""}`;
+  const count = def.sources.filter((source) => source.kind === "search").length;
+  return count ? ` Its ${count} saved search${count === 1 ? "" : "es"} spend${count === 1 ? "s" : ""} ${count} of the routines' searches and open${count === 1 ? "s" : ""} up to ${count * SEARCH_PAGES} public pages.` : "";
+}
+
+const notReadLine = (notRead: string[] | undefined, otherPlaces: string[] | undefined): string =>
+  [...(notRead?.length ? [`Not read: ${notRead.join("; ")}.`] : []), ...(otherPlaces?.length ? [`Other places with that name: ${otherPlaces.join("; ")}.`] : [])].join("\n");
+
+// The ids a found source is saved under, made one after another so two never share one.
+export function withIds(sources: SourceDef[], existing: Pick<BriefingDef, "sources">): SourceDef[] {
+  const made: SourceDef[] = [];
+  for (const source of sources) made.push({ ...source, id: sourceId({ sources: [...existing.sources, ...made] }, source.label) });
+  return made;
+}
+
+// The same thing already read: a calendar by its id, a place by its point, a team by its ESPN id.
+export function sameSource(a: SourceDef, b: SourceDef): boolean {
+  if (a.kind !== b.kind) return false;
+  const [p, q] = [a.params ?? {}, b.params ?? {}];
+  if (a.kind === "calendar") return p.calendarId === q.calendarId;
+  if (a.kind === "forecast") return p.lat === q.lat && p.lon === q.lon;
+  if (a.kind === "team") return p.league === q.league && p.espn === q.espn;
+  return a.url === b.url;
+}
+
+// What a found set of sources leaves the routine reading: a found place replaces the forecast, and what is already read is not added again.
+function afterFinding(sources: SourceDef[], add: SourceDef[]): SourceDef[] {
+  const kept = add.some((source) => source.kind === "forecast") ? sources.filter((source) => source.kind !== "forecast") : sources;
+  return [...kept, ...add.filter((source, at) => !kept.some((have) => sameSource(have, source)) && add.findIndex((other) => sameSource(other, source)) === at)];
+}
+
 function sourceLine(source: SourceDef): string {
   return `${source.label} (${source.url})`;
 }
@@ -182,6 +234,20 @@ export function preview(ledger: Ledger, change: Change, now: Date): Preview {
         after: `${def.sources.length + 1} sources, adding ${sourceLine(change.source)}`,
       };
     }
+    case "find_sources": {
+      const def = find(ledger, change.name);
+      if (mixesKinds([...afterFinding([], change.add), ...def.sources])) throw new ChangeError(MIXED);
+      const after = afterFinding(def.sources, change.add);
+      if (after.length > MAX_SOURCES) throw new ChangeError(`The ${def.title} routine would have more than ${MAX_SOURCES} sources.`);
+      if (change.add.length === 0) throw new ChangeError(`${notReadLine(change.notRead, change.otherPlaces) || "Nothing was found to add."} The ${def.title} routine already reads everything found.`);
+      const note = searchNote({ sources: after });
+      return {
+        change,
+        title: `Change what the ${def.title} routine reads?`,
+        before: def.sources.length ? digestParts(def.sources) : "no sources",
+        after: [digestParts(after), ...(note ? [`Sports:${note}`] : []), ...(notReadLine(change.notRead, change.otherPlaces) ? [notReadLine(change.notRead, change.otherPlaces)] : [])].join("\n"),
+      };
+    }
     case "remove_source": {
       const def = find(ledger, change.name);
       const source = def.sources.find((entry) => entry.id === change.id);
@@ -189,7 +255,7 @@ export function preview(ledger: Ledger, change: Change, now: Date): Preview {
       return {
         change,
         title: `Remove a source from the ${def.title} routine?`,
-        before: `${def.sources.length} sources, including ${sourceLine(source)}`,
+        before: `${def.sources.length} sources, including ${isDigestKind(source.kind) ? source.label : sourceLine(source)}`,
         after: `${def.sources.length - 1} sources`,
       };
     }
@@ -221,12 +287,12 @@ export function preview(ledger: Ledger, change: Change, now: Date): Preview {
       if (prompt.length > MAX_PROMPT) throw new ChangeError(`Keep the prompt to ${MAX_PROMPT.toLocaleString("en-US")} characters; this one has ${prompt.length.toLocaleString("en-US")}.`);
       if (def.sources.length > MAX_SOURCES) throw new ChangeError(`A routine has at most ${MAX_SOURCES} sources.`);
       if (mixesKinds(def.sources)) throw new ChangeError(MIXED);
-      const reads = isDigest(def) ? `${def.sources.length} digest source${def.sources.length === 1 ? "" : "s"}: ${def.sources.map((source) => source.label).join(", ")}; it sends one message every run, with no list of sources` : def.sources.length ? `${def.sources.length} source${def.sources.length === 1 ? "" : "s"}: ${def.sources.map((source) => source.label).join(", ")}` : "no sources, so it writes from its prompt alone, with nothing checked against a source";
+      const reads = isDigest(def) ? `a digest that sends one message every run, with no list of sources.\n${digestParts(def.sources)}${searchNote(def) ? `\nSports:${searchNote(def)}` : ""}${notReadLine(change.notRead, change.otherPlaces) ? `\n${notReadLine(change.notRead, change.otherPlaces)}` : ""}\n` : def.sources.length ? `${def.sources.length} source${def.sources.length === 1 ? "" : "s"}: ${def.sources.map((source) => source.label).join(", ")}` : "no sources, so it writes from its prompt alone, with nothing checked against a source";
       return {
         change: { ...change, def: { ...def, prompt, scope: prompt } },
         title: `Add a ${def.title} routine?`,
         before: "no such routine",
-        after: `${def.name}: ${when(def)}, ${reads}. Prompt: ${prompt}`,
+        after: isDigest(def) ? `${def.name}: ${when(def)}, ${reads}Prompt: ${prompt}` : `${def.name}: ${when(def)}, ${reads}. Prompt: ${prompt}`,
       };
     }
   }
@@ -252,6 +318,13 @@ export function apply(ledger: Ledger, change: Change, now: Date): string {
       const def = find(ledger, change.name);
       ledger.saveBriefing({ ...def, sources: [...def.sources, { ...change.source, id: sourceId(def, change.source.label) }] });
       return `Added ${change.source.label} to the ${def.title} routine.`;
+    }
+    case "find_sources": {
+      const def = find(ledger, change.name);
+      const kept = afterFinding(def.sources, change.add);
+      const added = kept.filter((source) => !def.sources.includes(source));
+      ledger.saveBriefing({ ...def, sources: [...kept.filter((source) => def.sources.includes(source)), ...withIds(added, { sources: kept.filter((source) => def.sources.includes(source)) })] });
+      return `The ${def.title} routine now reads:\n${digestParts(kept)}`;
     }
     case "remove_source": {
       const def = find(ledger, change.name);
