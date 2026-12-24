@@ -33,6 +33,14 @@ export function etParts(at: Date): EtParts {
   };
 }
 
+// A publication day as the owner counts days, in New York: NHL.com stamps a recap posted at 11:23 PM Eastern with the next
+// day's UTC date. A stamp of exactly midnight UTC is a page that gave only a day (a bare "2026-12-23" parses to it), and keeps that
+// day, as the briefings' readers do; read in New York it would fall on the evening before.
+export function publishedDay(iso: string): string {
+  const at = Date.parse(iso);
+  return at % 86_400_000 === 0 ? new Date(at).toISOString().slice(0, 10) : etParts(new Date(at)).date;
+}
+
 // The weekday of a YYYY-MM-DD date, which is the same in every zone.
 export function weekdayOf(date: string): number {
   return new Date(`${date}T12:00:00Z`).getUTCDay();

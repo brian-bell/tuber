@@ -1535,6 +1535,28 @@ test("when today's digest arrives after yesterday's was asked about, today's kee
   assert.doesNotMatch(rendered.slice(0, rendered.indexOf('Briefing "Rust blog"')), /Claim 10/);
 });
 
+// Intent: a recalled briefing gives the chat model each cited item's publication day in New York, as lookups do. A routine's saved
+// search opened NHL.com's recap of Tuesday 2026-12-22's game, stamped 2026-12-23T04:23:00Z (11:23 PM Eastern), which the briefing gave
+// as Dec 22 and the recall as 2026-12-23; a preview page that gives only its day, kept as midnight UTC, keeps that day.
+test("a recalled briefing dates a cited recap posted late on Tuesday evening as Tuesday's, and a day-only page by its own day", () => {
+  const snapshot = snapshotOf({
+    name: "penguins",
+    title: "Penguins",
+    claims: [{
+      text: "The Sabres beat the Penguins 4-3 on Tuesday.",
+      from: ["Search: penguins game recap"],
+      cited: [
+        { title: "Benson breaks third-period tie, Sabres defeat Penguins to win sixth straight | NHL.com", date: "2026-12-23T04:23:00.000Z" },
+        { title: "Sabres at Penguins preview", date: "2026-12-22T00:00:00.000Z" },
+      ],
+    }],
+  });
+
+  const rendered = renderOf([snapshot], []);
+
+  assert.match(rendered, /cites "Benson breaks third-period tie, Sabres defeat Penguins to win sixth[^"]*" \(2026-12-22\), "Sabres at Penguins preview" \(2026-12-22\)\)/, rendered);
+});
+
 // Intent: the same, with no digest in the last day: of two older digests the one asked about most recently keeps its claims.
 test("of two older digests the one asked about last keeps its claims", () => {
   const store = ledger();
