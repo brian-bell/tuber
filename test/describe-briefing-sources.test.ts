@@ -301,4 +301,5 @@ test("a feed with an enormous title is named by its host without scanning it, an
   assert.ok(Date.now() - started < 3_000);
   assert.equal(feedTitle("<feed><title>Simon Willison's Weblog</title><entry><title>x</title></entry></feed>"), "Simon Willison's Weblog");
   assert.equal(feedTitle(`<feed><title>${"x".repeat(401)}</title></feed>`), undefined);
+  assert.equal(feedTitle(`<feed>${"<!-- -->".repeat(4_000)}<title>Late title</title></feed>`), undefined, "only the start of the document is read");
 });
