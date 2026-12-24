@@ -52,6 +52,6 @@ export const POLICY: RulesetSpec[] = [
     exclude: [],
     rules: [{ type: "pull_request", minimum: { dismiss_stale_reviews_on_push: true } }],
   },
-  { name: "tuber branches: only tuber-auto/* may be created by the App", target: "branch", include: ["~ALL"], exclude: [`refs/heads/${BRANCH_PREFIX}**`, "~DEFAULT_BRANCH"], rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }] },
+  { name: "tuber branches: only tuber-auto/* may be created by the App", target: "branch", include: ["~ALL"], exclude: [`refs/heads/${BRANCH_PREFIX}**`, "refs/heads/main"], rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }] },
   { name: "tuber tags: human only", target: "tag", include: ["~ALL"], exclude: [], rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }] },
 ];

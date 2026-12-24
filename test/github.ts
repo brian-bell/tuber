@@ -64,7 +64,7 @@ export function ruleset() {
       target: "branch",
       enforcement: "active",
       current_user_can_bypass: "never",
-      conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/heads/tuber-auto/**", "~DEFAULT_BRANCH"] } },
+      conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/heads/tuber-auto/**", "refs/heads/main"] } },
       rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }],
     },
     tags: {

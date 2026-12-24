@@ -120,7 +120,7 @@ test("no shipped ruleset restricts updates to main, and deletion and force push 
   const main = sets.find((s) => s.name === "tuber main: update only by a human through a pull request")!;
   assert.deepEqual(main.rules.map((r: any) => r.type).sort(), ["deletion", "non_fast_forward"]);
   for (const set of sets.filter((s) => s.target === "branch")) {
-    const covers = (set.conditions.ref_name.include as string[]).includes("~DEFAULT_BRANCH") || ((set.conditions.ref_name.include as string[]).includes("~ALL") && !(set.conditions.ref_name.exclude as string[]).includes("~DEFAULT_BRANCH"));
+    const covers = (set.conditions.ref_name.include as string[]).includes("~DEFAULT_BRANCH") || ((set.conditions.ref_name.include as string[]).includes("~ALL") && !(set.conditions.ref_name.exclude as string[]).includes("refs/heads/main"));
     if (covers) assert.equal(set.rules.some((r: any) => r.type === "update"), false, `${String(set.name)} would restrict updates to main`);
   }
 });
