@@ -17,10 +17,10 @@ import type { BriefingSnapshot, Ledger, WebService } from "./ledger.js";
 import { errorText, log } from "./log.js";
 import { extractUrls } from "./links.js";
 import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission, type Unsent } from "./receipt.js";
-import { chatTurn } from "./chat/answer.js";
+import { chatTurn, livingTurn } from "./chat/answer.js";
 import { factsReply, savedFacts } from "./chat/facts.js";
-import { pickOffered, render, select, terms } from "./chat/context.js";
-import { ChatMemory, type Guard } from "./chat/memory.js";
+import { earlierText, pickOffered, render, select, terms } from "./chat/context.js";
+import { LIVING_LIMITS, LivingChat, type Guard, type Turn } from "./chat/living.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
 import { asksForLookup, asksForReplacement, BRIEFING_WORD, BROWSE_CAPABILITY, isOperational, last30Topic, mayAct } from "./chat/route.js";
 import { existsSync } from "node:fs";
@@ -79,7 +79,7 @@ Anything else is a conversation with the model; reply to a routine's message to 
 interface Answer {
   route?: Route;
   text: string;
-  remember?: (replyMessage: number) => void;
+  remember?: (replyMessage: number) => void | Promise<void>;
   // Run once the text is sent, for work that must not answer before its own acknowledgement.
   after?: (replyMessage: number) => void;
 }
@@ -181,13 +181,11 @@ function routed(route: Route, answer: Answer): Answer {
 }
 
 export class Bot {
-  // Recent exchanges; see chat/memory.ts.
-  private readonly memory: ChatMemory;
+  // The one living conversation; see chat/living.ts.
+  private readonly living: LivingChat;
   // The question back "Which briefing do you mean?" waits in a ledger row for the very next message, which takes it.
   // Its scope is the conversation it was put in, so a change of gateway in between leaves it unanswered.
   private readonly asking: string;
-  // The ledger's own conversation store, which expiry and /new reach whatever the memory setting is.
-  private readonly disk: ChatMemory;
   // Everything but plain imports runs one at a time, so the delete question a
   // "yes" answers is always the last one the owner was shown.
   private queue: Promise<unknown> = Promise.resolve();
@@ -233,8 +231,8 @@ export class Bot {
     deps.gate.base = this.asking;
     deps.gate.beforeEffect = (label) => this.effect(label);
     deps.gate.guarded = (call) => this.guarded(call);
-    this.disk = new ChatMemory(ledger.database);
-    this.memory = config.chatMemory === "ram" ? ChatMemory.ram() : this.disk;
+    this.living = new LivingChat(ledger, deps.kernelDir, config.chatMemory === "ram");
+    this.living.sweep();
     reconcileChat(config, ledger);
     this.briefings = new BriefingChat({
       ledger,
@@ -684,10 +682,8 @@ export class Bot {
         return;
       case "new":
         // Any message has already closed a waiting question before it gets here.
-        this.memory.clear();
+        await this.living.clear();
         this.stopLookup();
-        // In RAM mode what an earlier disk run left is part of the conversation too.
-        this.disk.clear();
         this.deps.ledger.renewChatSession();
         this.runs?.removeAll();
         await send("Started a new conversation. I no longer carry what we said before; the briefings I sent stay available to reply to.");
@@ -752,7 +748,7 @@ export class Bot {
             last = await send(`Could not import ${url}: ${errorText(err)}`);
           }
         }
-        if (guard && isTyped(message) && facts.length > 0) this.rememberFacts(message, textOf(message), facts, last, guard);
+        if (guard && isTyped(message) && facts.length > 0) await this.rememberFacts(message, textOf(message), facts, last, guard);
         return;
       }
       case "free": {
@@ -766,7 +762,7 @@ export class Bot {
         for (const kind of ["which", "briefing"] as const) this.guarded(() => this.deps.ledger.setQuestionMessage(kind, this.asking, sent));
         // The reply is out: a failure to keep it is not a failure to answer.
         try {
-          answer.remember?.(sent);
+          await answer.remember?.(sent);
           answer.after?.(sent);
         } catch (err) {
           log(`could not keep the exchange in the conversation: ${errorText(err)}`);
@@ -918,7 +914,19 @@ export class Bot {
     }
   }
 
+  // The 40th exchange is the last one a conversation holds: the next message starts a new one, and the reply says so.
   private async think(message: TelegramMessage, text: string, typed: boolean, waiting: Waiting | undefined): Promise<Answer> {
+    const full = (await this.living.full(this.now)) && (await this.startOver());
+    const answer = await this.thinkOf(message, text, typed, waiting);
+    return full ? { ...answer, text: `That was the ${LIVING_LIMITS.exchanges}th exchange of this conversation, so I started a new one and no longer carry what we said before.\n\n${answer.text}` } : answer;
+  }
+
+  private async startOver(): Promise<boolean> {
+    await this.living.clear();
+    return true;
+  }
+
+  private async thinkOf(message: TelegramMessage, text: string, typed: boolean, waiting: Waiting | undefined): Promise<Answer> {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
     if (spec && this.qualifying.has(spec.id)) {
@@ -930,7 +938,7 @@ export class Bot {
     log(`answering with ${spec.id}`);
     const scope = chatScope(config, ledger, message.chat.id);
     this.holdScope(scope);
-    const guard: Guard = { epoch: this.memory.epoch, scope, reader: spec.provider };
+    const guard: Guard = { epoch: this.living.epoch, scope, reader: spec.provider };
     // A request to act goes first to the model that has tools, with that one message. When it
     // calls no tool the message was not one, and the same message goes on to the chat.
     const resumed = this.resumeWhich(message, text, spec, typed);
@@ -966,7 +974,7 @@ export class Bot {
       return routed("chat", { ...answer, text: webAnswer.chatReason ? `${webAnswer.chatReason}\n\n${answer.text}` : answer.text });
     }
     if (webAnswer) return routed("lookup", webAnswer);
-    const lookup = this.planLookup(message, text, spec, scope, typed, guard);
+    const lookup = await this.planLookup(message, text, spec, scope, typed, guard);
     if (lookup) return routed("lookup", lookup);
     return routed("chat", await this.converse(message, text, spec, scope, typed, waiting, guard));
   }
@@ -1007,7 +1015,7 @@ export class Bot {
     this.offered.delete(message.message_id);
     if (!pending || pending.chatId !== message.chat.id) return undefined;
     // The conversation must still be the one the question was put in, under this process's own epoch.
-    const guard: Guard = { epoch: this.memory.epoch, scope: pending.scope, ...(pending.reader !== undefined ? { reader: pending.reader } : {}) };
+    const guard: Guard = { epoch: this.living.epoch, scope: pending.scope, ...(pending.reader !== undefined ? { reader: pending.reader } : {}) };
     // Search is read again here, so a setting turned off, a key removed or a paid trial begun since the question was asked still governs.
     if (!typed || !this.searching || !this.holds(guard, pending.chatId) || this.lookup) return undefined;
     const said = terms(text);
@@ -1036,7 +1044,7 @@ export class Bot {
       catch (error) { return { text: `I cannot open that link: ${errorText(error)}.` }; }
     }
     const withoutLink = url ? text.replace(url, "").trim() : text;
-    const turns = this.memory.turns(message.chat.id, this.now, message.message_id);
+    const turns = await this.living.turns(message.chat.id, this.now, message.message_id);
     const basis = message.reply_to_message ? turns.find((turn) => turn.replyMessage === message.reply_to_message!.message_id) : turns.at(-1);
     const topic = basis?.subject ?? undefined;
     const bareLook = /^\s*(?:(?:please|can you|could you)\s+)?look (?:it|that|this) up(?:\s+please)?[.!?]*\s*$/i.test(withoutLink);
@@ -1068,13 +1076,13 @@ export class Bot {
 
   // A typed question about something that changes goes to a public lookup when search is on; with it off, or in a
   // paid trial, nothing is sent out and the chat answers as it always did.
-  private planLookup(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean, guard: Guard): Answer | undefined {
+  private async planLookup(message: TelegramMessage, text: string, spec: ModelSpec, scope: string, typed: boolean, guard: Guard): Promise<Answer | undefined> {
     if (!typed || !this.searching) return undefined;
     const { ledger } = this.deps;
     const chatId = message.chat.id;
     const replying = message.reply_to_message !== undefined;
     // A follow-up is about the answer replied to, or else the exchange just before it; never one further back.
-    const turns = this.memory.turns(chatId, this.now, message.message_id);
+    const turns = await this.living.turns(chatId, this.now, message.message_id);
     const basis = replying ? turns.find((turn) => turn.replyMessage === message.reply_to_message!.message_id) : turns.at(-1);
     // The subject was written by code when that exchange was a lookup, and is selected by Telegram's number for the exchange; the text of a reply is never read for one.
     const topic = basis?.subject ?? undefined;
@@ -1118,7 +1126,7 @@ export class Bot {
     if (!this.engineInstalled()) return { text: "The 30-day engine is not installed yet, so I cannot answer that. Run deploy/setup.sh on this computer to install it; everything else keeps working." };
     const scope = chatScope(config, ledger, message.chat.id);
     this.holdScope(scope);
-    const guard: Guard = { epoch: this.memory.epoch, scope, reader: spec.provider };
+    const guard: Guard = { epoch: this.living.epoch, scope, reader: spec.provider };
     return {
       text: "Researching the last 30 days of that. I will answer this message when I have it, within 3 minutes of starting (a routine run that already holds the engine goes first).",
       after: () => this.beginLast30(message, asked.query, spec, guard),
@@ -1212,7 +1220,7 @@ export class Bot {
         }
         // A lookup started in this process is held to the conversation it began in; one the last process left, to the conversation as it stands now,
         // since a /new typed in between would have removed its row.
-        const guard: Guard = { epoch: started ? row.epoch : this.memory.epoch, scope: job.scope, ...(job.reader === undefined ? {} : { reader: job.reader }) };
+        const guard: Guard = { epoch: started ? row.epoch : this.living.epoch, scope: job.scope, ...(job.reader === undefined ? {} : { reader: job.reader }) };
         // The settings are read as they stand at this start, not as they stood when the question was asked: a restart may come with search
         // turned off, a paid trial begun, the engine or its setting taken away or the model unready, and the saved job alone would still
         // reach Brave, a page or the engine. A changed reader company or gateway ends it without a word, as it would have mid-run.
@@ -1390,7 +1398,7 @@ export class Bot {
       const sent = await this.deps.chat.sendMessage(chatId, reply, { plain: true, replyTo: job.messageId });
       if (facts.length > 0) {
         try {
-          this.memory.record(chatId, { snapshot: null, userMessage: job.messageId, replyMessage: sent, user: job.user, reply: factsReply(facts), at: this.now, subject: last30 ? null : subject ?? null }, guard);
+          await this.living.note(chatId, { userMessage: job.messageId, replyMessage: sent, words: job.user, facts, at: this.now, subject: last30 ? null : subject ?? null }, guard);
         } catch (err) {
           log(`could not keep the ${last30 ? "30-day answer" : "lookup"} in the conversation: ${errorText(err)}`);
         }
@@ -1410,20 +1418,20 @@ export class Bot {
   private holds(guard: Guard, chatId: number): boolean {
     const { config, ledger } = this.deps;
     const spec = parseSpec(activeModel(config, ledger));
-    if (!spec || guard.epoch !== this.memory.epoch) return false;
+    if (!spec || guard.epoch !== this.living.epoch) return false;
     if (guard.reader !== undefined && guard.reader !== spec.provider) return false;
     return chatScope(config, ledger, chatId) === guard.scope;
   }
 
   // What Tuber saved or looked up, as the facts a later question may lean on: the person's own message
   // and titles, versions, dates, advisory numbers and links, never a summary or a question waiting for yes.
-  private rememberFacts(message: TelegramMessage, text: string, facts: string[], replyMessage: number, guard: Guard): void {
-    this.memory.record(message.chat.id, { snapshot: null, userMessage: message.message_id, replyMessage, user: text, reply: factsReply(facts), at: this.now }, guard);
+  private async rememberFacts(message: TelegramMessage, text: string, facts: string[], replyMessage: number, guard: Guard): Promise<void> {
+    await this.living.note(message.chat.id, { userMessage: message.message_id, replyMessage, words: text, facts, at: this.now }, guard);
   }
 
   // The scope of the conversation held now; another gateway leaves no run file behind.
   private holdScope(scope: string): void {
-    if (this.memory.scope(scope)) this.runs?.removeAll();
+    if (this.living.scope(scope)) this.runs?.removeAll();
   }
 
   // The conversation a slow answer began in, or none when no model is set up to hold one.
@@ -1433,7 +1441,7 @@ export class Bot {
     if (!spec || !usableModel(config, ledger)) return undefined;
     const scope = chatScope(config, ledger, chatId);
     this.holdScope(scope);
-    return { epoch: this.memory.epoch, scope, reader: spec.provider };
+    return { epoch: this.living.epoch, scope, reader: spec.provider };
   }
 
   private stillOffered(waiting: Waiting, scope: string): BriefingSnapshot[] {
@@ -1449,7 +1457,8 @@ export class Bot {
     // The answer to "Which briefing do you mean?" settles the question that was put, not a new one.
     const pick = typed && waiting && waiting.chatId === chatId && waiting.scope === scope ? pickOffered(this.stillOffered(waiting, scope), message.reply_to_message?.message_id, text) : undefined;
     const said = pick && waiting ? waiting.text : text;
-    const chosen = select(this.memory, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text: said, now, ...(pick ? { pick } : {}) });
+    const turns = await this.living.turns(chatId, now, message.message_id);
+    const chosen = select(turns, ledger, scope, { chatId, messageId: message.message_id, replyTo: message.reply_to_message?.message_id, text: said, now, ...(pick ? { pick } : {}) });
     if ("ask" in chosen) {
       currentTrace()?.question();
       this.askOwn("briefing", { chatId, scope, text: said, offered: chosen.offered.map((snapshot) => snapshot.messageId) } satisfies Waiting);
@@ -1457,9 +1466,15 @@ export class Bot {
     }
     // "Look it up" searches for the message before it, and only for one the owner typed and code would send.
     const web = !this.searching ? "off" : refused || !typed || privateMessageReason(said) ? "refused" : "offered";
+    // A yes or no that continues no conversation, with no question waiting for it, is not part of one; neither is what was forwarded or
+    // composed by an inline bot: it is not their typing. Those are answered with the earlier turns written out, and added to nothing.
+    const kept = typed && !(chosen.turns.length === 0 && CONFIRMATION.test(said.trim())) && this.holds(guard, chatId);
     let reply: string;
     try {
-      reply = await chatTurn(this.model(spec, chatId), render(chosen), said, now, web);
+      const model = this.model(spec, chatId);
+      reply = kept
+        ? (await livingTurn(this.living, model, guard, { chatId, messageId: message.message_id, snapshot: chosen.picked?.messageId ?? null, carried: render(chosen), text: said, now, web })).text
+        : await chatTurn(model, [render(chosen), earlierText(chosen.turns)].filter(Boolean).join("\n"), said, now, web);
     } catch (err) {
       // Tuber tries no other model: the setting the owner chose is the only one asked (Auto Router picks inside its checked pool, by Cloudflare).
       return { text: `Model unavailable: ${errorText(err)}` };
@@ -1467,12 +1482,7 @@ export class Bot {
     if (!reply) return { text: "I have no answer for that." };
     return {
       text: reply,
-      remember: (replyMessage) => {
-        // A yes or no that continues no conversation, with no question waiting for it, is not part
-        // of one; neither is what was forwarded or composed by an inline bot: it is not their typing.
-        if (!typed || (chosen.turns.length === 0 && CONFIRMATION.test(said.trim()))) return;
-        this.memory.record(chatId, { snapshot: chosen.picked?.messageId ?? null, userMessage: message.message_id, replyMessage, user: said, reply, at: now }, guard);
-      },
+      ...(kept ? { remember: (replyMessage: number) => this.living.sent(chatId, message.message_id, replyMessage, guard) } : {}),
     };
   }
 
@@ -1547,10 +1557,9 @@ export class Bot {
   }
 
   // What is kept is forgotten on schedule, not only when the next message happens to read it.
-  private sweepMemory(): void {
+  private async sweepMemory(): Promise<void> {
     try {
-      this.memory.expire(this.now);
-      this.disk.expire(this.now);
+      await this.living.expire(this.now);
       this.deps.ledger.pruneSnapshots(this.now);
     } catch (err) {
       log(`could not expire the conversation: ${errorText(err)}`);
@@ -1586,7 +1595,7 @@ export class Bot {
       try {
         // A warning that cannot be sent must not stop the reading of messages.
         await this.warnAboutExpiry().catch((err) => log(`expiry warning failed: ${errorText(err)}`));
-        this.sweepMemory();
+        await this.sweepMemory();
         // The first read does not wait for a message: the update that started this
         // version is waiting to hear that it can read.
         const updates = await this.deps.chat.getUpdates(offset, signal, ready ? undefined : 0);

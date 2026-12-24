@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { after, test } from "node:test";
 import { StandInModel, says } from "./models.js";
 import { Bot } from "../src/bot.js";
@@ -177,7 +177,8 @@ test("once the reply is recorded no file under the state folder holds the owner'
   await until(() => lines(dir, "sent.log").length === 1, "the answer");
   await stopCleanly(child);
   const walk = (path: string): string[] => readdirSync(path, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(join(path, entry.name)) : [join(path, entry.name)]));
-  const holding = walk(dir).filter((path) => !/\.log$|updates\.json$|ledger/.test(path) && readFileSync(path).includes("MARKER-OWNER-WORDS"));
+  // The living chat file, in the state folder's chat folder, keeps the conversation by design; the tool route's own run files must not.
+  const holding = walk(dir).filter((path) => !path.includes(`${sep}chat${sep}`)).filter((path) => !/\.log$|updates\.json$|ledger/.test(path) && readFileSync(path).includes("MARKER-OWNER-WORDS"));
   assert.deepEqual(holding, []);
 });
 

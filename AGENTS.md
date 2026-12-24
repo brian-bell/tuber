@@ -63,16 +63,18 @@ the tests; `npm run build` only builds.
 - Chat has three routes. A message that may ask Tuber to act or look up a project goes
   first to the tool route, whose model sees only that one message: no earlier turn,
   briefing text or confirmation. The tool route runs as a pi durable conversation in a file of its own, `runs/<kernel task>.sqlite` in the state folder (owner-only, opened only by the bot, a fresh conversation for each message with the Telegram update's id as its request id, at most 4 turns, no retry and no compaction, the 8-minute limit an abort). The words code writes for the reply (outputs, failures, facts) ride in each tool result's details, which pi stores and never sends to the model, so a reply can be composed again after a restart; confirmations stay in code and the ledger, and pi's gates are not used. The file holds the owner's message and the model's words, which pi cannot erase, so it is deleted whole with its `-wal` and `-shm` when the reply is recorded, on `/new`, on a change of gateway and, at start, when no pending message owns it. After a restart a finished run is answered from its file with no model request and a run cut off gets one continue; the reading tools may run again, and `import_url`, `ask_to_delete_reading`, `propose_routine_change` and `run_routine` do not: the model is told the call was interrupted. When that model calls no tool, or the message never went there, it goes on to the lookup if search is on and a typed message asks something a web page would answer better, gives a public link with a question, or is a bare follow-up to the exchange just before it or to the answer it replies to, and otherwise to the chat route. A stable explanation, such as what a word means, stays with the chat route. The chat route's model
-  has no tools and sees only recalled context that code chose: the recent exchanges
-  and the newest delivered briefing, with up to two older ones the conversation asked about (their claims and recorded source outcomes, never
-  fetched bodies), each with when it was observed, at most 8 KiB; code names only what
-  a message names exactly (a reply's target, a briefing by name or day). Context is kept
-  for 12 exchanges and 24 hours, scoped to the gateway: `/new` and a change of gateway
-  clear it, and a change of model, even to another company's, does not, because Auto Router may answer with any checked company's model. A yes or no that answers a
-  confirmation question is never kept as conversation. What a request saved or looked
-  up is kept as the owner's message plus the titles, versions, dates, advisory numbers
-  and links code wrote from the tool's result, never a summary, article text or a
-  question waiting for a yes.
+  has no tools. It reads one living pi durable conversation per gateway scope, kept in a file of its own, `chat/chat-<hash>.sqlite` in the state folder
+  (or, with `TUBER_CHAT_MEMORY=ram`, a file in memory-backed storage that is removed when the process ends), opened only by the bot, through the same
+  runner as the tool route. The model reads its real earlier turns, in order. Each message adds one user entry holding the clock, the recalled context code chose
+  (the newest delivered briefing and up to two older ones the conversation asked about, their claims and recorded source outcomes, never fetched bodies, each
+  with when it was observed, at most 8 KiB, and the answer a reply points at) and the person's words; code names only what a message names exactly (a reply's target,
+  a briefing by name or day). What a request saved or looked up enters as a passive entry that code writes from the tool's result (the owner's message plus titles,
+  versions, dates, advisory numbers and links), never a model's sentences about a page, a summary, article text or a question waiting for a yes. A yes or no that
+  answers a confirmation question, a forwarded message and an inline-bot message are answered once and never entered. A message the model did not answer is hidden
+  from what it reads next. There is no compaction and no model-written summary. The file is deleted whole, with its `-wal` and `-shm`, on `/new`, on a change of gateway,
+  and when the conversation has been quiet for 24 hours after its last message (checked at each message and by the bot's idle sweep); at the 40th exchange the next message starts a new
+  conversation and the reply says so. A change of model, even to another company's, does not clear it, because Auto Router may answer with any checked company's model.
+  The ledger holds only which scope and file are live and when the last message came, never words; its old `chat_turns` rows are deleted by a migration.
 - The kernel (`src/kernel/`) is `@earendil-works/pi-durable`, pinned to exactly 1.11.0 (with its `pi-ai` and `chord`): an experimental library, upgraded only
   as its own reviewed change. The bot opens one Harness over `<stateDir>/session.sqlite` with an empty model collection, so it holds
   no model and makes no model call; model calls stay on the gateway client above. Only the bot opens that file: it first holds an exclusive

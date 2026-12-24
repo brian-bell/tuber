@@ -43,6 +43,11 @@ export interface LoopRequest {
   signal: AbortSignal;
   // Without a store the run lives in memory and nothing of it outlives the call.
   store?: RunStore;
+  // The input's own entry, so the file carries what code needs of it (its Telegram number, when it was said) beside the words the model reads.
+  entry?: { kind: string; data?: Record<string, string | number | boolean | null> };
+  // A file that holds a conversation which goes on after this run: the model setting now applies to it, and what the result reads is only
+  // the answers after this run's input, never the ones before it.
+  living?: boolean;
   // Called with what the tool calls wrote, also when the run ends unanswered or fails: what code already told the owner is not lost with the answer.
   onSinks?: (sinks: Sink[]) => void;
 }
@@ -63,7 +68,7 @@ const context = BACKGROUND_CONTEXT;
 
 // Opens the run's file, owner-only: SQLite gives the -wal and -shm files the mode of the database file. A file the library
 // refuses is deleted and made again, since a run holds nothing the ledger cannot start over.
-async function openStore(store: RunStore): Promise<Storage> {
+export async function openStore(store: RunStore): Promise<Storage> {
   mkdirSync(dirname(store.file), { recursive: true, mode: 0o700 });
   const attempt = async () => {
     if (!existsSync(store.file)) closeSync(openSync(store.file, "a", 0o600));
@@ -119,9 +124,10 @@ export async function runLoop(model: Model, request: LoopRequest): Promise<LoopR
   );
   const harness = await Harness.open(request.store ? await openStore(request.store) : new MemoryStorage(), { models: client.models, registry, settings: { retry: { maxRetries: 0 }, compaction: { enabled: false } } }, context);
   try {
-    const conversation = await harness.root(context, {
-      agent: { model: { provider: client.definition.provider, modelId: client.definition.id }, thinkingLevel: model.reasoning, maxTurns: request.maxTurns },
-    });
+    const agent = { model: { provider: client.definition.provider, modelId: client.definition.id }, thinkingLevel: model.reasoning, maxTurns: request.maxTurns } as const;
+    const conversation = await harness.root(context, { agent });
+    // The root keeps the agent it was made with; a conversation that lives across messages follows the model setting of each one.
+    if (request.living) await conversation.configure(agent, context);
     const stop = () => void conversation.abort(context).catch(() => undefined);
     request.signal.addEventListener("abort", stop, { once: true });
     // Every answer counts toward the tokens, and only the one the settlement names is the final answer.
@@ -131,6 +137,10 @@ export async function runLoop(model: Model, request: LoopRequest): Promise<LoopR
       for (let cursor: Cursor | undefined; ; ) {
         const page = await conversation.entries({ order: "ascending" }, 100, cursor, context);
         for (const entry of page.items) {
+          if (request.living && entry.kind === (request.entry?.kind ?? "pi.user")) {
+            answers.length = 0;
+            sinks.length = 0;
+          }
           if (entry.kind === "pi.tool-result") {
             for (const message of (entry.model ?? []) as unknown as { role: string; details?: Sink }[]) if (message.role === "toolResult" && message.details) sinks.push(message.details);
             continue;
@@ -150,7 +160,7 @@ export async function runLoop(model: Model, request: LoopRequest): Promise<LoopR
       // Admission waits in pi's own queue; bound to the deadline, work that waited past it is never admitted.
       const live = withAbortSignal(request.signal, context);
       // The same request id finds the submission an earlier process made, so a reopened file is never given the message twice.
-      settled = await (await conversation.submit({ type: "input", content: request.message, ...(request.store ? { requestId: request.store.requestId } : {}) }, live)).wait(live);
+      settled = await (await conversation.submit({ type: "input", content: request.message, ...(request.entry ? { entry: request.entry } : {}), ...(request.store ? { requestId: request.store.requestId } : {}) }, live)).wait(live);
       // A restart cut the model's request off: the one continue a run has, which the caller allows only for a run cut off once.
       if (request.store && settled.status === "unanswered" && settled.reason === "interrupted") settled = await (await conversation.submit({ type: "continue" }, live)).wait(live);
     } catch (error) {

@@ -1,15 +1,17 @@
-// Chooses what a chat message carries. Like any chat with a running context, every message
-// carries the recent exchanges (12 at most, 24 hours, 8 KiB) and the newest recent briefing, and
-// the model judges what matters. Code decides only what a message names exactly: a reply names
-// its target (a delivered briefing or an earlier answer of ours), and a briefing the message
-// names or asks about by its word ("the Rust digest", "today's digest") is the one carried, with a
-// question back when that is ambiguous. Nothing is carried across /new or a change of gateway.
+// Chooses what a chat message carries besides its words. The model reads the earlier turns itself, as the living
+// conversation holds them (chat/living.ts); every message carries the newest recent briefing, and the model judges
+// what matters. Code decides only what a message names exactly: a reply names its target (a delivered briefing or an
+// earlier answer of ours), and a briefing the message names or asks about by its word ("the Rust digest", "today's
+// digest") is the one carried, with a question back when that is ambiguous. Nothing is carried across /new or a
+// change of gateway.
 import type { BriefingSnapshot, Ledger } from "../ledger.js";
-import { CHAT_LIMITS, type ChatMemory, type Turn } from "./memory.js";
+import type { Turn } from "./living.js";
 
 const DAY_MS = 86_400_000;
 // A briefing is "recent" for as long as a conversation is remembered.
-const RECENT_MS = CHAT_LIMITS.ttlMs;
+const RECENT_MS = DAY_MS;
+// What a briefing's recalled lines may carry, in bytes.
+const CARRY_BYTES = 8 * 1024;
 
 export interface Incoming {
   chatId: number;
@@ -77,10 +79,9 @@ const overlap = (a: string[], b: string[]): number => {
 
 const nameTerms = (snapshot: BriefingSnapshot): string[] => terms(`${snapshot.name} ${snapshot.title}`).filter((word) => !GENERIC.has(word));
 
-export function select(memory: ChatMemory, ledger: Ledger, scope: string, incoming: Incoming): Selection {
+export function select(turns: Turn[], ledger: Ledger, scope: string, incoming: Incoming): Selection {
   const { chatId, messageId, text, now } = incoming;
   const own = terms(text);
-  const turns = memory.turns(chatId, now, messageId);
   // A briefing sent after this message was typed is not one it can be about.
   const snapshots = ledger
     .snapshots(chatId, scope, new Date(now - 7 * DAY_MS).toISOString())
@@ -207,66 +208,39 @@ export function render(chosen: Chosen): string {
       });
     return { header, outcomes, claims, id: snapshot.messageId, sent: Date.parse(snapshot.sentAt) };
   });
-  // Turns travel whole; they are shortened only when the whole passes the limit. A turn whose reply
-  // had not reached the person when this message was typed carries what they said and nothing of it.
-  // The one being replied to is marked where it stands, and is never the one dropped.
-  const earlier = chosen.turns.map((turn) => ({
-    target: turn.id === chosen.target?.id,
-    snapshot: turn.snapshot,
-    at: turn.at,
-    lines: [`[${stamp(turn.at)}] You: ${turn.user}`, ...(turn.reply ? [`[${stamp(turn.at)}] Tuber${turn.id === chosen.target?.id ? " (the message they are replying to)" : ""}: ${turn.reply}`] : [])],
-  }));
+  // The conversation's own turns reach the model as the turns they were; what is named here is only the answer a reply points at,
+  // so "that" has an antecedent whatever lies between.
   const notes = chosen.forgotten ? ["The message being replied to is no longer remembered."] : [];
+  const target = chosen.target ? [`The person is replying to your answer of ${stamp(chosen.target.at)}: "${cut(chosen.target.reply, LINE_BYTES * 2)}"`] : [];
 
   const build = () =>
-    [
-      ...head,
-      ...notes,
-      ...blocks.flatMap((block) => [block.header, ...block.outcomes.map((outcome) => outcome.line), ...block.claims]),
-      ...(earlier.length ? ["Earlier in this conversation:", ...earlier.flatMap((entry) => entry.lines)] : []),
-    ].join("\n");
-  const over = () => bytes(build()) > CHAT_LIMITS.carryBytes;
-  // Spare source lines first. Then the oldest exchanges go, never the latest or the one replied to; an
-  // older briefing goes with the last exchange that picked it. The digest that came up last, by delivery
-  // or by being asked about, is the one the conversation is on and keeps its claims: while room is short
-  // the other digests' claims go before any exchange. This is worked out again after each exchange
-  // dropped, so claims cut for a digest that has left come back. Then the claims and outcomes of what
-  // is left, and what still does not fit is shortened.
+    [...head, ...notes, ...target, ...blocks.flatMap((block) => [block.header, ...block.outcomes.map((outcome) => outcome.line), ...block.claims])].join("\n");
+  const over = () => bytes(build()) > CARRY_BYTES;
+  // Spare source lines first. The digest that came up last, by delivery or by being asked about, is the one the conversation is on
+  // and keeps its claims: while room is short the other digests' claims go first. Then the claims and outcomes of what is left, and
+  // what still does not fit is shortened.
   for (const block of blocks) block.outcomes = block.outcomes.filter((outcome) => !(over() && outcome.spare));
-  const full = new Map(blocks.map((block) => [block.id, block.claims]));
-  const lastUp = (block: (typeof blocks)[number]) => Math.max(block.sent, ...earlier.filter((entry) => entry.snapshot === block.id).map((entry) => entry.at));
-  // The digest the message is about is the one the conversation is on, and never leaves; otherwise the one that came up last.
-  const current = () => blocks.find((block) => block.id === chosen.picked?.messageId) ?? blocks.reduce<(typeof blocks)[number] | undefined>((best, block) => (best === undefined || lastUp(block) > lastUp(best) ? block : best), undefined);
-  const fit = () => {
-    for (const block of blocks) block.claims = [...full.get(block.id)!];
-    const keeper = current();
-    for (const block of blocks) if (block !== keeper) while (over() && block.claims.length > 0) block.claims.pop();
-  };
-  fit();
-  while (over() && earlier.length > 1) {
-    const drop = earlier.findIndex((entry, at) => !entry.target && at < earlier.length - 1);
-    if (drop < 0) break;
-    const [gone] = earlier.splice(drop, 1);
-    const picked = gone!.snapshot;
-    if (picked !== null && picked !== chosen.newest && picked !== chosen.picked?.messageId && !earlier.some((entry) => entry.snapshot === picked)) {
-      const at = blocks.findIndex((block) => block.id === picked);
-      if (at >= 0) blocks.splice(at, 1);
-    }
-    fit();
-  }
-  const keeper = current();
+  const lastUp = (block: (typeof blocks)[number]) => Math.max(block.sent, ...chosen.turns.filter((turn) => turn.snapshot === block.id).map((turn) => turn.at));
+  // The digest the message is about is the one the conversation is on; otherwise the one that came up last.
+  const keeper = blocks.find((block) => block.id === chosen.picked?.messageId) ?? blocks.reduce<(typeof blocks)[number] | undefined>((best, block) => (best === undefined || lastUp(block) > lastUp(best) ? block : best), undefined);
+  for (const block of blocks) if (block !== keeper) while (over() && block.claims.length > 0) block.claims.pop();
   for (const block of keeper ? [keeper] : []) while (over() && block.claims.length > 0) block.claims.pop();
   for (const block of [...blocks].reverse()) while (over() && block.outcomes.length > 1) block.outcomes.pop();
-  if (over()) {
-    // What is left of the limit once the fixed lines are written is shared by the exchanges that stay:
-    // a person's words get one part and Tuber's reply three, so the whole is within the limit.
-    const lines = earlier.flatMap((entry) => entry.lines);
-    const weights = earlier.reduce((sum, entry) => sum + (entry.lines.length > 1 ? 4 : 1), 0);
-    const fixed = bytes(build()) - lines.reduce((sum, line) => sum + bytes(line), 0);
-    const unit = weights === 0 ? 0 : Math.max(16, Math.floor((CHAT_LIMITS.carryBytes - fixed) / weights));
-    for (const entry of earlier) entry.lines = entry.lines.map((line, index) => cut(line, index === 0 ? unit : unit * 3));
+  return blocks.length === 0 && !chosen.forgotten && !chosen.target ? "" : build();
+}
+
+// The earlier turns written out, newest last and the oldest dropped first, for an answer that is not added to the conversation: a forwarded
+// message, or a yes or no nothing was waiting for.
+export function earlierText(turns: Turn[]): string {
+  const lines = turns.map((turn) => [`[${stamp(turn.at)}] You: ${turn.user}`, ...(turn.reply ? [`[${stamp(turn.at)}] Tuber: ${turn.reply}`] : [])].join("\n"));
+  const kept: string[] = [];
+  let size = 0;
+  for (const line of lines.reverse()) {
+    size += bytes(line) + 1;
+    if (size > CARRY_BYTES) break;
+    kept.unshift(line);
   }
-  return chosen.turns.length === 0 && blocks.length === 0 && !chosen.forgotten ? "" : build();
+  return kept.length > 0 ? `Earlier in this conversation:\n${kept.join("\n")}` : "";
 }
 
 // The briefing a person picked from those offered: by replying to one, or by naming exactly one.
