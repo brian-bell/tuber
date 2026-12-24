@@ -420,7 +420,7 @@ export const BRIEF_USAGE = `/routine list: the routines and when each next goes 
 /routine run <name>: run it now
 /routine time <name> <day> <h:mm am|pm>: move it, for example /routine time rust wed 8:00 am; /routine time <name> on <date> <time> for a single day, such as /routine time rust on dec 25 9am
 /routine on <name>, /routine off <name>, or pause and resume
-/routine source add <name> <address> [label], or one address and label to a line for several; /routine source remove <name> <source>
+/routine source add <name> <address> [label], or one address (and label) to a line, or several addresses on one line, for several; /routine source remove <name> <source>
 /routine prompt <name> <what it does each time>
 /routine remove <name>: asks you to say yes
 Or say it in words, such as "move Rust to 8am" or "add a routine that reminds me to stretch tomorrow at 9am".`;

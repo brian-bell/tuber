@@ -79,7 +79,13 @@ export function parseBrief(text: string): BriefCommand {
       const entries = [head.trim().split(/\s+/).slice(4).join(" "), ...lines]
         .map((line) => line.trim().split(/\s+/))
         .filter((line) => line[0])
-        .map(([url, ...label]) => ({ url: url!, label: label.join(" ") || undefined }));
+        .flatMap((words) => {
+          // Several addresses on one line are several sources; a label can only belong to a line's one address.
+          const addresses = words.filter((word) => /^https?:\/\//i.test(word));
+          if (addresses.length > 1) return addresses.map((url) => ({ url, label: undefined }));
+          const [url, ...label] = words;
+          return [{ url: url!, label: label.join(" ") || undefined }];
+        });
       const [first, ...others] = entries;
       if (first) return { action: "source-add", name: source.toLowerCase(), url: first.url, label: first.label, ...(others.length ? { more: others } : {}) };
       return { action: "usage" };

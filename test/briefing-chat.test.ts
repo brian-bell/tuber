@@ -490,6 +490,12 @@ test("/brief commands parse as fixed commands, and a mistyped one shows the usag
   assert.deepEqual(brief("/brief time rust mon,thu 12:30 PM"), { action: "time", name: "rust", days: [1, 4], time: "12:30" });
   assert.deepEqual(brief("/brief time rust 8:00 am"), { action: "time", name: "rust", days: undefined, time: "08:00" });
   assert.deepEqual(brief("/brief source add go https://example.org/feed.xml The feed"), { action: "source-add", name: "go", url: "https://example.org/feed.xml", label: "The feed" });
+  // Bug report: eight addresses on one line were saved as one source with seven addresses as its label.
+  const cal = "https://calendar.google.com/calendar/embed?src=owner%40example.test";
+  const team = "https://www.espn.com/nfl/team/_/name/pit/pittsburgh-steelers";
+  assert.deepEqual(brief(`/routine source add morning-briefing  ${cal} ${team}`), {
+    action: "source-add", name: "morning-briefing", url: cal, label: undefined, more: [{ url: team, label: undefined }],
+  });
   assert.deepEqual(brief("/brief source remove go go-blog"), { action: "source-remove", name: "go", id: "go-blog" });
   assert.deepEqual(brief("/routine prompt go only releases"), { action: "prompt", name: "go", text: "only releases" });
   assert.deepEqual(brief("/brief scope go only releases"), { action: "prompt", name: "go", text: "only releases" });
