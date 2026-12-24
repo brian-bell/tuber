@@ -426,8 +426,12 @@ async function savedSearch(source: SourceDef, deps: ReadDeps): Promise<RawItem[]
       }
       const { page } = one;
       const published = page.published ? Date.parse(page.published) : Number.NaN;
-      if (!(published >= since && published <= now) || deps.given?.has(page.url) || items.some((item) => item.url === page.url)) continue;
-      items.push({ title: page.title || new URL(page.url).hostname, url: page.url, date: page.published!, text: page.passages.join("\n") });
+      // The window reads the stamp as the page gave it: moved to noon UTC, a page dated today would fall after the clock for a briefing
+      // sent before 7 AM in New York (8 AM in summer). The item's date is the one a feed item would get, so a page that gave only its day
+      // is that day in the briefing.
+      const date = isoOf(page.published);
+      if (date === undefined || !(published >= since && published <= now) || deps.given?.has(page.url) || items.some((item) => item.url === page.url)) continue;
+      items.push({ title: page.title || new URL(page.url).hostname, url: page.url, date, text: page.passages.join("\n") });
     }
   }
   if (picked.length > 0 && failed === picked.length) throw new SourceError(`none of its ${picked.length} result pages opened`);

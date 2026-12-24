@@ -14,6 +14,7 @@ import { braveSearch, type Search } from "../src/research/brave.js";
 import { RESEARCH_LIMITS } from "../src/research/limits.js";
 import type { Page } from "../src/repair/browser.js";
 import { config, FakeChat, Library, ledger, OWNER } from "./fakes.js";
+import { fixture } from "./sources.js";
 import { says, StandInModel } from "./models.js";
 
 // Intent: a weekly digest routine whose prompt runs past 1,500 characters, asks for no headers and no repeats, and wants web
@@ -203,6 +204,50 @@ test("Brave is asked for results it first saw in the window only when a window i
   await search("Boston weather", AbortSignal.timeout(1000));
   assert.equal(new URL(asked[0]!).searchParams.get("freshness"), "2026-12-20to2026-12-28");
   assert.equal(new URL(asked[1]!).searchParams.get("freshness"), null);
+});
+
+// Intent: a saved-search page that gives only its publication day is that day in the briefing, as it is in a lookup's answer and in a
+// recalled citation: in the writer's item line, in the date check of what the writer wrote and in the dated list. Hamel Husain's "Your AI
+// Product Needs Evals" (recorded from hamel.dev on 2026-12-24) gives only 2024-03-29, which the page reader keeps as midnight UTC, the
+// evening of Mar 28 in New York.
+const EVALS = "https://hamel.dev/blog/posts/evals/";
+// 8:00 AM on Monday 2024-04-01 in New York; the routine last went out the Monday before.
+const APRIL = new Date("2024-04-01T12:00:00.000Z");
+
+function evalsWorld(writer: BriefDeps["writer"]) {
+  const settings = config(SEARCH_ON);
+  const store = ledger();
+  store.recordCheck(spec.id, checkKey(settings, spec), true, "2024-03-20T00:00:00Z");
+  store.saveBriefing({ ...newBriefing({ name: "llm", title: "LLM engineering", days: [1], time: "08:00", prompt: PROMPT, sources: [], today: "2024-03-18" }), sources: [SEARCH_SOURCE] });
+  store.addBriefingLog({ name: "llm", day: "2024-03-25", sentAt: "2024-03-25T12:05:00.000Z", kind: "briefing", entry: { lead: "Last week.", versions: [], links: [], ids: [], titles: [] } });
+  const chat = new FakeChat();
+  const web = briefingWeb(settings, store, () => ({ model: new StandInModel(), reasoning: "low" }), {
+    search: async () => [{ url: EVALS }],
+    page: async (url) => ({ url, body: fixture("briefings/hamel-evals.html"), contentType: "text/html", status: 200 }),
+    resolve: async () => ["93.184.216.34"],
+    now: () => APRIL.getTime(),
+  });
+  const deps: BriefDeps = { ledger: store, chat, ownerId: OWNER, read: { fetch: (async () => new Response("not found", { status: 404 })) as typeof fetch, page: undefined }, writer, web, now: () => APRIL };
+  return { chat, run: () => runDue(deps, plan(store, APRIL), new Tally()) };
+}
+
+test("a saved-search page that gives only its day is that day to the writer, in what the writer may say and in the dated list", async () => {
+  const prompts: string[] = [];
+  const written = evalsWorld({
+    write: async (prompt) => {
+      prompts.push(prompt);
+      return JSON.stringify({ lead: { text: "Hamel Husain wrote on Mar 29 that an AI product needs evals built for its own users' tasks.", cites: [numberOf(prompt, "Your AI Product Needs Evals")] }, sections: [], quiet: false });
+    },
+  });
+  await written.run();
+
+  assert.match(prompts[0]!, /^\[1\] \(community · Search: LLM evaluation methodology · 2024-03-29\) Your AI Product Needs Evals/m);
+  assert.match(written.chat.sent[0]!.text, /Hamel Husain wrote on Mar 29 that an AI product needs evals/);
+
+  const listed = evalsWorld({ unavailable: "no model is ready" });
+  await listed.run();
+
+  assert.match(listed.chat.sent[0]!.text, /• Mar 29 — <a href="https:\/\/hamel\.dev\/blog\/posts\/evals\/">Your AI Product Needs Evals/);
 });
 
 // --- from Telegram ------------------------------------------------------------
