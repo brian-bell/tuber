@@ -207,7 +207,8 @@ test("checking a setting checks each pool model alone and records each result", 
   const settings = config();
   const spec = parseSpec("anthropic/auto")!;
   const asked: string[] = [];
-  const down = new StandInModel({ reply: async () => says("I cannot help.") });
+  // A model that helps with nothing: it names nothing for the finder, which still gives a verdict, a failed one.
+  const down = new StandInModel({ reply: async ({ prompt }) => says(JSON.stringify(prompt[0]).includes("name what they ask a morning digest to read") ? '{"calendars":[],"place":null,"teams":[],"unread":[]}' : "I cannot help.") });
 
   const result = await runPoolChecks(settings, store, spec, (member) => (asked.push(member.id), runChecks(settings, { model: down, reasoning: "low" }, member, store)), true);
 

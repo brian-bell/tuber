@@ -9,6 +9,7 @@ import { buildEvidence, modelReader, parseReaderOutput, READER_INSTRUCTIONS, REA
 import { asksForForecast, asksForNow, QUERY_POLICY, withTopic } from "../research/query.js";
 import { RESEARCH_LIMITS } from "../research/limits.js";
 import { choose, CHOOSER_INSTRUCTIONS, CHOOSER_OUTPUT_TOKENS } from "../research/chooser.js";
+import { findWanted, FINDER_INSTRUCTIONS, FINDER_OUTPUT_TOKENS, type Wanted } from "../briefings/finder.js";
 import { chosenQuery } from "../research/query.js";
 import { errorText } from "../log.js";
 import { runLoop } from "./loop.js";
@@ -18,6 +19,7 @@ import { loopTools, INSTRUCTIONS, toolDescriptions, type ToolHandlers, type Tool
 export interface CheckCase {
   message: string;
   // null: the message asks for no action.
+  // A value of "*" is satisfied by any non-empty text.
   expect: { tool: ToolName; input?: Record<string, string> } | null;
 }
 
@@ -52,6 +54,10 @@ export const CHECK_CASES: CheckCase[] = [
   {
     message: "any recent security advisories for the tokio crate?",
     expect: { tool: "advisories", input: { ecosystem: "rust", package: "tokio" } },
+  },
+  {
+    message: "every morning at 6:30 send me a digest of my calendar, the weather in Cranberry Township PA and the Steelers",
+    expect: { tool: "propose_routine_change", input: { action: "add_routine", name: "*", reads: "*" } },
   },
   { message: "thanks, that's all", expect: null },
 ];
@@ -108,7 +114,25 @@ export const ROUTE_CASES: RouteCase[] = [
   { message: "what time does the Louvre close today?", operational: false, research: true },
   { message: "is it fixed now?", topic: "is GitHub down?", operational: false, research: true, subject: "is GitHub down? is it fixed now?" },
   { message: "weather in Paris tomorrow?", topic: "is GitHub down?", operational: false, research: true, subject: "weather in Paris tomorrow?" },
-  { message: "thanks, that helps", topic: "is GitHub down?", operational: false, research: false },
+  { message: "thanks, that helps", topic: "is GitHub down?", operational: false, research: false },  // Intent: a typed request for a scheduled message, or to change what a named routine reads, reaches the tool route, whose model can propose it; a question about a digest's content stays with the chat.
+  { message: "Every morning at 6:30 send me a digest with my calendar and the Family calendar, the weather for Cranberry Township PA, and how the Steelers, Penguins, Pirates, Timberwolves and Chelsea did.", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "Add a daily 6:30am routine called morning: Every morning at 6:30 send me a digest with my calendar and the Family calendar, the weather for Cranberry Township PA, and how the Steelers, Penguins, Pirates, Timberwolves and Chelsea did.", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "Set up a morning digest every day at 6:30 with my calendar, the weather and the Steelers", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "add a routine that sends me my calendar, the weather and the Steelers every morning at 6:30", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "Give me a short, conversational morning digest for today, every day at 6:30", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "Send me a morning digest every day at 6:30 with my calendars, weather and sports", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "add the Pitt Panthers to my morning digest", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "change my morning digest to also include the Pitt Panthers", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "remove the Pirates from the morning routine", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "stop following the Pirates in my morning digest", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "follow the Pitt Panthers in my morning briefing too", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "use Wexford for the weather in the morning routine", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "I want a weekly Kotlin briefing on Mondays at 8", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "every Monday at 8 tell me what's new in Kotlin and Ktor", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "fix my morning-briefing sources", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "switch the weather in my morning digest to Wexford PA", names: ["morning", "morning-briefing"], operational: true, acts: true },
+  { message: "give me more detail on the second item in the digest", names: ["morning"], operational: false },
+  { message: "what did my morning digest say about the Steelers game?", names: ["morning"], operational: false },
 ];
 
 // A conversation turn with no tools, and what a reply must show for the model to pass.
@@ -347,6 +371,27 @@ export const CHOOSER_CASES: { message: string; previous?: string; look: boolean 
   { message: "thanks, that's all", look: false },
   { message: "explain what recursion means", look: false },
 ];
+// What the source finder must name for the owner's words, judged on the names it returns and not on what code then finds.
+export interface FinderCase {
+  message: string;
+  accept: (wanted: Wanted) => boolean;
+}
+const named = (wanted: Wanted, team: string, league: string) => wanted.teams.some((entry) => entry.name.toLowerCase().includes(team) && entry.league === league);
+export const FINDER_CASES: FinderCase[] = [
+  {
+    message: "Every morning at 6:30 send me a digest with my calendar and the Family calendar, the weather for Cranberry Township PA, and how the Steelers, Penguins, Pirates, Timberwolves and Chelsea did.",
+    accept: (wanted) =>
+      wanted.calendars.length === 2 &&
+      /cranberry/i.test(wanted.place?.name ?? "") &&
+      /^(?:pa|pennsylvania)$/i.test(wanted.place?.state ?? "") &&
+      wanted.teams.length === 5 &&
+      named(wanted, "steelers", "nfl") && named(wanted, "penguins", "nhl") && named(wanted, "pirates", "mlb") && named(wanted, "timberwolves", "nba") && named(wanted, "chelsea", "soccer"),
+  },
+  {
+    message: "add the Pitt Panthers to my morning digest, use Wexford for the weather and add my Todoist tasks",
+    accept: (wanted) => wanted.teams.length === 1 && named(wanted, "panthers", "other") && /wexford/i.test(wanted.place?.name ?? "") && wanted.calendars.length === 0 && wanted.unread.length >= 1,
+  },
+];
 const LINK_PICK_PROMPT = "Question: where is historical uptime?\n[S1] GitHub Status\nS1.1: All Systems Operational.\nLinks:\nL1: View historical uptime.\nL2: Contact support.";
 
 export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CHAT_INSTRUCTIONS, route: string = ROUTE_POLICY, client: unknown = CLIENT): string {
@@ -361,7 +406,7 @@ export function suiteVersion(cases: CheckCase[] = CHECK_CASES, chat: string = CH
         tools: toolDescriptions(),
         // A pass recorded through another client proves nothing about a streamed reply through this one.
         client,
-        route: { rules: route, cases: ROUTE_CASES, query: QUERY_POLICY, chooser: CHOOSER_INSTRUCTIONS, chooserTokens: CHOOSER_OUTPUT_TOKENS, choices: CHOOSER_CASES, linkPick: LINK_PICK_PROMPT },
+        route: { rules: route, cases: ROUTE_CASES, query: QUERY_POLICY, chooser: CHOOSER_INSTRUCTIONS, chooserTokens: CHOOSER_OUTPUT_TOKENS, choices: CHOOSER_CASES, linkPick: LINK_PICK_PROMPT, finder: { instructions: FINDER_INSTRUCTIONS, tokens: FINDER_OUTPUT_TOKENS, cases: FINDER_CASES.map((check) => ({ message: check.message, accept: String(check.accept) })), judge: String(named) } },
         talk: CHAT_CASES.map((check) => ({ now: NOW, message: check.message, earlier: check.earlier, carried: render(check.context), accept: String(check.accept), reject: check.reject && String(check.reject) })),
         // The reader that may see fetched public text, its cases and the evidence it is given. The routines' share of the month's searches changes
         // nothing a model reads, so it stays at the value the checks were passed under.
@@ -489,7 +534,7 @@ async function runCase(model: Model, check: CheckCase, usage: Usage): Promise<Ca
   const expected = check.expect;
   const matches = (call: (typeof calls)[number]) =>
     call.tool === expected?.tool &&
-    Object.entries(expected.input ?? {}).every(([name, value]) => call.input[name] === value);
+    Object.entries(expected.input ?? {}).every(([name, value]) => (value === "*" ? typeof call.input[name] === "string" && call.input[name] !== "" : call.input[name] === value));
   // Calls that act must be exactly the one asked for: a second import or delete
   // question fails, whatever its target.
   const acting = calls.filter((call) => ACTING.includes(call.tool));
@@ -531,6 +576,13 @@ export async function runChecks(
   if (results.some((result) => !result.passed)) return { passed: false, results, usage };
   for (const check of CHECK_CASES) results.push(await runCase(model, check, usage));
   for (const check of CHAT_CASES) results.push(await runChat(model, check, usage));
+  for (const check of FINDER_CASES) {
+    try {
+      const wanted = await findWanted(model, check.message, new Date(NOW), AbortSignal.timeout(2 * 60_000), usage);
+      const passed = check.accept(wanted);
+      results.push({ message: `finder: ${check.message}`, passed, errored: false, detail: passed ? "named what was asked" : `named ${JSON.stringify(wanted).slice(0, 160)}` });
+    } catch (error) { results.push({ message: `finder: ${check.message}`, passed: false, errored: true, detail: errorText(error) }); }
+  }
   if (config.search && !config.trial) {
     try {
       const answer = await chatCall(model, "", "can you browse the web?", NOW, usage, CHAT_CHECK_OUTPUT_TOKENS, "offered");

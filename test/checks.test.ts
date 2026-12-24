@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { said, StandInModel } from "./models.js";
 import { render } from "../src/chat/context.js";
+import { FINDER_OUTPUT_TOKENS } from "../src/briefings/finder.js";
 import { READER_OUTPUT_TOKENS } from "../src/research/reader.js";
 import { deleteTarget } from "../src/command.js";
-import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, checkKey, checkResult, suiteVersion, CHOOSER_CASES, READER_CASES, ROUTE_CASES, runChecks } from "../src/model/checks.js";
+import { CHAT_CASES, CHAT_CHECK_OUTPUT_TOKENS, CHECK_CASES, CHECK_OUTPUT_TOKENS, CHECK_STEPS, FINDER_CASES, checkKey, checkResult, suiteVersion, CHOOSER_CASES, READER_CASES, ROUTE_CASES, runChecks } from "../src/model/checks.js";
 import { reservedCost, TRIAL_LIMIT } from "../src/trial.js";
 import { createModel, parseSpec, poolOf } from "../src/model/providers.js";
 import { config, ledger } from "./fakes.js";
@@ -40,12 +41,23 @@ function readerAnswer(prompt: unknown[]): string {
   return JSON.stringify({ claims: [{ text: line.includes("47°F") ? "It is 47°F with light rain in Boston." : "The service is operational.", spans: [id] }], conflicts: [] });
 }
 
+// What a model that follows the finder's instructions names for each finder check.
+const FOUND: Record<string, object> = {
+  "Every morning at 6:30": { calendars: ["my calendar", "Family"], place: { name: "Cranberry Township", state: "PA" }, teams: [{ name: "Steelers", league: "nfl" }, { name: "Penguins", league: "nhl" }, { name: "Pirates", league: "mlb" }, { name: "Timberwolves", league: "nba" }, { name: "Chelsea", league: "soccer" }], unread: [] },
+  "add the Pitt Panthers": { calendars: [], place: { name: "Wexford", state: "PA" }, teams: [{ name: "Pitt Panthers", league: "other" }], unread: ["Todoist tasks"] },
+};
+function finderAnswer(prompt: unknown[]): string {
+  const sent = JSON.stringify(prompt.at(-1));
+  return JSON.stringify(FOUND[Object.keys(FOUND).find((start) => sent.includes(start))!]);
+}
+
 // Answers every check message as asked, adding `extra` calls after the right one.
 function model(extra: (expected: string) => ReturnType<typeof calls>[] = () => []) {
   return new StandInModel({
     reply: async ({ prompt }) => {
       if (JSON.stringify(prompt[0]).includes("chatting with one person")) return says(chatAnswer(prompt));
       if (JSON.stringify(prompt[0]).includes("numbered passages")) return says(readerAnswer(prompt));
+      if (JSON.stringify(prompt[0]).includes("name what they ask a morning digest to read")) return says(finderAnswer(prompt));
       if (JSON.stringify(prompt[0]).includes("Decide whether a public web page")) {
         const sent = JSON.stringify(prompt.at(-1));
         const check = CHOOSER_CASES.find((item) => sent.includes(item.message))!;
@@ -75,7 +87,7 @@ test("a model that makes exactly the asked calls passes, within the bounded run"
   const { passed, results } = await run(mock);
 
   assert.equal(passed, true, JSON.stringify(results.filter((result) => !result.passed)));
-  assert.ok(mock.asked.length <= CHECK_CASES.length * CHECK_STEPS + CHAT_CASES.length, `${mock.asked.length} requests`);
+  assert.ok(mock.asked.length <= CHECK_CASES.length * CHECK_STEPS + CHAT_CASES.length + FINDER_CASES.length, `${mock.asked.length} requests`);
   for (const call of mock.asked) assert.equal(call.maxTokens, call.tools?.length ? CHECK_OUTPUT_TOKENS : CHAT_CHECK_OUTPUT_TOKENS);
 });
 
@@ -108,13 +120,14 @@ test("the check set's requests, all reserved at their dearest price, fit a trial
   }
 
   assert.equal(sizes.length, 2 * CHECK_CASES.length);
-  assert.equal(chatSizes.length, 2 * CHAT_CASES.length);
+  assert.equal(chatSizes.length, 2 * (CHAT_CASES.length + FINDER_CASES.length));
   const largest = Math.max(...sizes);
   const largestChat = Math.max(...chatSizes);
   for (const model of ["anthropic/claude-opus-5.5", "google/gemini-3.8-flash"]) {
     const worst =
       CHECK_CASES.length * CHECK_STEPS * reservedCost(model, largest + 600, CHECK_OUTPUT_TOKENS)! +
-      CHAT_CASES.length * reservedCost(model, largestChat, CHAT_CHECK_OUTPUT_TOKENS)!;
+      CHAT_CASES.length * reservedCost(model, largestChat, CHAT_CHECK_OUTPUT_TOKENS)! +
+      FINDER_CASES.length * reservedCost(model, largestChat, FINDER_OUTPUT_TOKENS)!;
     assert.ok(worst <= TRIAL_LIMIT, `${model}: ${worst} of ${TRIAL_LIMIT} microdollars with ${largest} bytes`);
   }
 });
@@ -156,7 +169,7 @@ test("a provider that does not answer leaves no verdict on the model", async () 
   assert.equal(passed, false);
   assert.equal(checkResult(config(), store, spec), undefined);
   // A retry would be paid for again.
-  assert.equal(down.asked.length, CHECK_CASES.length + CHAT_CASES.length);
+  assert.equal(down.asked.length, CHECK_CASES.length + CHAT_CASES.length + FINDER_CASES.length);
 });
 
 // Intent: the approved plan's "update the versioned model check; every configured
@@ -266,7 +279,7 @@ test("a tool case that stopped at the output limit before its call leaves no ver
   const { passed, results } = await runChecks(config(), { model: mock, reasoning: "low" }, spec, store);
 
   assert.equal(passed, false);
-  assert.equal(results.filter((result) => result.errored).length, CHECK_CASES.filter((check) => check.expect).length);
+  assert.equal(results.filter((result) => result.errored).length, CHECK_CASES.filter((check) => check.expect).length + FINDER_CASES.length);
   assert.equal(checkResult(config(), store, spec), undefined);
 });
 

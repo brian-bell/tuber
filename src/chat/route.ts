@@ -75,10 +75,36 @@ function onlyName(said: string, names: string[]): boolean {
 
 const plain = (text: string) => text.replace(/[\u2018\u2019]/g, "'");
 
+// A request for a scheduled message: a repeating time or a time of day, and a verb that asks for something to be sent or kept. A question
+// about what a digest said never has both: "give me more detail on the second item" names no time.
+const WEEKDAY_WORD = "(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?s?";
+const REPEATING = new RegExp(`\\b(?:every|each)\\s+(?:day|morning|afternoon|evening|night|weekday|weekend|week|month|${WEEKDAY_WORD})\\b|\\b(?:daily|weekly|everyday|weekdays|weekends)\\b|\\bon\\s+${WEEKDAY_WORD}\\b`, "i");
+const AT_A_TIME = /\bat\s+\d{1,2}(?::\d\d)?\s*(?:am|pm|a\.m\.|p\.m\.)?(?!\w)/i;
+const ASKS_TO_SEND = /\b(?:send|give|tell|text|message|ping|remind|brief|set up|setup|create|make|schedule|start|i want|i need|i'?d like|i would like|have)\b/i;
+const SCHEDULED_THING = /\b(?:digest|briefing|routine|roundup|summary|reminder|update|rundown|report|me)\b/i;
+const QUESTION_START = /^(?:what|what's|whats|who|when|where|why|how|is|are|was|were|does|do|did|has|have|can|will|which)\b/i;
+function asksForSchedule(said: string): boolean {
+  if (QUESTION_START.test(said)) return false;
+  const when = REPEATING.test(said) || (AT_A_TIME.test(said) && BRIEFING_WORD.test(said));
+  return when && ASKS_TO_SEND.test(said) && SCHEDULED_THING.test(said);
+}
+
+// A change to what a routine reads: a verb that adds, drops or swaps a calendar, a place or a team, with the routine named by its name or as
+// "the routine", "the briefing" or "the digest". "to", "from", "in" and the like put the routine after the thing changed ("remove the Pirates from the morning routine").
+const EDIT_VERBS = /^(?:also\s+)?(?:add|include|follow|unfollow|drop|remove|stop following|stop reading|stop including|use|switch|replace|fix|change|update|swap|put)\b/i;
+const NAMES_A_ROUTINE_AFTER = /\b(?:to|from|in|into|on|for|of|with|at)\s+(?:(?:the|my|our|that|this|your)\s+)*(?:[\w-]+\s+){0,2}(?:briefings?|routines?|digests?)\b/i;
+function editsWhatItReads(said: string, names: string[]): boolean {
+  if (!EDIT_VERBS.test(said) || QUESTION_START.test(said)) return false;
+  const after = NAMES_A_ROUTINE_AFTER.test(said) || nameIn(said, names);
+  const object = said.split(/\s+/).slice(1, 6).some((word) => BRIEFING_WORD.test(word) || nameIn(word, names));
+  return after || object;
+}
+
 export function asksToAct(text: string, names: string[]): boolean {
   const said = plain(text).trim().replace(POLITE, "");
   if (ACTS_ON.test(said) || (OBJECT_VERBS.test(said) && WHOLE_OBJECT.test(said.replace(OBJECT_VERBS, "").trim()))) return true;
   if (BRIEFING_VERBS.test(said) && governsBriefing(said)) return true;
+  if (asksForSchedule(said) || editsWhatItReads(said, names)) return true;
   const object = BRIEFING_OBJECT.exec(said);
   // Nobody creates a briefing that exists, so whatever follows is its description: "create a briefing that covers Kubernetes".
   if (object && (/^create\b/i.test(said) || OBJECT_TAIL.test(object[1]!) || SCHEDULE.test(object[1]!))) return true;
@@ -194,8 +220,8 @@ export function mayAct(raw: string, names: string[] = []): boolean {
 // Part of the check set's version: every rule with its flags and the code that applies
 // them, so a change to what routes where, or in what order, must be qualified again.
 export const ROUTE_POLICY = [
-  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, NOT_OBJECT_WORD, EXPLAINING_VERB, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT, BROWSE_CAPABILITY].map(String),
+  ...[QUESTION, CREATIVE, LIVE_TOPIC, SOFT_TOPIC, TIME_ANCHOR, EXPLAINER, PLACE, PERSONAL, CURRENT_FACT, IS_DOWN, EXPLICIT_SEARCH, READING_OR_LINK, ACTS_ON, REPEATING, AT_A_TIME, ASKS_TO_SEND, SCHEDULED_THING, QUESTION_START, EDIT_VERBS, NAMES_A_ROUTINE_AFTER, NOT_OBJECT_WORD, EXPLAINING_VERB, POLITE, BRIEFING_VERBS, BRIEFING_OBJECT, OBJECT_VERBS, OBJECT, BRIEFING_WORD, PROJECT, GO, NAMED_PROJECT, NAME_VERBS, SCHEDULE, FILLER, WHOLE_OBJECT, OBJECT_TAIL, LOOKUP_WORDS, NAMED_VERSION, LATEST_NAME, NOTES_WORDS, REFERS_BACK, REPLACEMENT, BROWSE_CAPABILITY].map(String),
   String(terms), [...STOP].sort().join(" "),
   ...[LAST_30, LAST_30_ASK, WHATS_NEW].map(String), [...FRAME].sort().join(" "), ...[last30Topic].map(String),
-  ...[explains, governsBriefing, nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
+  ...[asksForSchedule, editsWhatItReads, explains, governsBriefing, nameIn, onlyName, namesProject, hasNotesSubject, plain, asksToAct, asksToLookUp, isOperational, mayAct, asksForCurrent, asksForLookup, isFollowUp].map(String),
 ].join("\n");

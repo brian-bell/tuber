@@ -141,7 +141,7 @@ test("the check command keeps to a trial's limit, and only ending the trial clea
   assert.equal(check.status, 1);
   assert.doesNotMatch(check.stderr, /DISPATCHED/);
   assert.match(check.stdout, /spending limit/);
-  assert.match(run("status", true).stdout, /\$1\.25 of \$1\.25/);
+  assert.match(run("status", true).stdout, /\$1\.50 of \$1\.50/);
   assert.doesNotMatch(run("status", false).stdout, /trial limit/);
-  assert.match(run("status", true).stdout, /\$0\.00 of \$1\.25/);
+  assert.match(run("status", true).stdout, /\$0\.00 of \$1\.50/);
 });

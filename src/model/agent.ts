@@ -10,6 +10,7 @@ import { errorText } from "../log.js";
 import type { ReadingLite } from "../readinglite.js";
 import { runLoop, type RunStore, type Sink } from "./loop.js";
 import type { Model } from "./providers.js";
+import { findWanted, type Wanted } from "../briefings/finder.js";
 import { loopTools, INSTRUCTIONS, READING_TOOLS, type ToolHandlers } from "./tools.js";
 
 // A turn is at most this many requests, none retried, each with at most this much
@@ -29,6 +30,8 @@ export interface AgentDeps {
   // looked up from, but it cannot propose a change, run a routine or ask to
   // delete a reading.
   typed?: boolean;
+  // The tool-free call that names what a routine should read from the owner's words (briefings/finder.ts), made with the model that runs the tools.
+  find?: (message: string, now: Date) => Promise<Wanted>;
 }
 
 // The model sees titles, sizes and results, never body text.
@@ -99,7 +102,7 @@ export function liveHandlers(deps: AgentDeps, text: string): ToolHandlers {
     return model;
   };
   return {
-    propose_routine_change: (input, sink) => refusal(sink, once(sink, () => deps.briefings.propose(input, typed))),
+    propose_routine_change: (input, sink) => refusal(sink, once(sink, () => deps.briefings.propose(input, typed, { text, find: deps.find }))),
     run_routine: (input, sink) => refusal(sink, once(sink, () => deps.briefings.runRoutine(input, typed))),
     latest_version: ({ subject }, sink) => refusal(sink, async () => remember(sink, lookup(sink, await deps.briefings.latestVersion(subject)), versionFacts)),
     release_notes: ({ subject, version }, sink) => refusal(sink, async () => remember(sink, lookup(sink, await deps.briefings.releaseNotes(subject, version)), notesFacts)),
@@ -177,7 +180,7 @@ export async function runTurn(model: Model, deps: AgentDeps, text: string, facts
     const result = await runLoop(model, {
       instructions: INSTRUCTIONS,
       message,
-      tools: loopTools(liveHandlers(deps, text), readOnly ? READING_TOOLS : undefined),
+      tools: loopTools(liveHandlers({ find: (message, now) => findWanted(model, message, now), ...deps }, text), readOnly ? READING_TOOLS : undefined),
       maxTurns: MAX_STEPS,
       maxTokens: MAX_OUTPUT_TOKENS,
       signal: AbortSignal.timeout(8 * 60_000),

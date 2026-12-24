@@ -278,19 +278,19 @@ export class FakeYouTube implements GoogleCalls {
 // location, guests with addresses) unless the request names the fields wanted, as the API honours it, so a read that asks for no more
 // than it keeps leaves them out. A calendar's id that is not held answers 404, as Google does when an id stops resolving.
 export class FakeCalendar implements CalendarReader {
-  readonly calendars = new Map<string, { summary: string; events: Record<string, unknown>[] }>();
+  readonly calendars = new Map<string, { summary: string; events: Record<string, unknown>[]; primary?: boolean }>();
   // Every address asked for, in order; the stand-in takes no method, so it can only be read.
   readonly asked: string[] = [];
 
-  hold(id: string, summary: string, events: Record<string, unknown>[] = []): void {
-    this.calendars.set(id, { summary, events });
+  hold(id: string, summary: string, events: Record<string, unknown>[] = [], primary = false): void {
+    this.calendars.set(id, { summary, events, ...(primary ? { primary } : {}) });
   }
 
   async call<T>(address: string): Promise<T> {
     this.asked.push(address);
     const url = new URL(address);
     const path = decodeURIComponent(url.pathname.replace("/calendar/v3", ""));
-    if (path === "/users/me/calendarList") return { items: [...this.calendars].map(([id, { summary }]) => ({ id, summary })) } as T;
+    if (path === "/users/me/calendarList") return { items: [...this.calendars].map(([id, { summary, primary }]) => ({ id, summary, ...(primary ? { primary } : {}) })) } as T;
     const entry = /^\/users\/me\/calendarList\/(.+)$/.exec(path);
     if (entry) {
       const held = this.calendars.get(entry[1]!);
