@@ -125,6 +125,15 @@ test("a feed's name shown before the yes is decoded as item titles are", async (
   assert.match(question, /^Feeds and pages: Simon "Willison's" Weblog & Notes$/m);
 });
 
+// Intent: TUBE-188 review, "an untrusted feed title can become a clickable link in a change question": the question lists names, never addresses,
+// mentions or markup a feed's own title supplies.
+test("a feed's title cannot put a link, a mention or markup in the question", async () => {
+  const w = world(() => ({ feeds: ["https://linky.example.net/feed"] }), () => addLlm(), services);
+  const question = await w.say(DESCRIPTION);
+  assert.match(question, /^Feeds and pages: Free tokens visit everyone Daily News$/m);
+  assert.doesNotMatch(question, /evil|https?:\/\/|\]\(/);
+});
+
 test("a description that mixes a digest's parts with a briefing's sources is refused before any check, however the checks would have gone", async () => {
   const w = world(() => ({ calendars: [], teams: [{ name: "Pitt Panthers", league: "other" }], feeds: [FEED], searches: ["LLM serving news"] }), () => addLlm(), services);
   const question = await w.say(DESCRIPTION);

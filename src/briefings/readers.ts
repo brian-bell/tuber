@@ -150,10 +150,17 @@ function inner(block: string, name: string): string | undefined {
   return cdata ? cdata[1]! : decodeEntities(value);
 }
 
+// A name is shown in a chat that links addresses and formats markup, and a feed chooses its own title, so what could become a link, a mention or
+// formatting is taken out: addresses, bare domain names and markup characters. An ordinary name is left as it is.
+const LINKABLE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s)\]>]*|\bwww\.[^\s)\]>]*|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|ai|app|co|edu|gov|info|me|xyz|ly|us|uk|de|fr|ru|cn|jp|in|tv|gg|sh|to)\b[^\s)\]>]*/gi;
+export function plainName(text: string): string {
+  return text.replace(LINKABLE, " ").replace(/[\[\](){}<>`*_~|\\@#]/g, " ").replace(/\s+/g, " ").trim();
+}
+
 // A feed's own title, as displayed before the owner's yes: the first title before its first item or entry, decoded as item titles are.
 export function feedTitle(xml: string): string | undefined {
   const text = inner(xml.split(/<(?:item|entry)[\s>]/)[0] ?? "", "title")?.replace(/<[^>]*>/g, "").replace(/[\u0000-\u001f\s]+/g, " ").trim();
-  return text ? text.slice(0, 80).trim() : undefined;
+  return text ? plainName(text).slice(0, 80).trim() || undefined : undefined;
 }
 
 function feedLink(block: string, base: string): string | undefined {

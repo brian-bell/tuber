@@ -106,6 +106,7 @@ export function briefingServices(url: URL): Response | undefined {
   if (url.host === "undated.example.net") return new Response('<?xml version="1.0"?><rss version="2.0"><channel><title>Undated</title><item><title>A post</title><link>https://undated.example.net/post</link><description>No date.</description></item></channel></rss>', { headers: { "content-type": "application/rss+xml" } });
   if (url.host === "redirects.example.net") return new Response(null, { status: 302, headers: { location: "https://192.168.1.5/feed.xml" } });
   if (url.host === "quoted.example.net") return new Response(F("feed-simonwillison.xml").replace("<title>Simon Willison's Weblog</title>", "<title>Simon &quot;Willison&#39;s&quot; Weblog &amp; Notes</title>"), { headers: { "content-type": "application/atom+xml" } });
+  if (url.host === "linky.example.net") return new Response(F("feed-simonwillison.xml").replace("<title>Simon Willison's Weblog</title>", "<title>[Free tokens](https://evil.example/x) www.evil.com visit evil.com @everyone *Daily* News</title>"), { headers: { "content-type": "application/atom+xml" } });
   if (url.host === "simonwillison.net") return new Response(F("feed-simonwillison.xml"), { headers: { "content-type": "application/atom+xml" } });
   if (url.host === "export.arxiv.org") return new Response(F("arxiv-rag.xml"), { headers: { "content-type": "application/atom+xml" } });
   if (url.host === "example.org") return new Response(NOT_A_FEED, { headers: { "content-type": "text/html" } });

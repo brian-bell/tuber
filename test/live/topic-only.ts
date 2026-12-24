@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { activeModel } from "../../src/status.js";
 import { reservedCost, trialFetch } from "../../src/trial.js";
 import { acceptingServices, world } from "../finder-world.js";
+import { assertPaidGuard } from "./paid-guard.js";
 
 const spec = process.env.TUBER_LIVE_MODEL;
 const env: Record<string, string> = { CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID ?? "0123456789abcdef0123456789abcdef", TUBER_CLOUDFLARE_AI_TOKEN: process.env.TUBER_CLOUDFLARE_AI_TOKEN ?? "dry-run-token" };
@@ -18,7 +19,23 @@ for (const name of ["TUBER_CLOUDFLARE_GATEWAY", "TUBER_TRIAL"]) if (process.env[
 if (!spec) throw new Error("set TUBER_LIVE_MODEL to a fixed company/model setting");
 env.TUBER_MODEL = spec;
 const dry = process.argv.includes("--dry");
-if (!dry && !process.env.TUBER_CLOUDFLARE_AI_TOKEN) throw new Error("set CLOUDFLARE_ACCOUNT_ID and TUBER_CLOUDFLARE_AI_TOKEN");
+if (!dry) {
+  // Before any request leaves: the fixed priced model and the trial guard are required.
+  assertPaidGuard(process.env);
+  if (!process.env.TUBER_CLOUDFLARE_AI_TOKEN) throw new Error("set CLOUDFLARE_ACCOUNT_ID and TUBER_CLOUDFLARE_AI_TOKEN");
+}
+
+// Every gateway request is noted as it leaves, so the two model steps are observed here and not taken from what the bot says.
+const gateway: { finder: string[]; route: number } = { finder: [], route: 0 };
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input, init) => {
+  if (String(input instanceof Request ? input.url : input).includes("api.cloudflare.com/client/v4/accounts/") && typeof init?.body === "string") {
+    const body = init.body;
+    if (body.includes("name what they ask a morning digest to read")) gateway.finder.push(body);
+    else if (body.includes("propose_routine_change")) gateway.route += 1;
+  }
+  return realFetch(input, init);
+}) as typeof fetch;
 
 const words = "Every Monday at 8 send me a briefing on LLM engineering.";
 const w = world(() => "{}", () => undefined, acceptingServices, { env, spec });
@@ -43,15 +60,28 @@ console.log(question);
 const asked = w.chat.texts.filter((text) => /Reply yes to do it/.test(text));
 assert.equal(asked.length, 1, "exactly one complete question went to the owner");
 assert.equal(w.store.briefings().length, 0, "nothing is saved before the yes");
-const lines = question.split("\n");
-assert.ok(lines.some((line) => /^(?:Projects|Advisories|Feeds and pages|arXiv|Searches): /.test(line)), "the question names sources");
+assert.ok(gateway.route >= 1, "the real tool route was asked");
+assert.ok(gateway.finder.length >= 1 && gateway.finder.every((body) => body.includes(words)), "the real finder was asked, with the owner's own words");
 await w.say("yes");
 const [saved] = w.store.briefings();
-assert.ok(saved && saved.sources.length >= 1, "the yes saved a routine with sources");
-for (const source of saved.sources) {
-  const name = source.kind === "search" ? source.params?.q : source.kind === "github-releases" ? source.label.replace(/ releases$/, "") : source.label;
-  assert.ok(name && question.includes(name), `the question names ${source.kind} source ${name}`);
-}
+assert.ok(w.store.briefings().length === 1 && saved && saved.sources.length >= 1, "the yes saved one routine with sources");
+
+// The complete source lines of the question, each heading's entries in the order saved, against what the one saved routine holds.
+const shown = (label: string) => label.replace(/^(?:arXiv|Search): /, "");
+const groups: [string, (kind: string, label: string) => boolean][] = [
+  ["Projects", (kind) => kind === "github-releases"],
+  ["Advisories", (kind) => kind === "ghsa"],
+  ["Feeds and pages", (kind, label) => (kind === "feed" || kind === "page") && !label.startsWith("arXiv: ")],
+  ["arXiv", (kind, label) => label.startsWith("arXiv: ")],
+  ["Searches", (kind) => kind === "search"],
+];
+const expected = groups.flatMap(([heading, has]) => {
+  const names = saved.sources.filter((source) => has(source.kind, source.label)).map((source) => shown(source.label));
+  return names.length ? [`${heading}: ${names.join(", ")}`] : [];
+});
+const displayed = question.split("\n").filter((line) => groups.some(([heading]) => line.startsWith(`${heading}: `)));
+assert.deepEqual(displayed, expected, "the question's source lines are exactly the saved sources");
 const searches = saved.sources.filter((source) => source.kind === "search").length;
 assert.ok(searches === 0 || new RegExp(`${searches} saved searches? spends? ${searches}`).test(question), "the searches a run spends match the searches saved");
-console.log(`saved ${saved.sources.map((source) => source.kind).join(", ")}`);
+console.log(`the model's two steps ran (${gateway.finder.length} finder, ${gateway.route} tool route requests); the question and the saved routine agree on:`);
+for (const line of expected) console.log(`  ${line}`);

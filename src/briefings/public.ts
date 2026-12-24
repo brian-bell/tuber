@@ -105,8 +105,16 @@ export const MAX_HOPS = 3;
 export async function followPublic(raw: string, deps: { fetch: typeof fetch; resolve?: ((host: string) => Promise<string[]>) | undefined; headers: Record<string, string>; timeoutMs: number }): Promise<Response> {
   let target = raw;
   for (let hop = 0; hop <= MAX_HOPS; hop++) {
-    const url = await assertPublic(target, deps);
-    const res = await deps.fetch(url.toString(), { headers: deps.headers, signal: AbortSignal.timeout(deps.timeoutMs), redirect: "manual" });
+    // One deadline covers the name check and the request of this hop, as the request alone was timed before the check existed.
+    const signal = AbortSignal.timeout(deps.timeoutMs);
+    let url: URL;
+    try {
+      url = await assertPublic(target, { resolve: deps.resolve ? (host) => until(signal, deps.resolve!(host)) : undefined });
+    } catch (error) {
+      signal.throwIfAborted();
+      throw error;
+    }
+    const res = await deps.fetch(url.toString(), { headers: deps.headers, signal, redirect: "manual" });
     if (res.status >= 300 && res.status < 400) {
       const next = res.headers.get("location");
       if (!next) throw new ProbeError("it redirected nowhere");

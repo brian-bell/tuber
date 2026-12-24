@@ -5,7 +5,8 @@ import { createServer } from "node:net";
 import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { Bot } from "../src/bot.js";
-import { isPrivateAddress } from "../src/briefings/public.js";
+import { briefDeps } from "../src/briefings/deps.js";
+import { followPublic, isPrivateAddress } from "../src/briefings/public.js";
 import { createPublicFetch, publicFetch, publicLookup } from "../src/briefings/transport.js";
 import { DeleteGate } from "../src/gate.js";
 import { Importer } from "../src/importer.js";
@@ -90,4 +91,17 @@ test("without a stand-in fetch, setup and every run reach feeds through the publ
   const chat = (bot as unknown as { briefings: { deps: { transport?: unknown; read: { transport?: unknown } } } }).briefings;
   assert.equal(chat.deps.transport, publicFetch);
   assert.equal(chat.deps.read.transport, publicFetch);
+});
+
+// Intent: the same finding for "the installed timer": the standalone `brief` command's reads go through the public-only transport.
+test("the installed timer's briefing run reads feeds through the public-only transport", () => {
+  const deps = briefDeps(config(), ledger(), undefined, false, () => new Date("2026-12-24T11:15:00.000Z"));
+  assert.equal(deps.read.transport, publicFetch);
+});
+
+// Intent: "preserve the previous limit": the name check shares the hop's deadline, so a name that never resolves ends as a timeout, not a wait.
+test("a name that never resolves ends a feed hop at its deadline", { timeout: 5_000 }, async () => {
+  const started = Date.now();
+  await assert.rejects(followPublic("https://feed.example.net/atom", { fetch: (async () => new Response("")) as typeof fetch, resolve: () => new Promise<string[]>(() => {}), headers: {}, timeoutMs: 100 }), /timed? ?out|aborted|timeout/i);
+  assert.ok(Date.now() - started < 2_000);
 });
