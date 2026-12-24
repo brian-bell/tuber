@@ -740,6 +740,49 @@ test("a conversation is kept across every company's models and ended only by ano
   assert.notEqual(chatScope(at("tuber"), w.store, OWNER), moved);
 });
 
+// Intent: the digest holds the owner's calendar, so the privacy reset (a change of gateway, RAM mode at start) deletes what was said about it, with no chat message needed.
+test("exchanges about a digest are deleted by a change of gateway and by RAM mode at start, before any message", () => {
+  const w = world();
+  const at = (gateway: string) => config({ TUBER_CLOUDFLARE_GATEWAY: gateway });
+  const scope = chatScope(at("tuber"), w.store, OWNER);
+  new DigestTurns(w.store, false).record(scope, WEDNESDAY, { snapshot: 900, userMessage: 1, replyMessage: 2, user: "when is the dentist?", reply: "At nine.", at: WEDNESDAY });
+  assert.equal(new DigestTurns(w.store, false).turns(scope, WEDNESDAY).length, 1);
+  chatScope(at("elsewhere"), w.store, OWNER);
+  assert.equal(w.store.setting("chat_digest_turns"), undefined);
+  assert.equal(new DigestTurns(w.store, false).turns(scope, WEDNESDAY).length, 0);
+
+  new DigestTurns(w.store, false).record(scope, WEDNESDAY, { snapshot: 900, userMessage: 1, replyMessage: 2, user: "when is the dentist?", reply: "At nine.", at: WEDNESDAY });
+  new DigestTurns(w.store, true);
+  assert.equal(w.store.setting("chat_digest_turns"), undefined);
+});
+
+// Intent: an answer sent after a question is not visible to it, as in the living conversation, so a queued follow-up cannot read it.
+test("a question about a digest does not see an answer that was sent after it was typed", () => {
+  const w = world();
+  const held = new DigestTurns(w.store, false);
+  held.record("k", WEDNESDAY, { snapshot: 900, userMessage: 10, replyMessage: 12, user: "when is the dentist?", reply: "At nine.", at: WEDNESDAY });
+  const [seen] = held.turns("k", WEDNESDAY, 11);
+  assert.equal(seen!.user, "when is the dentist?");
+  assert.equal(seen!.reply, "");
+  assert.equal(held.turns("k", WEDNESDAY, 13)[0]!.reply, "At nine.");
+});
+
+// Intent: "ask questions after a digest": a reply to an older digest answer keeps that exchange's question, once with its answer, however much else was said.
+test("a reply to a digest answer carries that question and answer once, even after many other digest exchanges", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "hello there");
+  w.chat.messageId = 1000;
+  w.store.addSnapshot({ chatId: OWNER, messageId: 900, provider: scopeOf(w), name: "morning", title: "Morning digest", kind: "digest", sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: [{ text: "Calendar: Dentist at 9.", from: [] }], sources: [] });
+  await say(w, bot, "when is the dentist?", 900);
+  const first = w.chat.sent.at(-1)!.messageId;
+  for (let i = 0; i < 4; i++) await say(w, bot, `digest filler ${i} ${"x".repeat(1500)}`, 900);
+  await say(w, bot, "and who goes with me?", first);
+  const text = lastChat(w);
+  assert.equal(text.match(/when is the dentist\?/g)?.length, 1);
+  assert.equal(text.match(/Chat reply 2/g)?.length ?? 0, 1);
+});
+
 // Intent: the approved disk choice limits retention to 24 hours, and RAM mode keeps the conversation off the state folder.
 test("in RAM mode what an earlier disk run left in the state folder is deleted at start", async () => {
   const w = world();

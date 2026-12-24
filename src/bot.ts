@@ -19,7 +19,7 @@ import { extractUrls } from "./links.js";
 import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission, type Unsent } from "./receipt.js";
 import { chatTurn, livingTurn } from "./chat/answer.js";
 import { factsReply, savedFacts } from "./chat/facts.js";
-import { carriedTurns, earlierText, pickOffered, render, select, terms } from "./chat/context.js";
+import { type Chosen, carriedTurns, earlierText, pickOffered, render, select, terms } from "./chat/context.js";
 import { LIVING_LIMITS, LivingChat, type Guard, type Turn } from "./chat/living.js";
 import { DigestTurns } from "./chat/digest-turns.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
@@ -1040,6 +1040,16 @@ export class Bot {
     };
   }
 
+  // The context of an answer that is not added to the living conversation. The exchange a reply points at is written out once, whole, after the
+  // others, so a full context never drops its question and its answer is not given twice.
+  private stateless(chosen: Chosen): string {
+    if (!chosen.target?.digest) return [render(chosen), earlierText(carriedTurns(chosen))].filter(Boolean).join("\n");
+    const turns = carriedTurns(chosen);
+    const target = chosen.target ? turns.filter((turn) => turn.replyMessage === chosen.target!.replyMessage) : [];
+    const rest = turns.filter((turn) => !target.includes(turn));
+    return [render({ ...chosen, target: undefined }), earlierText(rest), earlierText(target)].filter(Boolean).join("\n");
+  }
+
   // The living conversation's exchanges and those about a digest, oldest first, for deciding what a follow-up points to.
   private async exchanges(message: TelegramMessage): Promise<Turn[]> {
     const chatId = message.chat.id;
@@ -1496,7 +1506,7 @@ export class Bot {
       const model = this.model(spec, chatId);
       reply = kept
         ? (await livingTurn(this.living, model, guard, { chatId, messageId: message.message_id, snapshot: chosen.picked?.messageId ?? null, carried: render(chosen), text: said, now, web })).text
-        : await chatTurn(model, [render(chosen), earlierText(carriedTurns(chosen))].filter(Boolean).join("\n"), said, now, web);
+        : await chatTurn(model, this.stateless(chosen), said, now, web);
     } catch (err) {
       // Tuber tries no other model: the setting the owner chose is the only one asked (Auto Router picks inside its checked pool, by Cloudflare).
       return { text: `Model unavailable: ${errorText(err)}` };

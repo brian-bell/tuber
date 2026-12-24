@@ -19,7 +19,10 @@ export class DigestTurns {
   constructor(
     private readonly ledger: Ledger,
     private readonly ram: boolean,
-  ) {}
+  ) {
+    // Words an earlier run in disk mode left are gone before the first message, whichever mode holds the next conversation.
+    if (ram) this.clear();
+  }
 
   private read(): Held | undefined {
     if (this.ram) return this.inRam;
@@ -41,7 +44,8 @@ export class DigestTurns {
   turns(scope: string, now: number, before = Number.MAX_SAFE_INTEGER): Turn[] {
     return this.held(scope, now)
       .filter((turn) => turn.userMessage < before)
-      .map((turn) => ({ ...turn, digest: true as const }));
+      // An answer sent after the question that would recall it is not yet visible to that question, as in the living conversation.
+      .map((turn) => ({ ...turn, reply: turn.replyMessage < before ? turn.reply : "", digest: true as const }));
   }
 
   record(scope: string, now: number, turn: Omit<Turn, "id" | "subject" | "digest">): void {

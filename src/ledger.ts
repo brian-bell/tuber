@@ -666,6 +666,8 @@ export class Ledger {
           .prepare("INSERT INTO settings (name, value) VALUES ('chat_epoch', '1') ON CONFLICT(name) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)")
           .run();
       }
+      // Exchanges about a digest are conversation words too (chat/digest-turns.ts).
+      this.db.prepare("DELETE FROM settings WHERE name = 'chat_digest_turns'").run();
       this.db.prepare("DELETE FROM settings WHERE name = 'chat_session'").run();
       this.db.prepare("INSERT INTO settings (name, value) VALUES ('chat_identity', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value").run(identity);
       this.db.exec("COMMIT");
