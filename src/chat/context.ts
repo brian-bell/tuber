@@ -222,7 +222,7 @@ export function render(chosen: Chosen, limit = CARRY_BYTES): string {
   // Each briefing is a header, the outcomes of its sources and its claims. A source that was read
   // without trouble and that the message does not name is the first line to go, before any exchange.
   const blocks = chosen.snapshots.map((snapshot) => {
-    const header = `Briefing "${snapshot.title}", sent ${stamp(Date.parse(snapshot.sentAt))} as Telegram message ${snapshot.messageId}${snapshot.kind === "list" ? ` as a dated list, not a write-up${snapshot.note ? ` (${snapshot.note})` : ""}` : snapshot.note ? ` (${snapshot.note})` : ""}. What follows was true of the sources then and has not been rechecked.`;
+    const header = `Briefing "${snapshot.kind === "digest" ? cut(snapshot.title, 200) : snapshot.title}", sent ${stamp(Date.parse(snapshot.sentAt))} as Telegram message ${snapshot.messageId}${snapshot.kind === "list" ? ` as a dated list, not a write-up${snapshot.note ? ` (${snapshot.note})` : ""}` : snapshot.note ? ` (${snapshot.note})` : ""}. What follows was true of the sources then and has not been rechecked.`;
     const claims = snapshot.claims.map((claim, index) => {
       const cited = (claim.cited ?? []).slice(0, 3).map((item) => `"${cut(item.title, 80)}"${item.date ? ` (${item.date.slice(0, 10)})` : ""}`);
       return `- Claim ${index + 1}${claim.from.length ? ` (from ${claim.from.join(", ")}${cited.length ? `; cites ${cited.join(", ")}` : ""})` : ""}: ${cut(claim.text, LINE_BYTES)}`;
@@ -269,13 +269,22 @@ export function targetText(turn: Turn, bytesLeft: number): string {
   return [`The exchange the person is replying to:`, `[${stamp(turn.at)}] You: ${cut(turn.user, side)}`, ...(turn.reply ? [`[${stamp(turn.at)}] Tuber: ${cut(turn.reply, side)}`] : [])].join("\n");
 }
 
+// render keeps a briefing's fixed lines (heading, one outcome per source) whatever its limit, so a digest's text is cut here: whole lines
+// from the end first, then the last line that remains.
+function clamp(text: string, max: number): string {
+  const lines = text.split("\n");
+  while (lines.length > 1 && bytes(lines.join("\n")) > max) lines.pop();
+  return cut(lines.join("\n"), max);
+}
+
 // What a message about a digest is given, as one text of at most CARRY_BYTES: the briefing, the exchange a reply points at (up to half), and
 // as many of the other exchanges about that digest as the rest holds. The newlines between the parts are counted.
 export function digestContext(chosen: Chosen): string {
   const turns = carriedTurns(chosen);
   const target = chosen.target ? turns.find((turn) => turn.replyMessage === chosen.target!.replyMessage) : undefined;
   const rest = turns.filter((turn) => turn !== target);
-  const briefing = render({ ...chosen, target: undefined }, target ? CARRY_BYTES / 2 : (CARRY_BYTES * 3) / 4);
+  const room = target ? CARRY_BYTES / 2 : (CARRY_BYTES * 3) / 4;
+  const briefing = clamp(render({ ...chosen, target: undefined }, room), room);
   const picked = target ? targetText(target, CARRY_BYTES / 2) : "";
   const joins = 2;
   return [briefing, earlierText(rest, bytes(briefing) + bytes(picked) + joins), picked].filter(Boolean).join("\n");

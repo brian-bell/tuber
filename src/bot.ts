@@ -1040,7 +1040,7 @@ export class Bot {
     };
   }
 
-  // The context of an answer that is not added to the living conversation. The exchange a reply points at is written out once, whole, after the
+  // The context of an answer that is not added to the living conversation. The exchange a reply points at is written out once, bounded, after the
   // others, so a full context never drops its question and its answer is not given twice.
   private stateless(chosen: Chosen): string {
     if (chosen.picked?.kind === "digest" || chosen.target?.digest) return digestContext(chosen);

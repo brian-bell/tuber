@@ -811,7 +811,7 @@ test("a reply to a digest answer that is oversized keeps part of its question an
 
 // Intent: what a message about a digest is given never passes the 8 KiB the context may carry, however a reply, a naming message, the briefing and the earlier exchanges happen to add up, headings and joins included.
 test("the context given for a digest question stays within 8 KiB whatever sizes its parts have", () => {
-  const snapshot = { chatId: OWNER, messageId: 900, provider: "k", name: "morning", title: "Morning digest", kind: "digest" as const, sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: Array.from({ length: 20 }, (_, i) => ({ text: `Calendar: Event ${i} ${"padding ".repeat(40)}`, from: [] })), sources: [] };
+  const snapshot = { chatId: OWNER, messageId: 900, provider: "k", name: "morning", title: `Morning digest ${"é".repeat(3000)}`, kind: "digest" as const, sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: Array.from({ length: 20 }, (_, i) => ({ text: `Calendar: Event ${i} ${"padding ".repeat(40)}`, from: [] })), sources: [] };
   const turn = (id: number, size: number): Turn => ({ id, subject: null, snapshot: 900, digest: true, userMessage: id * 10, replyMessage: id * 10 + 1, user: `question ${id} ${"q".repeat(size)}`, reply: `answer ${id} ${"a".repeat(size)}`, at: WEDNESDAY - HOUR + id });
   for (let size = 300; size < 420; size++) {
     // Many small exchanges, so the earlier turns fill whatever room is left to within a few bytes.

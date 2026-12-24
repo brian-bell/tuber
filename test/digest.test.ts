@@ -4,7 +4,7 @@ import { apply, ChangeError, newBriefing, preview, probedSource } from "../src/b
 import { runDue, runNow, plan, type BriefDeps } from "../src/briefings/run.js";
 import { etInstant } from "../src/briefings/time.js";
 import type { BriefingDef, SourceDef } from "../src/briefings/types.js";
-import { carriedTurns, earlierText, render as renderContext, select } from "../src/chat/context.js";
+import { carriedTurns, digestContext, earlierText, render as renderContext, select } from "../src/chat/context.js";
 import type { Turn } from "../src/chat/living.js";
 import { moon, sunset } from "../src/digest/astro.js";
 import { overlaps, readCalendar } from "../src/digest/calendar.js";
@@ -651,7 +651,7 @@ test("the pages a digest's Sports rows stand on are carried for a question about
   const ask = (messageId: number, text: string) => {
     const chosen = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId, replyTo: sentAt.messageId, text, now: at });
     assert.ok("snapshots" in chosen);
-    return render(chosen);
+    return digestContext(chosen);
   };
   for (const text of ["Where are they playing today?", "Where are the Bucks from?", "Is the page wrong about the score?", "What time does it start?"]) assert.doesNotMatch(ask(700, text), /espn\.com/, text);
   for (const text of ["Where did that score come from?", "What is your source?", "Give me the link"]) assert.match(ask(701, text), /Source page-1 \(www\.espn\.com/, text);
@@ -665,7 +665,7 @@ test("the pages a digest's Sports rows stand on are carried for a question about
   memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 708, replyMessage: 709, user: "who plays?", reply: "Penguins: https://www.espn.com/nhl/recap/_/gameId/401.", at });
   const earlier = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 713, replyTo: sentAt.messageId, text: "What's your source for the sunset?", now: at + 30_000 });
   assert.ok("snapshots" in earlier);
-  assert.doesNotMatch(render(earlier), /espn\.com/);
+  assert.doesNotMatch(digestContext(earlier), /espn\.com/);
   // The section's own name and the words of the request do not pick claims: "Sports" is in every Sports row's text.
   const named = ask(703, "Give me the source for the Penguins in Sports");
   assert.match(named, /gameId\/401/);
@@ -674,8 +674,8 @@ test("the pages a digest's Sports rows stand on are carried for a question about
   memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 704, replyMessage: 705, user: "who plays?", reply: "Penguins: https://www.espn.com/nhl/recap/_/gameId/401. Wolves: https://www.espn.com/nba/game/_/gameId/402.", at });
   const mixed = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 706, replyTo: sentAt.messageId, text: "Give me the source for the Penguins in Sports", now: at + 30_000 });
   assert.ok("snapshots" in mixed);
-  assert.match(render(mixed), /Penguins: https:\/\/www\.espn\.com\/nhl\/recap\/_\/gameId\/401/);
-  assert.match(render(mixed), /Wolves: \[page left out\]/);
+  assert.match(digestContext(mixed), /Penguins: https:\/\/www\.espn\.com\/nhl\/recap\/_\/gameId\/401/);
+  assert.match(digestContext(mixed), /Wolves: \[page left out\]/);
   // A page a digest answer named earlier is not brought back by a question that is not about sources.
   memory.record(OWNER, { snapshot: sentAt.messageId, digest: true, userMessage: 710, replyMessage: 711, user: "where did that come from?", reply: "From https://www.espn.com/nhl/recap/_/gameId/401.", at });
   const later = selectFrom(memory, ledger, "k", { chatId: OWNER, messageId: 712, replyTo: 711, text: "and the Penguins' next game?", now: at + 60_000 });
