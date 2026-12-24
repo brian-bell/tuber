@@ -263,13 +263,20 @@ export function render(chosen: Chosen): string {
 
 // The earlier turns written out, newest last and the oldest dropped first, for an answer that is not added to the conversation: a forwarded
 // message, or a yes or no nothing was waiting for.
-export function earlierText(turns: Turn[]): string {
+// Both sides of the one exchange a reply points at, each cut so that the exchange always fits whole in what earlierText may carry.
+export function boundedTurn(turn: Turn): Turn {
+  const side = Math.floor(CARRY_BYTES / 2) - 200;
+  return { ...turn, user: cut(turn.user, side), reply: cut(turn.reply, side) };
+}
+
+// The earlier turns written out within the carry limit less `reserve` bytes already spent on the exchange a reply points at.
+export function earlierText(turns: Turn[], reserve = 0): string {
   const lines = turns.map((turn) => [`[${stamp(turn.at)}] You: ${turn.user}`, ...(turn.reply ? [`[${stamp(turn.at)}] Tuber: ${turn.reply}`] : [])].join("\n"));
   const kept: string[] = [];
   let size = 0;
   for (const line of lines.reverse()) {
     size += bytes(line) + 1;
-    if (size > CARRY_BYTES) break;
+    if (size > CARRY_BYTES - reserve) break;
     kept.unshift(line);
   }
   return kept.length > 0 ? `Earlier in this conversation:\n${kept.join("\n")}` : "";

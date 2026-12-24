@@ -19,7 +19,7 @@ import { extractUrls } from "./links.js";
 import { currentTrace, receipt, Trace, traceChat, withTrace, type Admission, type Unsent } from "./receipt.js";
 import { chatTurn, livingTurn } from "./chat/answer.js";
 import { factsReply, savedFacts } from "./chat/facts.js";
-import { type Chosen, carriedTurns, earlierText, pickOffered, render, select, terms } from "./chat/context.js";
+import { type Chosen, boundedTurn, carriedTurns, earlierText, pickOffered, render, select, terms } from "./chat/context.js";
 import { LIVING_LIMITS, LivingChat, type Guard, type Turn } from "./chat/living.js";
 import { DigestTurns } from "./chat/digest-turns.js";
 import { chatScope, reconcileChat } from "./chat/scope.js";
@@ -1047,7 +1047,8 @@ export class Bot {
     const turns = carriedTurns(chosen);
     const target = chosen.target ? turns.filter((turn) => turn.replyMessage === chosen.target!.replyMessage) : [];
     const rest = turns.filter((turn) => !target.includes(turn));
-    return [render({ ...chosen, target: undefined }), earlierText(rest), earlierText(target)].filter(Boolean).join("\n");
+    const reserved = earlierText(target.map(boundedTurn));
+    return [render({ ...chosen, target: undefined }), earlierText(rest, Buffer.byteLength(reserved, "utf8")), reserved].filter(Boolean).join("\n");
   }
 
   // The living conversation's exchanges and those about a digest, oldest first, for deciding what a follow-up points to.

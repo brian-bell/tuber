@@ -783,6 +783,22 @@ test("a reply to a digest answer carries that question and answer once, even aft
   assert.equal(text.match(/Chat reply 2/g)?.length ?? 0, 1);
 });
 
+// Intent: a reply to a digest answer keeps its question and answer even when the exchange alone is as long as a message may be (Telegram allows 4,096 characters, multibyte ones included).
+test("a reply to a digest answer that is oversized keeps part of its question and of its answer, once", async () => {
+  const w = world();
+  const bot = boot(w);
+  await say(w, bot, "hello there");
+  w.chat.messageId = 1000;
+  w.store.addSnapshot({ chatId: OWNER, messageId: 900, provider: scopeOf(w), name: "morning", title: "Morning digest", kind: "digest", sentAt: new Date(WEDNESDAY - HOUR).toISOString(), claims: [{ text: "Calendar: Dentist at 9.", from: [] }], sources: [] });
+  await say(w, bot, `QSTART ${"😀".repeat(3000)} QEND`, 900);
+  const first = w.chat.sent.at(-1)!.messageId;
+  await say(w, bot, "and who goes with me?", first);
+  const text = lastChat(w);
+  assert.equal(text.match(/QSTART/g)?.length, 1);
+  assert.equal(text.match(/Chat reply 2/g)?.length ?? 0, 1);
+  assert.ok(Buffer.byteLength(text, "utf8") < 24_000);
+});
+
 // Intent: the approved disk choice limits retention to 24 hours, and RAM mode keeps the conversation off the state folder.
 test("in RAM mode what an earlier disk run left in the state folder is deleted at start", async () => {
   const w = world();
