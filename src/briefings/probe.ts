@@ -1,15 +1,14 @@
 // Decides whether an address the owner gave may become a briefing source. It must
 // be an https address that reaches a public host, and it must answer with dated
 // items: a page with no dates cannot say what is new, so it is not saved.
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
-import { parseFeed, readSource, SEARCH_PAGES, SourceError } from "./readers.js";
+import { assertPublic, ProbeError } from "./public.js";
+import { feedTitle, parseFeed, readSource, SEARCH_PAGES, SourceError } from "./readers.js";
 import type { SourceDef } from "./types.js";
 import { MAX_QUERY_CHARS, MAX_QUERY_WORDS, chosenQuery, privateQueryReason } from "../research/query.js";
 import type { CalendarReader } from "../digest/calendar.js";
 import { USER_AGENT } from "../sources/web.js";
 
-export class ProbeError extends Error {}
+export { ProbeError, isPrivateAddress, assertPublic, resolveAll } from "./public.js";
 
 export interface ProbeDeps {
   fetch: typeof fetch;
@@ -17,72 +16,6 @@ export interface ProbeDeps {
   resolve: (host: string) => Promise<string[]>;
   // The owner's Google sign-in, which a digest's calendar address is checked with; absent where there is none.
   google?: CalendarReader | undefined;
-}
-
-export const resolveAll = async (host: string): Promise<string[]> => (await lookup(host, { all: true })).map((entry) => entry.address);
-
-function v4(parts: number[]): boolean {
-  const [a, b] = parts as [number, number, number, number];
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 192 && b === 0 && parts[2] === 0) ||
-    (a === 198 && (b === 18 || b === 19))
-  );
-}
-
-// Loopback, private, link-local, shared, multicast and reserved ranges.
-export function isPrivateAddress(address: string): boolean {
-  const ip = address.replace(/^\[|\]$/g, "").toLowerCase();
-  if (isIP(ip) === 4) return v4(ip.split(".").map(Number));
-  if (isIP(ip) !== 6) return true;
-  const mapped = /^(?:0{0,4}:){0,5}ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip) ?? /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
-  if (mapped) return v4(mapped[1]!.split(".").map(Number));
-  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
-  if (hex) {
-    const high = parseInt(hex[1]!, 16);
-    const low = parseInt(hex[2]!, 16);
-    return v4([high >> 8, high & 255, low >> 8, low & 255]);
-  }
-  return ip === "::" || ip === "::1" || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || /^ff/.test(ip);
-}
-
-const LOCAL_NAME = /(^|\.)(localhost|local|internal|lan|home|corp|intranet|localdomain)$|^[^.]+$/;
-
-// Throws unless the address is an https one with no credentials whose host is a
-// public name or address.
-export async function assertPublic(raw: string, deps: Pick<ProbeDeps, "resolve">): Promise<URL> {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new ProbeError("that is not a web address");
-  }
-  if (url.protocol !== "https:") throw new ProbeError("only https addresses are accepted");
-  if (url.username || url.password) throw new ProbeError("an address with a sign-in in it is refused");
-  if (url.port && url.port !== "443") throw new ProbeError("only the standard https port is accepted");
-  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
-  if (isIP(host)) {
-    if (isPrivateAddress(host)) throw new ProbeError("that address is on a private or loopback network, so it is refused");
-    return url;
-  }
-  if (LOCAL_NAME.test(host)) throw new ProbeError("that name is local, so it is refused");
-  let addresses: string[];
-  try {
-    addresses = await deps.resolve(host);
-  } catch {
-    throw new ProbeError(`${host} does not resolve`);
-  }
-  if (addresses.length === 0 || addresses.some(isPrivateAddress)) {
-    throw new ProbeError("that name reaches a private or loopback address, so it is refused");
-  }
-  return url;
 }
 
 export interface Probed {
@@ -167,7 +100,7 @@ export async function probeSource(raw: string, deps: ProbeDeps, since: Date): Pr
     };
     let items;
     try {
-      items = await readSource(source, { fetch: deps.fetch, page: undefined, since });
+      items = await readSource(source, { fetch: deps.fetch, resolve: deps.resolve, page: undefined, since });
     } catch (err) {
       throw new ProbeError(err instanceof SourceError ? `${slug} releases: ${err.message}` : `${slug} releases could not be read`);
     }
@@ -179,14 +112,6 @@ export async function probeSource(raw: string, deps: ProbeDeps, since: Date): Pr
   const probed = dated(items.flatMap((item) => (item.date ? [item.date] : [])), { label: url.hostname, kind: "feed", url: url.toString(), official: false });
   const title = feedTitle(body);
   return title ? { ...probed, title } : probed;
-}
-
-// The feed's own title: the first <title> before its first item or entry.
-function feedTitle(xml: string): string | undefined {
-  const head = xml.split(/<(?:item|entry)[\s>]/)[0] ?? "";
-  const raw = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(head)?.[1];
-  const text = raw?.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").replace(/&lt;|&gt;|&quot;|&#39;/g, "").replace(/[\u0000-\u001f\s]+/g, " ").trim();
-  return text ? text.slice(0, 80).trim() : undefined;
 }
 
 function dated(dates: string[], source: Probed["source"]): Probed {

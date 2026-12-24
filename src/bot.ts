@@ -243,7 +243,7 @@ export class Bot {
       chat,
       ownerId,
       statusDir: config.statusDir,
-      read: { fetch: web?.fetch ?? fetch, page: web?.page ?? browserFetch(config.browserSocket) },
+      read: { fetch: web?.fetch ?? fetch, resolve: web?.resolve ?? resolveAll, page: web?.page ?? browserFetch(config.browserSocket) },
       writer: () => briefingWriter(config, ledger, (spec) => this.model(spec)),
       web: () =>
         briefingWeb(config, ledger, (spec) => this.model(spec), {

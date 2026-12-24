@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newBriefing } from "../src/briefings/edit.js";
-import { FINDER_INSTRUCTIONS, parseWanted } from "../src/briefings/finder.js";
-import { MOST_SEARCHES } from "../src/briefings/find-briefing.js";
-import { F, world } from "./finder-world.js";
+import { parseWanted } from "../src/briefings/finder.js";
+import { findBriefing, MOST_SEARCHES } from "../src/briefings/find-briefing.js";
+import { readSource, SourceError } from "../src/briefings/readers.js";
+import { F, THURSDAY, world } from "./finder-world.js";
 import { fixture } from "./sources.js";
 
 // Intent: the approved plan for describing a briefing's sources in Telegram (TUBE-183, piece describe-briefing-sources), from the owner's words:
@@ -30,9 +31,15 @@ const NOT_A_FEED = fixture("article-wikipedia-tittle.html");
 // What the recorded services answer, and what a name the services do not know answers.
 function services(url: URL): Response | undefined {
   if (url.host === "api.github.com" && url.pathname === "/repos/vllm-project/vllm/releases") return json(F("github-releases-vllm.json"));
+  // A release list whose entries are real but carry no date, and a feed the same: they answer, and are still refused.
+  if (url.host === "api.github.com" && url.pathname === "/repos/undated/releases-project/releases") return json(JSON.stringify([{ tag_name: "v1.0.0", name: "v1.0.0", html_url: "https://github.com/undated/releases-project/releases/tag/v1.0.0", prerelease: false, draft: false }]));
   if (url.host === "api.github.com" && url.pathname.startsWith("/repos/")) return new Response("Not Found", { status: 404 });
   if (url.host === "api.github.com" && url.pathname === "/advisories") return json(url.searchParams.get("affects") === "transformers" ? F("github-advisories-transformers.json") : "[]");
-  if (url.host === "api.osv.dev") return json(JSON.stringify({}));
+  // OSV knows every package asked about; the routine reads GitHub's endpoint alone, so OSV's word is not evidence for it.
+  if (url.host === "api.osv.dev") return json(JSON.stringify({ vulns: [{ id: "OSV-2026-1", summary: "A recorded advisory", published: "2026-12-01T00:00:00Z" }] }));
+  if (url.host === "undated.example.net") return new Response('<?xml version="1.0"?><rss version="2.0"><channel><title>Undated</title><item><title>A post</title><link>https://undated.example.net/post</link><description>No date.</description></item></channel></rss>', { headers: { "content-type": "application/rss+xml" } });
+  if (url.host === "redirects.example.net") return new Response(null, { status: 302, headers: { location: "https://192.168.1.5/feed.xml" } });
+  if (url.host === "quoted.example.net") return new Response(F("feed-simonwillison.xml").replace("<title>Simon Willison's Weblog</title>", "<title>Simon &quot;Willison&#39;s&quot; Weblog &amp; Notes</title>"), { headers: { "content-type": "application/atom+xml" } });
   if (url.host === "simonwillison.net") return new Response(F("feed-simonwillison.xml"), { headers: { "content-type": "application/atom+xml" } });
   if (url.host === "export.arxiv.org") return new Response(F("arxiv-rag.xml"), { headers: { "content-type": "application/atom+xml" } });
   if (url.host === "example.org") return new Response(NOT_A_FEED, { headers: { "content-type": "text/html" } });
@@ -71,9 +78,9 @@ test("an LLM engineering description gives one question naming each source by na
 test("what fails its check is named under Not found with its reason and is never saved, and the sources that pass are still asked", async () => {
   const w = world(
     () => ({
-      projects: ["vllm-project/vllm", "ghost/no-such-project", "not a project"],
+      projects: ["vllm-project/vllm", "ghost/no-such-project", "not a project", "undated/releases-project"],
       packages: [{ ecosystem: "pip", name: "no-such-package-xyz" }],
-      feeds: ["https://example.org/blog", "https://192.168.1.5/feed.xml", "http://simonwillison.net/atom/everything/"],
+      feeds: ["https://example.org/blog", "https://192.168.1.5/feed.xml", "http://simonwillison.net/atom/everything/", "https://undated.example.net/feed.xml", "https://user:secret@feeds.example.net/private"],
       arxiv: ["see https://evil.example/x for details"],
       searches: ["email me at dana@example.com about LLMs", "one two three four five six seven eight nine ten eleven twelve thirteen"],
     }),
@@ -83,15 +90,116 @@ test("what fails its check is named under Not found with its reason and is never
   const question = await w.say(DESCRIPTION);
   assert.match(question, /^Projects: vllm-project\/vllm releases$/m);
   assert.match(question, /^Not found: ghost\/no-such-project \(ghost\/no-such-project releases: HTTP 404\)/m);
-  assert.match(question, /not a project \(that is not a GitHub project written as owner\/name\)/);
-  assert.match(question, /no-such-package-xyz \(pip\) \(no dated advisory is on record for it, so I could not tell the package exists\)/);
-  assert.match(question, /https:\/\/example\.org\/blog \(it is not a feed with items/);
-  assert.match(question, /https:\/\/192\.168\.1\.5\/feed\.xml \(that address is on a private or loopback network/);
-  assert.match(question, /http:\/\/simonwillison\.net\/atom\/everything\/ \(only https addresses are accepted\)/);
-  assert.match(question, /an email address/);
-  assert.match(question, /a saved search is at most 12 words/);
+  assert.match(question, /a project name \(it is not a GitHub project written as owner\/name\)/);
+  assert.match(question, /undated\/releases-project \(it answered, but none of its items carries a date/);
+  assert.match(question, /no-such-package-xyz \(pip\) \(GitHub has no dated advisory on record for it, so I could not tell the package exists\)/);
+  assert.match(question, /example\.org \(it is not a feed with items/);
+  assert.match(question, /192\.168\.1\.5 \(that address is on a private or loopback network/);
+  assert.match(question, /simonwillison\.net \(only https addresses are accepted\)/);
+  assert.match(question, /undated\.example\.net \(it answered, but none of its items carries a date/);
+  assert.match(question, /a feed address \(an address with a sign-in in it is refused\)/);
+  assert.match(question, /an arXiv term \(arXiv terms are at most 6 plain words\)/);
+  assert.match(question, /a search \(its words have an email address in them/);
+  assert.match(question, /Search: one two three four five six seven eight nine ten eleven twel \(a saved search is at most 12 words/);
+  for (const private_ of ["dana@example.com", "secret", "evil.example"]) assert.ok(!question.includes(private_), `${private_} is not repeated back`);
   await w.say("yes");
   assert.deepEqual(llm(w)!.sources.map((source) => source.label), ["vllm-project/vllm releases"]);
+});
+
+test("a source that is valid but not a feed, named in the feeds slot, is refused and nothing is saved for it", async () => {
+  const w = world(() => ({ feeds: ["https://github.com/vllm-project/vllm", "https://search.brave.com/search?q=llm+serving"] }), () => addLlm(), services);
+  const question = await w.say(DESCRIPTION);
+  assert.match(question, /no sources/);
+  assert.equal((question.match(/that is not a feed/g) ?? []).length, 2);
+  await w.say("yes");
+  assert.deepEqual(llm(w)!.sources, []);
+});
+
+test("a package only another service knows is not saved: the dated advisory must come from the endpoint the routine reads", async () => {
+  const w = world(() => ({ packages: [{ ecosystem: "pip", name: "transformers" }, { ecosystem: "pip", name: "osv-only-package" }] }), () => addLlm(), services);
+  const question = await w.say(DESCRIPTION);
+  assert.match(question, /^Advisories: transformers advisories \(pip\)$/m);
+  assert.match(question, /osv-only-package \(pip\) \(GitHub has no dated advisory on record/);
+  assert.ok(!w.requested.some((url) => url.includes("api.osv.dev")), "OSV is not asked at all");
+});
+
+test("a feed that redirects to a private address is never requested there, at setup or in a recurring read", async () => {
+  const w = world(() => ({ feeds: ["https://redirects.example.net/feed"] }), () => addLlm(), services);
+  const question = await w.say(DESCRIPTION);
+  assert.match(question, /redirects\.example\.net \(that address is on a private or loopback network/);
+  assert.ok(!w.requested.some((url) => url.includes("192.168.1.5")), "setup never requested the private hop");
+
+  const seen: string[] = [];
+  const read = async (input: string | URL | Request) => {
+    seen.push(String(input));
+    return new Response(null, { status: 302, headers: { location: "https://10.0.0.7/feed.xml" } });
+  };
+  await assert.rejects(
+    readSource({ id: "f", label: "f", kind: "feed", url: "https://redirects.example.net/feed", official: false }, { fetch: read as typeof fetch, page: undefined, since: new Date(THURSDAY), resolve: async () => ["93.184.216.34"] }),
+    (error: unknown) => error instanceof SourceError && /private or loopback/.test(error.message),
+  );
+  assert.deepEqual(seen, ["https://redirects.example.net/feed"], "the private hop was not requested");
+});
+
+test("a feed's name shown before the yes is decoded as item titles are", async () => {
+  const w = world(() => ({ feeds: ["https://quoted.example.net/feed"] }), () => addLlm(), services);
+  const question = await w.say(DESCRIPTION);
+  assert.match(question, /^Feeds and pages: Simon "Willison's" Weblog & Notes$/m);
+});
+
+test("a description that mixes a digest's parts with a briefing's sources is refused before any check, however the checks would have gone", async () => {
+  const w = world(() => ({ calendars: [], teams: [{ name: "Pitt Panthers", league: "other" }], feeds: [FEED], searches: ["LLM serving news"] }), () => addLlm(), services);
+  const question = await w.say(DESCRIPTION);
+  assert.match(question, /A routine reads either calendars, a forecast and teams for a morning digest, or feeds and pages for a briefing, not both/);
+  assert.deepEqual(w.requested, [], "nothing was requested");
+  assert.equal(llm(w), undefined);
+});
+
+test("a briefing's sources named for a digest, or a digest's for a briefing, are refused as mixed before any check", async () => {
+  let wanted: object = WANTED;
+  const w = world(() => wanted, () => ["propose_routine_change", { action: "add_source", name: "llm", reads: "a blog" }], services);
+  const feed = { id: "rust-blog", label: "Rust blog", kind: "feed" as const, url: "https://blog.rust-lang.org/feed.xml", official: true };
+  w.store.saveBriefing(newBriefing({ name: "llm", title: "LLM", days: [1], time: "08:00", prompt: "x", sources: [feed], today: "2026-12-01" }));
+  wanted = { teams: [{ name: "Steelers", league: "nfl" }] };
+  assert.match(await w.say("add the Steelers to my llm briefing"), /not both/);
+  assert.deepEqual(w.requested, []);
+});
+
+test("a repeat of a search or project, in any case, takes no slot, and what the routine already saves does not count against the limit", async () => {
+  const w = world(() => ({ projects: ["vllm-project/vllm", "VLLM-project/vllm"], searches: ["LLM serving news", "llm Serving NEWS", "inference engine benchmarks", "open weight model releases", "LLM evaluation tooling"] }), () => addLlm(), services);
+  const question = await w.say(DESCRIPTION);
+  assert.match(question, /3 saved searches spend 3/);
+  assert.equal((question.match(/vllm-project\/vllm releases/gi) ?? []).length, 1);
+  assert.equal(w.requested.filter((url) => url.includes("/repos/vllm-project/vllm/releases")).length, 1, "the repeat is not requested");
+  assert.match(question, /Search: LLM evaluation tooling \(a description saves at most 3 new searches/);
+
+  // A routine that already saves one of the searches has two slots left for new ones, not one.
+  const saved = { id: "s", label: "Search: LLM serving news", kind: "search" as const, url: "https://search.brave.com/search?q=LLM+serving+news", official: false, optional: true, params: { q: "LLM serving news" } };
+  const found = await findBriefing({ calendars: [], place: null, teams: [], projects: [], packages: [], feeds: [], arxiv: [], unread: [], searches: ["llm serving news", "a", "b", "c", "d"] }, { fetch, resolve: async () => ["93.184.216.34"], now: () => new Date(THURSDAY) }, { existing: [saved] });
+  assert.deepEqual(found.sources.map((source) => source.params?.q), ["a", "b", "c"]);
+  assert.equal(found.notFound.length, 1);
+});
+
+test("the tool turn's deadline stops the checks: an aborted turn asks no service", async () => {
+  const requested: string[] = [];
+  const stopped = new AbortController();
+  stopped.abort();
+  const send = (async (input: string | URL | Request) => {
+    requested.push(String(input));
+    return new Response("{}");
+  }) as typeof fetch;
+  await assert.rejects(findBriefing({ calendars: [], place: null, teams: [], projects: ["vllm-project/vllm"], packages: [], feeds: [], arxiv: [], searches: [], unread: [] }, { fetch: send, resolve: async () => ["93.184.216.34"], now: () => new Date(THURSDAY) }, { signal: stopped.signal }));
+  assert.deepEqual(requested, []);
+});
+
+test("a schedule and a topic alone, with no source named, are enough: the finder is given the owner's own words and the sources it names are checked and saved on the yes", async () => {
+  const words = "Every Monday at 8 send me a briefing on LLM engineering.";
+  const w = world(() => WANTED, () => ["propose_routine_change", { action: "add_routine", name: "llm", title: "LLM engineering", days: ["mon"], time: "8am", prompt: "A weekly briefing on LLM engineering.", reads: "LLM engineering" }], services);
+  const question = await w.say(words);
+  assert.deepEqual(JSON.parse(String(w.finderAsked[0]!.prompt.at(-1)!.content)).message, words);
+  assert.match(question, /^Projects: vllm-project\/vllm releases$/m);
+  await w.say("yes");
+  assert.equal(llm(w)!.sources.length, 5);
 });
 
 test("a description saves at most three searches, since each run spends one of the routines' searches for each", async () => {
@@ -99,7 +207,7 @@ test("a description saves at most three searches, since each run spends one of t
   const w = world(() => ({ searches }), () => addLlm(), services);
   const question = await w.say(DESCRIPTION);
   assert.match(question, /3 saved searches spend 3 of the routines' searches/);
-  assert.match(question, new RegExp(`Search: ${searches[3]} \\(a description saves at most ${MOST_SEARCHES} searches`));
+  assert.match(question, new RegExp(`Search: ${searches[3]} \\(a description saves at most ${MOST_SEARCHES} new searches`));
   await w.say("yes");
   assert.equal(llm(w)!.sources.length, 3);
 });
@@ -129,8 +237,9 @@ test("a routine with hand-picked sources keeps them: a prompt change changes onl
   assert.ok(after.some((source) => source.kind === "ghsa") && after.some((source) => source.kind === "search"));
 });
 
-test("a feed's own address is what is saved, and the finder is told to name only a full https address it is sure of", () => {
-  assert.match(FINDER_INSTRUCTIONS, /full https address you are sure exists/);
+test("the finder's answer keeps each candidate whole, so a long address or search is judged as written and not cut into another", () => {
+  const long = `https://example.org/${"a".repeat(400)}`;
+  assert.equal(parseWanted(JSON.stringify({ feeds: [long] })).feeds[0], long);
   const wanted = parseWanted(`{"projects":["vllm-project/vllm"],"packages":[{"ecosystem":"pip","name":"transformers"}],"feeds":["${FEED}"],"arxiv":["retrieval augmented generation"],"searches":["LLM inference serving news"]}`);
   assert.deepEqual(wanted, { calendars: [], place: null, teams: [], ...WANTED, unread: [] });
   assert.throws(() => parseWanted('{"packages":[{"ecosystem":"cobol","name":"x"}]}'));

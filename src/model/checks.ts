@@ -379,12 +379,13 @@ export interface FinderCase {
 const named = (wanted: Wanted, team: string, league: string) => wanted.teams.some((entry) => entry.name.toLowerCase().includes(team) && entry.league === league);
 export const FINDER_CASES: FinderCase[] = [
   {
-    message: "Every morning at 6:30 send me a digest with my calendar and the Family calendar, the weather for Cranberry Township PA, and how the Steelers, Penguins, Pirates, Timberwolves and Chelsea did.",
+    message: "Every morning at 6:30 send me a digest with my calendar and the Family calendar, the weather for Cranberry Township PA, and how the Steelers, Penguins, Pirates, Timberwolves and Chelsea did. Add the Pitt Panthers and my Todoist tasks too.",
     accept: (wanted) =>
       wanted.calendars.length === 2 &&
+      wanted.unread.length >= 1 && named(wanted, "panthers", "other") &&
       /cranberry/i.test(wanted.place?.name ?? "") &&
       /^(?:pa|pennsylvania)$/i.test(wanted.place?.state ?? "") &&
-      wanted.teams.length === 5 &&
+      wanted.teams.length === 6 &&
       named(wanted, "steelers", "nfl") && named(wanted, "penguins", "nhl") && named(wanted, "pirates", "mlb") && named(wanted, "timberwolves", "nba") && named(wanted, "chelsea", "soccer"),
   },
   {
@@ -394,7 +395,7 @@ export const FINDER_CASES: FinderCase[] = [
       wanted.projects.some((project) => /^vllm-project\/vllm$/i.test(project)) &&
       wanted.packages.some((entry) => entry.ecosystem === "pip" && /^transformers$/i.test(entry.name)) &&
       wanted.arxiv.length >= 1 && wanted.searches.length >= 1 && wanted.searches.length <= 3 &&
-      wanted.feeds.every((feed) => /^https:\/\//.test(feed)),
+      wanted.feeds.length >= 1 && wanted.feeds.every((feed) => /^https:\/\//.test(feed)),
   },
 ];
 const LINK_PICK_PROMPT = "Question: where is historical uptime?\n[S1] GitHub Status\nS1.1: All Systems Operational.\nLinks:\nL1: View historical uptime.\nL2: Contact support.";

@@ -28,7 +28,7 @@ export type Heading = "Not read" | "Not found";
 
 // About what one typed Telegram message can carry after "/routine prompt <name>", since Telegram cuts a message at 4,096 characters.
 export const MAX_PROMPT = 4_000;
-const MIXED = "A routine reads either calendars, a forecast and teams for a morning digest, or feeds and pages for a briefing, not both. Make a separate routine for the other kind.";
+export const MIXED = "A routine reads either calendars, a forecast and teams for a morning digest, or feeds and pages for a briefing, not both. Make a separate routine for the other kind.";
 export const MAX_SOURCES = 25;
 export const MAX_ROUTINES = 20;
 export const NAME = /^[a-z][a-z0-9-]{0,23}$/;

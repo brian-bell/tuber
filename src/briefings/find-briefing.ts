@@ -1,10 +1,14 @@
 // Code checks what the source finder named for a technical or news briefing, each as a typed source is checked: a GitHub project needs releases
-// with dates, a package needs advisories the existing reader finds, a feed goes through the feed probe (public https, every redirect checked,
-// dated items), arXiv terms become an export.arxiv.org query that code writes, and search words get the saved-search word checks. What fails
-// is named, never saved. A model writes no address except a feed's, and that one is probed.
-import { findAdvisories, ECOSYSTEMS, type LookupDeps } from "./lookup.js";
+// with dates, a package needs a dated advisory from the very endpoint the routine will read, a feed goes through the feed probe (public https,
+// every redirect hop checked, dated items), arXiv terms become an export.arxiv.org query that code writes, and search words get the saved-search
+// word checks. What fails is named, never saved, and never echoed when it may be private. The model writes only a feed's address, and that is
+// probed before anything is saved; every other address is written here.
+import { sameSource } from "./edit.js";
+import { ECOSYSTEMS } from "./lookup.js";
+import { ProbeError } from "./public.js";
 import { privateQueryReason } from "../research/query.js";
-import { probeSource, ProbeError, savedSearchOf, type ProbeDeps } from "./probe.js";
+import { probeSource, savedSearchOf, type ProbeDeps } from "./probe.js";
+import { readSource, SourceError } from "./readers.js";
 import type { Wanted } from "./finder.js";
 import type { SourceDef } from "./types.js";
 
@@ -14,100 +18,136 @@ export interface FoundBriefing {
   notFound: string[];
 }
 
-// Each saved search spends one of the routines' monthly searches every run, unattended, so a description saves at most this many.
+// Each saved search spends one of the routines' monthly searches every run, unattended, so a description saves at most this many new ones.
 export const MOST_SEARCHES = 3;
 const MOST_ARXIV = 5;
 const ARXIV_WORDS = 6;
+const MOST_FEED_CHARS = 2_000;
 const PROJECT = /^[A-Za-z0-9][\w.-]*\/[\w.-]+$/;
 const PACKAGE = /^[\w@][\w@./:+-]{0,118}$/;
-
 const WINDOW_DAYS = 14;
 
-async function project(name: string, deps: ProbeDeps, now: Date): Promise<SourceDef> {
-  const slug = name.replace(/^https:\/\/github\.com\//i, "").replace(/\/+$/, "");
-  if (!PROJECT.test(slug) || slug.split("/").length !== 2) throw new ProbeError("that is not a GitHub project written as owner/name");
-  const probed = await probeSource(`https://github.com/${slug}`, deps, new Date(now.getTime() - WINDOW_DAYS * 86_400_000));
-  return { ...probed.source, id: "", official: false };
-}
-
-async function advisories(entry: Wanted["packages"][number], deps: LookupDeps): Promise<SourceDef> {
-  const name = entry.name.trim();
-  if (!(entry.ecosystem in ECOSYSTEMS)) throw new ProbeError(`I read advisories for ${Object.keys(ECOSYSTEMS).join(", ")}`);
-  if (!PACKAGE.test(name)) throw new ProbeError("that is not a package name");
-  let result;
+// A host alone: an address the owner never typed may hold a sign-in or private words, so a refused feed is named by where it points.
+const hostOf = (address: string): string => {
   try {
-    result = await findAdvisories(entry.ecosystem, name, deps);
+    const url = new URL(address);
+    return url.username || url.password ? "a feed address" : url.hostname.slice(0, 60);
   } catch {
-    throw new ProbeError("the advisory services did not answer");
+    return "a feed address";
   }
-  if (result.reached.length === 0) throw new ProbeError("the advisory services did not answer");
-  // A package with no advisory on record cannot be told from a misspelled name, and a source with no dated item is not saved.
-  if (!result.found.some((advisory) => advisory.date)) throw new ProbeError("no dated advisory is on record for it, so I could not tell the package exists");
-  const query = new URLSearchParams({ ecosystem: ECOSYSTEMS[entry.ecosystem].ghsa, affects: name, type: "reviewed", per_page: "15" });
-  return { id: "", label: `${name} advisories (${entry.ecosystem})`, kind: "ghsa", url: `https://api.github.com/advisories?${query}`, official: false };
+};
+
+export interface FindOptions {
+  // What the routine already reads: a source it has is neither probed again nor counted against the search limit.
+  existing?: SourceDef[];
+  // The tool turn's own deadline: every request stops with it.
+  signal?: AbortSignal | undefined;
 }
 
-async function feed(address: string, deps: ProbeDeps, now: Date): Promise<SourceDef> {
-  const probed = await probeSource(address, deps, new Date(now.getTime() - WINDOW_DAYS * 86_400_000));
-  // A search address or a repository is another kind of source, named on its own line; here a feed is a feed.
-  if (probed.source.kind !== "feed") throw new ProbeError("that is not a feed");
-  return { ...probed.source, id: "", label: probed.title ?? probed.source.label, official: false };
-}
-
-function arxivQuery(phrases: string[]): { label: string; url: string } {
-  const clean = phrases.map((phrase) => phrase.replace(/\s+/g, " ").trim());
-  const label = `arXiv: ${clean.join("; ")}`;
-  const query = clean.map((phrase) => `all:%22${encodeURIComponent(phrase).replace(/%20/g, "+")}%22`).join("+OR+");
-  return { label, url: `https://export.arxiv.org/api/query?search_query=${query}&sortBy=submittedDate&sortOrder=descending&max_results=15` };
-}
-
-// Everything the finder named for a briefing, checked.
-export async function findBriefing(wanted: Wanted, deps: ProbeDeps & { now: () => Date }): Promise<FoundBriefing> {
+export async function findBriefing(wanted: Wanted, deps: ProbeDeps & { now: () => Date }, options: FindOptions = {}): Promise<FoundBriefing> {
+  const { signal } = options;
+  const send: typeof fetch = signal ? (input, init) => deps.fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }) : deps.fetch;
+  const probing: ProbeDeps = { ...deps, fetch: send };
   const found: FoundBriefing = { sources: [], notFound: [] };
   const now = deps.now();
-  const attempt = async (what: string, make: () => Promise<SourceDef>) => {
+  const since = new Date(now.getTime() - WINDOW_DAYS * 86_400_000);
+  const have = (source: Pick<SourceDef, "kind" | "url" | "params">) => [...(options.existing ?? []), ...found.sources].some((entry) => sameSource(entry as SourceDef, source as SourceDef));
+
+  // `skip` is the source's identity, known before anything is requested, so one already read or already found costs no request.
+  const attempt = async (what: string, skip: Pick<SourceDef, "kind" | "url" | "params"> | undefined, make: () => Promise<SourceDef>) => {
+    signal?.throwIfAborted();
+    if (skip && have(skip)) return;
     try {
       const source = await make();
-      if (!found.sources.some((have) => have.url === source.url)) found.sources.push(source);
+      if (!have(source)) found.sources.push(source);
     } catch (err) {
+      signal?.throwIfAborted();
       found.notFound.push(`${what} (${err instanceof ProbeError ? err.message : "it could not be checked"})`);
     }
   };
-  for (const name of wanted.projects) await attempt(name, () => project(name, deps, now));
-  for (const entry of wanted.packages) await attempt(`${entry.name} (${entry.ecosystem})`, () => advisories(entry, { fetch: deps.fetch, now: deps.now }));
-  for (const address of wanted.feeds) await attempt(address, () => feed(address, deps, now));
+
+  for (const name of wanted.projects) {
+    const slug = name.replace(/^https:\/\/github\.com\//i, "").replace(/\/+$/, "");
+    if (!PROJECT.test(slug) || slug.split("/").length !== 2) {
+      found.notFound.push("a project name (it is not a GitHub project written as owner/name)");
+      continue;
+    }
+    const url = `https://api.github.com/repos/${slug}/releases?per_page=15`;
+    await attempt(slug, { kind: "github-releases", url }, async () => ({ ...(await probeSource(`https://github.com/${slug}`, probing, since)).source, id: "", official: false }));
+  }
+
+  for (const entry of wanted.packages) {
+    const name = entry.name.trim();
+    if (!PACKAGE.test(name) || !(entry.ecosystem in ECOSYSTEMS)) {
+      found.notFound.push("a package name (it is not a package name I can read advisories for)");
+      continue;
+    }
+    const query = new URLSearchParams({ ecosystem: ECOSYSTEMS[entry.ecosystem].ghsa, affects: name, type: "reviewed", per_page: "15" });
+    const source: SourceDef = { id: "", label: `${name} advisories (${entry.ecosystem})`, kind: "ghsa", url: `https://api.github.com/advisories?${query}`, official: false };
+    await attempt(`${name} (${entry.ecosystem})`, source, async () => {
+      // The routine reads this endpoint and no other, so a dated advisory from it is the only evidence that counts: a package that only another
+      // service knows would be saved as a source that never has an item.
+      let items;
+      try {
+        items = await readSource(source, { fetch: send, resolve: deps.resolve, page: undefined, since });
+      } catch (err) {
+        throw new ProbeError(err instanceof SourceError ? `GitHub's advisories: ${err.message}` : "GitHub's advisories could not be read");
+      }
+      if (!items.some((item) => item.date)) throw new ProbeError("GitHub has no dated advisory on record for it, so I could not tell the package exists");
+      return source;
+    });
+  }
+
+  for (const address of wanted.feeds) {
+    if (address.length > MOST_FEED_CHARS) {
+      found.notFound.push(`a feed address (longer than ${MOST_FEED_CHARS} characters)`);
+      continue;
+    }
+    await attempt(hostOf(address), { kind: "feed", url: address.trim() }, async () => {
+      const probed = await probeSource(address, probing, since);
+      // A search address or a repository is another kind of source; here a feed is a feed.
+      if (probed.source.kind !== "feed") throw new ProbeError("that is not a feed");
+      return { ...probed.source, id: "", label: probed.title ?? probed.source.label, official: false };
+    });
+  }
 
   const phrases: string[] = [];
   for (const phrase of wanted.arxiv) {
     const said = phrase.replace(/\s+/g, " ").trim();
     const reason = privateQueryReason(said);
-    if (!/^[A-Za-z0-9][A-Za-z0-9 .+#-]*$/.test(said) || said.split(" ").length > ARXIV_WORDS) found.notFound.push(`arXiv: ${said} (arXiv terms are at most ${ARXIV_WORDS} plain words)`);
-    else if (reason) found.notFound.push(`arXiv: ${said} (its words have ${reason} in them)`);
+    if (said.length > 100 || !/^[A-Za-z0-9][A-Za-z0-9 .+#-]*$/.test(said) || said.split(" ").length > ARXIV_WORDS) found.notFound.push(`an arXiv term (arXiv terms are at most ${ARXIV_WORDS} plain words)`);
+    else if (reason) found.notFound.push(`an arXiv term (its words have ${reason} in them)`);
+    else if (phrases.some((have) => have.toLowerCase() === said.toLowerCase())) continue;
     else if (phrases.length >= MOST_ARXIV) found.notFound.push(`arXiv: ${said} (an arXiv search holds at most ${MOST_ARXIV} terms)`);
     else phrases.push(said);
   }
   if (phrases.length > 0) {
-    const query = arxivQuery(phrases);
-    await attempt(query.label, async () => {
-      const probed = await probeSource(query.url, deps, new Date(now.getTime() - WINDOW_DAYS * 86_400_000));
-      return { ...probed.source, id: "", label: query.label, official: false };
-    });
+    const label = `arXiv: ${phrases.join("; ")}`;
+    const query = phrases.map((phrase) => `all:%22${encodeURIComponent(phrase).replace(/%20/g, "+")}%22`).join("+OR+");
+    const url = `https://export.arxiv.org/api/query?search_query=${query}&sortBy=submittedDate&sortOrder=descending&max_results=15`;
+    await attempt(label, { kind: "feed", url }, async () => ({ ...(await probeSource(url, probing, since)).source, id: "", label, official: false }));
   }
 
-  let searches = 0;
+  let added = 0;
   for (const words of wanted.searches) {
-    if (searches >= MOST_SEARCHES) {
-      found.notFound.push(`Search: ${words} (a description saves at most ${MOST_SEARCHES} searches, since each run spends one of the routines' searches for each)`);
+    signal?.throwIfAborted();
+    let probed;
+    try {
+      probed = savedSearchOf(words);
+    } catch (err) {
+      // A search that failed for what is in it is not repeated back; one that was only too long or too wordy is shortened.
+      const text = words.replace(/\s+/g, " ").trim();
+      found.notFound.push(`${privateQueryReason(text) ? "a search" : `Search: ${text.slice(0, 60)}`} (${err instanceof ProbeError ? err.message : "it could not be checked"})`);
       continue;
     }
-    try {
-      const probed = savedSearchOf(words);
-      if (found.sources.some((have) => have.url === probed.source.url)) continue;
-      found.sources.push({ ...probed.source, id: "" });
-      searches++;
-    } catch (err) {
-      found.notFound.push(`Search: ${words.slice(0, 80)} (${err instanceof ProbeError ? err.message : "it could not be checked"})`);
+    // Identity first: a repeat, in any case, or one the routine already saves takes no slot and spends no search.
+    if (have(probed.source)) continue;
+    if (added >= MOST_SEARCHES) {
+      found.notFound.push(`${probed.source.label} (a description saves at most ${MOST_SEARCHES} new searches, since each run spends one of the routines' searches for each)`);
+      continue;
     }
+    found.sources.push({ ...probed.source, id: "" });
+    added++;
   }
   return found;
 }

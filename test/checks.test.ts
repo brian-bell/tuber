@@ -43,8 +43,8 @@ function readerAnswer(prompt: unknown[]): string {
 
 // What a model that follows the finder's instructions names for each finder check.
 const FOUND: Record<string, object> = {
-  "Every morning at 6:30": { calendars: ["my calendar", "Family"], place: { name: "Cranberry Township", state: "PA" }, teams: [{ name: "Steelers", league: "nfl" }, { name: "Penguins", league: "nhl" }, { name: "Pirates", league: "mlb" }, { name: "Timberwolves", league: "nba" }, { name: "Chelsea", league: "soccer" }], unread: [] },
-  "I want a weekly LLM engineering": { calendars: [], place: null, teams: [], projects: ["vllm-project/vllm"], packages: [{ ecosystem: "pip", name: "transformers" }], feeds: [], arxiv: ["retrieval augmented generation"], searches: ["LLM inference serving news"], unread: [] },
+  "Every morning at 6:30": { calendars: ["my calendar", "Family"], place: { name: "Cranberry Township", state: "PA" }, teams: [{ name: "Steelers", league: "nfl" }, { name: "Penguins", league: "nhl" }, { name: "Pirates", league: "mlb" }, { name: "Timberwolves", league: "nba" }, { name: "Chelsea", league: "soccer" }, { name: "Pitt Panthers", league: "other" }], unread: ["Todoist tasks"] },
+  "I want a weekly LLM engineering": { calendars: [], place: null, teams: [], projects: ["vllm-project/vllm"], packages: [{ ecosystem: "pip", name: "transformers" }], feeds: ["https://simonwillison.net/atom/everything/"], arxiv: ["retrieval augmented generation"], searches: ["LLM inference serving news"], unread: [] },
 };
 function finderAnswer(prompt: unknown[]): string {
   const sent = JSON.stringify(prompt.at(-1));

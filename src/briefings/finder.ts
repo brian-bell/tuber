@@ -1,6 +1,7 @@
 // The source finder: one tool-free model call that reads the owner's own typed words (or a routine's saved prompt) and names the calendars, the
-// place and the teams they ask to read. It names; code finds each one in its own service and writes every address (src/digest/find.ts).
-// It never sees a calendar title, a service's answer, a page or another message.
+// place and the teams they ask to read. It names; code finds each one in its own service and writes every address (src/digest/find.ts), except a feed's.
+// For a briefing it also names projects, packages, feeds, arXiv terms and search words; code checks each (find-briefing.ts), and a feed's address is
+// the one address a model writes, probed before anything is saved. It never sees a calendar title, a service's answer, a page or another message.
 import { z } from "zod";
 import { ask, type Tally } from "../model/call.js";
 import type { Model } from "../model/providers.js";
@@ -62,11 +63,13 @@ export function parseWanted(text: string): Wanted {
     calendars: found.calendars.map((name) => name.trim().slice(0, 120)).filter(Boolean).slice(0, MOST),
     place,
     teams: found.teams.map((team) => ({ name: words(team.name), league: team.league })).filter((team) => team.name).slice(0, MOST),
-    projects: found.projects.map((entry) => entry.trim().slice(0, 100)).filter(Boolean).slice(0, MOST),
-    packages: found.packages.map((entry) => ({ ecosystem: entry.ecosystem, name: entry.name.trim().slice(0, 120) })).filter((entry) => entry.name).slice(0, MOST),
-    feeds: found.feeds.map((entry) => entry.trim().slice(0, 300)).filter(Boolean).slice(0, MOST),
-    arxiv: found.arxiv.map((entry) => entry.trim().slice(0, 100)).filter(Boolean).slice(0, MOST),
-    searches: found.searches.map((entry) => entry.trim().slice(0, 200)).filter(Boolean).slice(0, MOST),
+    // A candidate is kept whole: cutting an address or a search's words short would make a different address or words that pass a check the
+    // whole would fail. Code (find-briefing.ts) judges the full value, and an absurd one is refused there by its length.
+    projects: found.projects.map((entry) => entry.trim()).filter(Boolean).slice(0, MOST),
+    packages: found.packages.map((entry) => ({ ecosystem: entry.ecosystem, name: entry.name.trim() })).filter((entry) => entry.name).slice(0, MOST),
+    feeds: found.feeds.map((entry) => entry.trim()).filter(Boolean).slice(0, MOST),
+    arxiv: found.arxiv.map((entry) => entry.trim()).filter(Boolean).slice(0, MOST),
+    searches: found.searches.map((entry) => entry.trim()).filter(Boolean).slice(0, MOST),
     unread: found.unread.map((entry) => words(entry, 120)).filter(Boolean).slice(0, MOST),
   };
 }
@@ -80,7 +83,7 @@ export async function findWanted(model: Model, message: string, now: Date, signa
     system: FINDER_INSTRUCTIONS,
     content: JSON.stringify({ message, time: now.toISOString() }),
     maxTokens: FINDER_OUTPUT_TOKENS,
-    signal: signal ?? AbortSignal.timeout(FINDER_SECONDS * 1_000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(FINDER_SECONDS * 1_000)]) : AbortSignal.timeout(FINDER_SECONDS * 1_000),
   });
   if (tally) {
     tally.input += result.usage.input;
