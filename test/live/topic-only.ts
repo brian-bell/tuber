@@ -13,7 +13,7 @@ import { activeModel } from "../../src/status.js";
 import { reservedCost, trialFetch } from "../../src/trial.js";
 import { acceptingServices, world } from "../finder-world.js";
 import { compareQuestion } from "./compare.js";
-import { assertPaidGuard } from "./paid-guard.js";
+import { assertPaidGuard, redact } from "./paid-guard.js";
 
 // A run through the secrets tool returns no output to its caller, so what it prints is also kept in the file named by --log=<path>: its own lines
 // and any failure's message, never a request body or a key.
@@ -24,10 +24,13 @@ const note = (line: string) => {
 };
 const gateway: { finder: string[]; route: number; errors: string[] } = { finder: [], route: 0, errors: [] };
 let sent: () => string[] = () => [];
+// A failure is kept as its error's name and a redacted, bounded message (see redact); the bot's replies are not forwarded, so only
+// how many there were is kept.
 const fail = (error: unknown) => {
-  note(`FAILED: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+  const kept = [process.env.CLOUDFLARE_ACCOUNT_ID, process.env.TUBER_CLOUDFLARE_AI_TOKEN];
+  note(`FAILED: ${error instanceof Error ? `${error.name}: ${redact(error.message, kept)}` : redact(String(error), kept)}`);
   note(`gateway requests seen: ${gateway.finder.length} finder, ${gateway.route} tool route; gateway answers: ${gateway.errors.join("; ") || "none refused"}`);
-  for (const text of sent().slice(-3)) note(`the bot said: ${text.slice(0, 600)}`);
+  note(`the bot sent ${sent().length} messages; none are kept here`);
   process.exit(1);
 };
 process.on("uncaughtException", fail);
