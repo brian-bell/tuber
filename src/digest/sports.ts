@@ -112,10 +112,23 @@ const SCORE = /\d+\s*[-–]\s*\d+/;
 const namesTeam = (cited: string, ask: Ask): boolean => ask.names.some((name) => cited.toLowerCase().includes(name.toLowerCase()));
 // What a statement is for: a score for a final, an Eastern start for a game.
 const mark = (ask: Ask): RegExp => (ask.kind === "final" ? SCORE : EASTERN_START);
+const scores = (text: string): string[] => [...text.replace(/[\u2212\u2013]/g, "-").matchAll(/(\d+)\s*-\s*(\d+)/g)].map((m) => `${Number(m[1])}-${Number(m[2])}`);
+const WEEKDAY_WORD = new RegExp(`\\b(?:${WEEKDAY.join("|")})\\b`, "gi");
+function namesWeekday(date: string, passage: string): boolean {
+  const day = WEEKDAY[new Date(`${date}T12:00:00Z`).getUTCDay()]!.toLowerCase();
+  return [...passage.matchAll(WEEKDAY_WORD)].some((m) => m[0].toLowerCase() === day);
+}
 
-// A statement stands only when the passages it cites name the game's day and the men's side, and it carries what it is for.
-function tied(text: string, cited: string, ask: Ask): boolean {
-  return namesDay(ask.date, cited) && !OTHER_SIDE.test(cited) && namesTeam(cited, ask) && mark(ask).test(text);
+// A statement stands only when the passages it cites name the game's day and the men's side, and it carries what it is for. A final's
+// score must stand in a passage that names the day itself, by its date or its weekday: a date in another passage may be when something was
+// posted, and nhl.com writes each of its times as the UTC day, so without this a Tuesday night recap's score cited beside a "Dec 23"
+// video stamp reads as Wednesday's final.
+function tied(text: string, spans: { text: string }[], ask: Ask): boolean {
+  const cited = spans.map((span) => span.text).join("\n");
+  if (!namesDay(ask.date, cited) || OTHER_SIDE.test(cited) || !namesTeam(cited, ask) || !mark(ask).test(text)) return false;
+  if (ask.kind !== "final") return true;
+  const given = scores(text);
+  return spans.some((span) => scores(span.text).some((score) => given.includes(score)) && (namesDay(ask.date, span.text) || namesWeekday(ask.date, span.text)));
 }
 
 // A statement code could not keep leaves the game unconfirmed only when it still points at this team's game on the day asked about. On a
@@ -224,7 +237,7 @@ async function lookup(web: SportsWeb, ask: Ask, signal: AbortSignal): Promise<Ou
   const evidence = buildEvidence(ask.question, opened, web.now(), RESEARCH_LIMITS.evidenceBytes);
   try {
     const raw = parseReaderOutput(await web.read(evidence.text, signal));
-    const cited = (spans: string[]) => spans.map((id) => evidence.spans.get(id.trim())?.text ?? "").join("\n");
+    const cited = (spans: string[]) => spans.map((id) => evidence.spans.get(id.trim())).filter((span) => span !== undefined);
     const standing = raw.claims.filter((claim) => tied(claim.text, cited(claim.spans), ask)).flatMap((claim) => {
       if (ask.kind !== "game") return [claim];
       const text = channelChecked(claim.text, claim.spans.map((id) => ({ id: id.trim(), text: evidence.spans.get(id.trim())?.text ?? "" })), ask, [...evidence.spans].map(([id, span]) => ({ id, text: span.text })));

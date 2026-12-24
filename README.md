@@ -173,8 +173,9 @@ and changing the prompt changes only the prompt. Setting up spends no search. `/
   for today, so five teams spend 10 a morning, which is 300 of the routines' 350 searches in 30 days. It needs
   `TUBER_SEARCH=on` with a Brave key and a usable model, never in a paid trial; otherwise it says why in one line.
   Tuber opens at most two public pages for each search, only through the browser service, and a tool-free model reads short
-  passages of them; code keeps a statement only when every score and time in it stands in the passages it cites, and
-  the message has no links. Teams that are off are left out, and with no game at all it says "Nobody plays." A game the
+  passages of them; code keeps a statement only when every score and time in it stands in the passages it cites, and a
+  final only when the passage giving its score names that day by date or weekday, since a date elsewhere on a page may be
+  when it was posted. The message has no links. Teams that are off are left out, and with no game at all it says "Nobody plays." A game the
   search did not find is a game missed, so that line can be wrong, and an answer about another day's game counts as
   none found; a team whose search or pages failed, or whose answer code could not check although a page it cites
   names that day, is named as unconfirmed.

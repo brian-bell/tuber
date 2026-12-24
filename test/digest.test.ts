@@ -751,6 +751,38 @@ test("a final the reader cites without its date, on a page dated that day, leave
   assert.deepEqual((await sportsPart([WOLVES], found, undefined, thursday)).lines, ["I could not confirm the games for Timberwolves."]);
 });
 
+// Intent: the owner's "Yesterday: games that happened, one line each, with the final score". The digest of Thursday 2026-12-24 said
+// "The Pittsburgh Penguins lost 4-3 at home to the Buffalo Sabres at PPG Paints Arena." under Yesterday, but that game was on Tuesday
+// Dec 22. Its two pages are recorded here, trimmed: nhl.com/penguins/, whose video cards read "Dec 23, 2026" because the site writes
+// each card's time as its UTC day and those videos went up after 7 PM Eastern on Dec 22, and NHL.com's recap, whose score sentence
+// says "on Tuesday". A date the reader cites from another passage does not make that score Wednesday's.
+test("a final whose score sentence names another day is not yesterday's, though another cited page writes yesterday's date", async () => {
+  const home = "https://www.nhl.com/penguins/";
+  const recap = "https://www.nhl.com/news/buffalo-sabres-pittsburgh-penguins-game-recap-december-22-2026";
+  const pages: Record<string, string> = { [home]: F("penguins-home.html"), [recap]: F("penguins-nhl-recap.html") };
+  const world = sportsWeb({
+    claim: (question) => (question.includes("final score") ? [{ text: "The Pittsburgh Penguins lost 4-3 at home to the Buffalo Sabres at PPG Paints Arena.", phrase: "4-3 victory", also: ["BUF at PIT | Recap"] }] : []),
+  });
+  const thursday = new Date("2026-12-24T12:00:00.000Z");
+  const lookup: SportsWeb = { ...world.web, search: async () => [{ url: home }, { url: recap }], page: async (url) => ({ url, body: pages[url]!, contentType: "text/html", status: 200 }), now: () => thursday.getTime() };
+  assert.deepEqual((await sportsPart([PENGUINS], lookup, undefined, thursday)).lines, ["I could not confirm the games for Penguins."]);
+});
+
+// Intent: the same words. On the Timberwolves' recap of their 104-96 win on Wednesday 2026-12-23 (recorded the next morning), the
+// sentence "defeating the Milwaukee Bucks 104-96 on Wednesday night" ties the score to the day its byline dates, while the headline's
+// "beat Bucks 104-96" names no day, and a byline alone is only when the recap was written.
+test("a final stands when the passage that gives its score names yesterday's weekday and another cited passage gives the date", async () => {
+  const recap = "https://www.espn.com/nba/game/_/gameId/401910181/timberwolves-bucks";
+  const thursday = new Date("2026-12-24T12:00:00.000Z");
+  const read = async (phrase: string) => {
+    const world = sportsWeb({ claim: (question) => (question.includes("final score") ? [{ text: "The Minnesota Timberwolves beat the Milwaukee Bucks 104-96 on the road.", phrase, also: ["Dec 23, 2026, 10:44 pm"] }] : []) });
+    const found: SportsWeb = { ...world.web, search: async () => [{ url: recap }], page: async (url) => ({ url, body: F("wolves-recap.html"), contentType: "text/html", status: 200 }), now: () => thursday.getTime() };
+    return (await sportsPart([WOLVES], found, undefined, thursday)).lines;
+  };
+  assert.deepEqual(await read("defeating the Milwaukee Bucks 104-96"), ["Yesterday:", "• The Minnesota Timberwolves beat the Milwaukee Bucks 104-96 on the road."]);
+  assert.deepEqual(await read("as Timberwolves beat Bucks 104-96"), ["I could not confirm the games for Timberwolves."]);
+});
+
 // Intent: the owner's approved ten searches a morning, kept when Telegram refuses the message and the slot is tried again.
 test("a send that is retried the same morning reuses the Sports already found and spends no more searches", async (t) => {
   const world = sportsWeb();
