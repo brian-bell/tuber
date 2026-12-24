@@ -312,6 +312,21 @@ test("a 30-day question names communities from the topic alone, reads all source
   assert.deepEqual(out.facts.slice(1).map((line) => line.replace(/^.*\) /, "")), links);
 });
 
+// Intent: the facts a 30-day answer keeps for later questions give each item's publication day in New York, as the writer and the
+// dated list are given it. Bing's recorded item "How I use Home Assistant to control my iPhone and Mac with a notification trick" is
+// stamped Sun, 13 Dec 2026 03:00:14 GMT, 10:00 PM Eastern on Saturday Dec 12, and was kept as 2026-12-13.
+test("a 30-day answer keeps a news item posted late on Saturday evening as Saturday's", async () => {
+  const TRICK = "How I use Home Assistant to control my iPhone and Mac with a notification trick";
+  const w = deps({
+    writer: (prompt) => JSON.stringify({ claims: [{ text: "One article shows Home Assistant controlling an iPhone and a Mac with a notification trick.", cites: [Number(new RegExp(`^\\[(\\d+)\\] .*${TRICK}`, "m").exec(prompt)![1])] }] }),
+  });
+
+  const out = await lastThirtyDays(w.deps, "Home Assistant", new AbortController().signal);
+
+  assert.equal(out.answered, true);
+  assert.deepEqual(out.facts.slice(1), [`"${TRICK}" (2026-12-12) https://www.msn.com/en-us/technology/hardware-and-devices/how-i-use-home-assistant-to-control-my-iphone-and-mac-with-a-notification-trick/ar-AA2jtwQA`]);
+});
+
 test("a topic with an email address is refused, and nothing is asked of a model, an engine, a feed or Google", async () => {
   const w = deps();
   const out = await lastThirtyDays(w.deps, "home assistant for dana@example.com", new AbortController().signal);

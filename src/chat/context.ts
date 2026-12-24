@@ -4,6 +4,7 @@
 // earlier answer of ours), and a briefing the message names or asks about by its word ("the Rust digest", "today's
 // digest") is the one carried, with a question back when that is ambiguous. Nothing is carried across /new or a
 // change of gateway.
+import { publishedDay } from "../briefings/time.js";
 import type { BriefingSnapshot, Ledger } from "../ledger.js";
 import type { Turn } from "./living.js";
 
@@ -224,7 +225,7 @@ export function render(chosen: Chosen, limit = CARRY_BYTES): string {
   const blocks = chosen.snapshots.map((snapshot) => {
     const header = `Briefing "${snapshot.kind === "digest" ? cut(snapshot.title, 200) : snapshot.title}", sent ${stamp(Date.parse(snapshot.sentAt))} as Telegram message ${snapshot.messageId}${snapshot.kind === "list" ? ` as a dated list, not a write-up${snapshot.note ? ` (${snapshot.note})` : ""}` : snapshot.note ? ` (${snapshot.note})` : ""}. What follows was true of the sources then and has not been rechecked.`;
     const claims = snapshot.claims.map((claim, index) => {
-      const cited = (claim.cited ?? []).slice(0, 3).map((item) => `"${cut(item.title, 80)}"${item.date ? ` (${item.date.slice(0, 10)})` : ""}`);
+      const cited = (claim.cited ?? []).slice(0, 3).map((item) => `"${cut(item.title, 80)}"${item.date ? ` (${publishedDay(item.date)})` : ""}`);
       return `- Claim ${index + 1}${claim.from.length ? ` (from ${claim.from.join(", ")}${cited.length ? `; cites ${cited.join(", ")}` : ""})` : ""}: ${cut(claim.text, LINE_BYTES)}`;
     });
     // Outcomes are carried when the person asks about reading the sources, and always for

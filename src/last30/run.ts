@@ -1,6 +1,7 @@
 // One 30-day question for one owner message: the topic is made public by code, the engine, the two news feeds and
 // YouTube are read side by side, one tool-free call writes from the numbered items, and code checks it and writes the
 // links. Nothing is retried, no other provider is tried, and every source that fails is named in the answer.
+import { etParts } from "../briefings/time.js";
 import { stamp } from "../chat/context.js";
 import { publicTopic } from "../research/query.js";
 import type { GoogleCalls } from "../videos.js";
@@ -74,7 +75,9 @@ export async function lastThirtyDays(deps: Last30Deps, text: string, signal: Abo
   const notes = [...engine.notes, news.note, youtube.note];
   const now = deps.now();
   const head = `30-day research: "${topic}" (retrieved ${stamp(now)})`;
-  const listed = (items: Found[]) => items.slice(0, 7).map((one) => `"${one.title.slice(0, 120)}" (${one.date.slice(0, 10)}) ${one.url}`);
+  // Each item's New York day, as the writer and the dated list give it. Not publishedDay: the engine and the feeds already move a
+  // day-only date to noon UTC, so a stamp of midnight UTC here is a real 7 PM Eastern one.
+  const listed = (items: Found[]) => items.slice(0, 7).map((one) => `"${one.title.slice(0, 120)}" (${etParts(new Date(one.date)).date}) ${one.url}`);
 
   if (found.length === 0) return { ...fitList(topic, found, notes, "Nothing came back for that topic.", deps.room), facts: [head], answered: false };
   const room = hardEnd - Date.now();

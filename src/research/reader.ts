@@ -9,8 +9,9 @@ import { terms } from "../chat/context.js";
 import { stamp } from "../chat/context.js";
 import type { Model } from "../model/providers.js";
 import { RESEARCH_LIMITS } from "./limits.js";
+import { availableLinks, numberedLinks, type OpenedPage } from "./pages.js";
 // buildEvidence's own text is part of the model check set's version (READER_POLICY), so it keeps calling the page's day `day`.
-import { availableLinks, numberedLinks, publishedDay as day, type OpenedPage } from "./pages.js";
+import { publishedDay as day } from "../briefings/time.js";
 
 // The reader's model thinks before it writes and spends most of its output on it: a full-size stat table took up to 2,233
 // tokens of thinking in a measured run, and the written answer never more than 285. 1,500 cut those calls off.

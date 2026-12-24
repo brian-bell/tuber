@@ -1,11 +1,12 @@
 // Every lookup opens public pages through the browser service, spends from one shared budget and never tries another provider.
 import { stamp, terms } from "../chat/context.js";
 import type { ProbeDeps } from "../briefings/probe.js";
+import { publishedDay } from "../briefings/time.js";
 import type { Fetch } from "../repair/browser.js";
 import type { Search, SearchResult } from "./brave.js";
 import { NO_FIT, leftOut } from "./fit.js";
 import { RESEARCH_LIMITS, TOPIC_MARK } from "./limits.js";
-import { availableLinks, numberedLinks, openPage, publishedDay, type OpenedPage } from "./pages.js";
+import { availableLinks, numberedLinks, openPage, type OpenedPage } from "./pages.js";
 import { buildEvidence, parseReaderOutput, verifyReading, type Read, type Read1 } from "./reader.js";
 import { asksForForecast, asksForNow, isFollowUp, MAX_QUERY_CHARS, MAX_QUERY_WORDS, publicQuery } from "./query.js";
 
