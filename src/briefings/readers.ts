@@ -166,9 +166,14 @@ export function plainName(text: string): string {
 }
 
 // A feed's own title, as displayed before the owner's yes: the first title before its first item or entry, decoded as item titles are.
+// The feed is remote and can be megabytes, and cleaning a title scans all of it, so only the start of the document is read and a title longer than
+// any real one gets no name; the caller then shows the host, which the approved question allows.
+const TITLE_HEAD = 20_000;
+const TITLE_MOST = 400;
 export function feedTitle(xml: string): string | undefined {
-  const text = inner(xml.split(/<(?:item|entry)[\s>]/)[0] ?? "", "title")?.replace(/<[^>]*>/g, "").replace(/[\u0000-\u001f\s]+/g, " ").trim();
-  return text ? plainName(text).slice(0, 80).trim() || undefined : undefined;
+  const text = inner(xml.slice(0, TITLE_HEAD).split(/<(?:item|entry)[\s>]/)[0] ?? "", "title")?.replace(/<[^>]*>/g, "").replace(/[\u0000-\u001f\s]+/g, " ").trim();
+  if (!text || text.length > TITLE_MOST) return undefined;
+  return plainName(text).slice(0, 80).trim() || undefined;
 }
 
 function feedLink(block: string, base: string): string | undefined {

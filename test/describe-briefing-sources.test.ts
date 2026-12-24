@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { newBriefing } from "../src/briefings/edit.js";
 import { parseWanted } from "../src/briefings/finder.js";
 import { findBriefing, MOST_SEARCHES } from "../src/briefings/find-briefing.js";
-import { plainName, readSource, SourceError } from "../src/briefings/readers.js";
+import { feedTitle, plainName, readSource, SourceError } from "../src/briefings/readers.js";
 import { briefingServices as services, F, THURSDAY, world } from "./finder-world.js";
 
 // Intent: the approved plan for describing a briefing's sources in Telegram (TUBE-183, piece describe-briefing-sources), from the owner's words:
@@ -288,4 +288,17 @@ test("a turn that has already ended asks no pasted address and no question", asy
   stopped.abort(new Error("the turn ended"));
   await assert.rejects(proposeVia(w).propose({ action: "add_routine", name: "other", title: "Other", days: ["mon"], time: "8am", prompt: "x", source_urls: [FEED] }, true, { signal: stopped.signal }), /the turn ended/);
   assert.deepEqual(w.requested, []);
+});
+
+// Intent: TUBE-188 review, "cap the title input before cleanup and use the host for an overlong title": a feed whose title is megabytes long is
+// named by its host, quickly, and an ordinary title is untouched.
+test("a feed with an enormous title is named by its host without scanning it, and an ordinary title is kept", { timeout: 5_000 }, async () => {
+  const huge = `${"a.b ".repeat(500_000)}`;
+  const w = world(() => ({ feeds: ["https://huge.example.net/feed"] }), () => addLlm(), (url) => (url.host === "huge.example.net" ? new Response(F("feed-simonwillison.xml").replace("<title>Simon Willison's Weblog</title>", `<title>${huge}</title>`), { headers: { "content-type": "application/atom+xml" } }) : services(url)));
+  const started = Date.now();
+  const question = await w.say(DESCRIPTION);
+  assert.match(question, /^Feeds and pages: huge\.example\.net$/m);
+  assert.ok(Date.now() - started < 3_000);
+  assert.equal(feedTitle("<feed><title>Simon Willison's Weblog</title><entry><title>x</title></entry></feed>"), "Simon Willison's Weblog");
+  assert.equal(feedTitle(`<feed><title>${"x".repeat(401)}</title></feed>`), undefined);
 });
