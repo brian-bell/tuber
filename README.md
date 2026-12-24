@@ -230,7 +230,25 @@ model is told which routine you mean, and nothing it said.
 
 A source is saved only when it is an https feed or a GitHub project on a public
 host (loopback, private and link-local addresses are refused, redirects included)
-and it answers with dated items. A feed or page routine added in words has no sources until you add one; a morning digest is described in words instead, as above.
+and it answers with dated items. A briefing is described in words too, as below; a feed or page routine that names nothing Tuber can find has no sources until you add one.
+
+**Describing a briefing in words.**
+
+Say what you want, for example "I want a weekly LLM engineering briefing on Mondays at 8: new releases of inference servers like vLLM, security
+advisories for transformers, a good blog or two, new RAG papers, and news on LLM serving". The source finder also names GitHub projects
+(`owner/name`), package advisories (ecosystem and package), feeds by address, arXiv search terms and Brave search words, and code checks each as a
+typed source is checked:
+
+- **A project** needs GitHub releases with dated items.
+- **A package** needs dated advisories from the same reader the advisories lookup uses; a name with none on record cannot be told from a misspelling.
+- **A feed** goes through the feed probe: https on a public host, every redirect checked, dated items. A page that is not a feed is refused.
+- **arXiv terms** become an `export.arxiv.org` query that code writes (at most five terms of six plain words each).
+- **Search words** get the saved-search checks (no link, email, id, key or long number, at most 12 words). At most three searches are saved from one
+  description, since each run spends one of the routines' searches for each.
+
+What fails a check is named under **Not found** with the reason and is never saved. One question lists each source by name (the project, the
+package, the feed's title or host, the arXiv terms, `Search:` words) with the searches a run spends, and your typed yes saves them. Setting up
+spends no search. The finder sees only your typed message, never a page, and its answer for a feed is checked before it is saved.
 
 A Brave search address, such as `https://search.brave.com/search?q=LLM+evaluation+methodology`, is saved as
 its words, which get the same checks as a typed question's search words: no link, email, id, key or long

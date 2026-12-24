@@ -388,8 +388,13 @@ export const FINDER_CASES: FinderCase[] = [
       named(wanted, "steelers", "nfl") && named(wanted, "penguins", "nhl") && named(wanted, "pirates", "mlb") && named(wanted, "timberwolves", "nba") && named(wanted, "chelsea", "soccer"),
   },
   {
-    message: "add the Pitt Panthers to my morning digest, use Wexford for the weather and add my Todoist tasks",
-    accept: (wanted) => wanted.teams.length === 1 && named(wanted, "panthers", "other") && /wexford/i.test(wanted.place?.name ?? "") && wanted.calendars.length === 0 && wanted.unread.length >= 1,
+    message: "I want a weekly LLM engineering briefing on Mondays at 8: new releases of inference servers like vLLM, security advisories for transformers, a good blog or two, new RAG papers, and news on LLM serving.",
+    accept: (wanted) =>
+      wanted.calendars.length === 0 && wanted.teams.length === 0 && wanted.place === null &&
+      wanted.projects.some((project) => /^vllm-project\/vllm$/i.test(project)) &&
+      wanted.packages.some((entry) => entry.ecosystem === "pip" && /^transformers$/i.test(entry.name)) &&
+      wanted.arxiv.length >= 1 && wanted.searches.length >= 1 && wanted.searches.length <= 3 &&
+      wanted.feeds.every((feed) => /^https:\/\//.test(feed)),
   },
 ];
 const LINK_PICK_PROMPT = "Question: where is historical uptime?\n[S1] GitHub Status\nS1.1: All Systems Operational.\nLinks:\nL1: View historical uptime.\nL2: Contact support.";

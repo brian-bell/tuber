@@ -1,16 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Bot } from "../src/bot.js";
 import { newBriefing } from "../src/briefings/edit.js";
 import { FINDER_OUTPUT_TOKENS, parseWanted } from "../src/briefings/finder.js";
 import { parseDigestAddress } from "../src/digest/sources.js";
-import { DeleteGate } from "../src/gate.js";
-import { Importer } from "../src/importer.js";
-import { checkKey } from "../src/model/checks.js";
-import { parseSpec } from "../src/model/providers.js";
-import { FakeCalendar, FakeChat, config, ledger, Library, OWNER } from "./fakes.js";
-import { calls, says, StandInModel, type Asked } from "./models.js";
-import { fixture } from "./sources.js";
+import { FAMILY_ID, OWNER_ID, world } from "./finder-world.js";
 
 // Intent: the approved plan for describing a routine's calendars, weather and teams in Telegram (TUBE-183, piece describe-digest-sources),
 // from the owner's words: "this exchange had issues. it did not seem to parse multiple source urls on one line of text. really the whole
@@ -20,12 +13,6 @@ import { fixture } from "./sources.js";
 // lists them by name with no address; removal works by a unique part of a name; a found place replaces the forecast; find_sources adds what is
 // missing and removes nothing; a forwarded description proposes nothing. Open-Meteo's and ESPN's answers in test/fixtures/finder were recorded
 // from the real services on 2026-12-24 (ESPN's lists cut to the fields code reads); the forecast service's answer is the one recorded for the digest.
-
-const F = (name: string) => fixture(`finder/${name}`);
-// 6:15 AM on Thursday 2026-12-24 in New York.
-const THURSDAY = Date.parse("2026-12-24T11:15:00.000Z");
-const FAMILY_ID = "family17217254744067728012@group.calendar.google.com";
-const OWNER_ID = "owner@example.test";
 
 const DESCRIPTION = "Every morning at 6:30 send me a digest with my calendar and the Family calendar, the weather for Cranberry Township PA, and how the Steelers, Penguins, Pirates, Timberwolves and Chelsea did.";
 const WANTED = {
@@ -40,76 +27,6 @@ const WANTED = {
   ],
   unread: [],
 };
-
-const GEOCODING: Record<string, string> = { "Cranberry Township": F("open-meteo-cranberry.json"), "Cranberry Twp": F("open-meteo-twp.json"), Wexford: F("open-meteo-wexford.json") };
-const LISTS: Record<string, string> = {
-  "football/nfl": F("espn-football-nfl.json"),
-  "basketball/nba": F("espn-basketball-nba.json"),
-  "hockey/nhl": F("espn-hockey-nhl.json"),
-  "baseball/mlb": F("espn-baseball-mlb.json"),
-  "soccer/eng.1": F("espn-soccer-eng.1.json"),
-};
-
-function world(finder: (message: string, asked: Asked) => object | string, tools: (prompt: Asked["prompt"]) => [string, object] | undefined) {
-  const requested: string[] = [];
-  const web: typeof fetch = async (input) => {
-    const url = new URL(String(input));
-    requested.push(url.toString());
-    if (url.host === "geocoding-api.open-meteo.com") return new Response(GEOCODING[url.searchParams.get("name")!] ?? JSON.stringify({}));
-    if (url.host === "api.weather.gov" && url.pathname.startsWith("/points/")) return new Response(fixture("digest/nws-points.json"));
-    const list = /\/sports\/(.+)\/teams$/.exec(url.pathname);
-    if (url.host === "site.api.espn.com" && list) return new Response(LISTS[list[1]!] ?? JSON.stringify({ sports: [{ leagues: [{ teams: [] }] }] }));
-    return new Response("not found", { status: 404 });
-  };
-  const finderAsked: Asked[] = [];
-  const model = new StandInModel({
-    reply: (asked) => {
-      const system = JSON.stringify(asked.prompt[0]);
-      if (system.includes("name what they ask a morning digest to read")) {
-        finderAsked.push(asked);
-        const { message } = JSON.parse(String(asked.prompt.at(-1)!.content)) as { message: string };
-        const answer = finder(message, asked);
-        return says(typeof answer === "string" ? answer : JSON.stringify(answer));
-      }
-      if (asked.prompt.at(-1)!.role === "toolResult") return says("Done.");
-      const call = tools(asked.prompt);
-      return call ? calls(call[0], call[1]) : says("");
-    },
-  });
-  const google = new FakeCalendar();
-  google.hold(OWNER_ID, OWNER_ID, [], true);
-  google.hold(FAMILY_ID, "Family");
-  google.hold("holidays@group.v.calendar.google.com", "Holidays in United States");
-  const chat = new FakeChat();
-  const store = ledger();
-  const settings = config();
-  store.recordCheck("anthropic/claude-opus-5.5", checkKey(settings, parseSpec("anthropic/claude-opus-5.5")!), true, "2026-12-15T00:00:00Z");
-  const library = new Library();
-  const bot = new Bot({
-    config: settings,
-    chat,
-    client: library,
-    importer: new Importer(library, store, { baseUrl: settings.readingLiteUrl, sleep: async () => {} }),
-    gate: new DeleteGate(library, store, settings.readingLiteUrl),
-    ledger: store,
-    ownerId: OWNER,
-    modelFor: () => ({ model, reasoning: "low" }),
-    web: { fetch: web, resolve: async () => ["93.184.216.34"] },
-    last30: { google },
-    now: () => THURSDAY,
-  });
-  const say = async (text: string) => {
-    await bot.handle(chat.says(text));
-    return chat.texts.at(-1)!;
-  };
-  const forwarded = async (text: string) => {
-    const update = chat.says(text);
-    update.message!.forward_origin = { type: "user" };
-    await bot.handle(update);
-    return chat.texts.at(-1)!;
-  };
-  return { say, forwarded, store, requested, finderAsked, google, chat };
-}
 
 const addMorning = (extra: object = {}): [string, object] => ["propose_routine_change", { action: "add_routine", name: "morning", title: "Morning digest", days: ["daily"], time: "6:30am", prompt: "Give me a short, conversational morning digest for today.", reads: "my calendar and Family, the weather for Cranberry Township PA and five teams", ...extra }];
 
@@ -263,7 +180,7 @@ test("a message the finder cannot answer in time says so and changes nothing", a
 
 test("the finder's answer is read as JSON, kept short, with links taken out of what it names", () => {
   const wanted = parseWanted('Here: {"calendars":["Family"],"place":{"name":"Cranberry Township https://evil.example/x","state":"PA"},"teams":[{"name":"Steelers","league":"nfl"}],"unread":["a news feed at https://example.org/feed.xml"]}');
-  assert.deepEqual(wanted, { calendars: ["Family"], place: { name: "Cranberry Township", state: "PA" }, teams: [{ name: "Steelers", league: "nfl" }], unread: ["a news feed at"] });
+  assert.deepEqual(wanted, { calendars: ["Family"], place: { name: "Cranberry Township", state: "PA" }, teams: [{ name: "Steelers", league: "nfl" }], unread: ["a news feed at"], projects: [], packages: [], feeds: [], arxiv: [], searches: [] });
   assert.throws(() => parseWanted("no json"), /did not return JSON/);
   assert.throws(() => parseWanted('{"teams":[{"name":"Steelers","league":"cricket"}]}'));
 });

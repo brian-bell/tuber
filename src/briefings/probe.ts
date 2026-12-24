@@ -92,14 +92,14 @@ export interface Probed {
   newest: string;
   // What the owner is told in place of the count, for a source that is not read until it runs.
   note?: string;
+  // A feed's own title, when it gives one; the label stays its host so a typed address is saved as before.
+  title?: string;
 }
 
-// A Brave search address is saved as its words, never as a page to read: each run makes that one search with the search key and keeps
-// only result pages that give their own date in the window (readers.ts). Saving it searches nothing.
-function savedSearch(url: URL): Probed | undefined {
-  if (url.hostname.toLowerCase() !== "search.brave.com" || url.pathname.replace(/\/$/, "") !== "/search") return undefined;
-  const words = (url.searchParams.get("q") ?? "").replace(/\s+/g, " ").trim();
-  if (!words) throw new ProbeError("a search address needs its words after q=");
+// A saved search's words, checked as the owner's typed ones are: no link, email, id, key or long number, at most MAX_QUERY_WORDS words.
+export function savedSearchOf(raw: string): Probed {
+  const words = raw.replace(/\s+/g, " ").trim();
+  if (!words) throw new ProbeError("a search needs its words");
   const reason = privateQueryReason(words);
   if (reason) throw new ProbeError(`its words have ${reason} in them, so they are not saved as a search`);
   const asked = chosenQuery(words);
@@ -110,6 +110,14 @@ function savedSearch(url: URL): Probed | undefined {
     newest: "",
     note: `Each run makes this one search for pages Brave first saw since the last briefing, opens up to ${SEARCH_PAGES} of them and keeps only those that give their own publication date in that time.`,
   };
+}
+
+// A Brave search address is saved as its words, never as a page to read: each run makes that one search with the search key and keeps
+// only result pages that give their own date in the window (readers.ts). Saving it searches nothing.
+function savedSearch(url: URL): Probed | undefined {
+  if (url.hostname.toLowerCase() !== "search.brave.com" || url.pathname.replace(/\/$/, "") !== "/search") return undefined;
+  if (!(url.searchParams.get("q") ?? "").trim()) throw new ProbeError("a search address needs its words after q=");
+  return savedSearchOf(url.searchParams.get("q")!);
 }
 
 const MAX_HOPS = 3;
@@ -168,7 +176,17 @@ export async function probeSource(raw: string, deps: ProbeDeps, since: Date): Pr
   const body = await fetchChecked(url.toString(), deps);
   const items = parseFeed(body, url.toString());
   if (items.length === 0) throw new ProbeError("it is not a feed with items, and a page with no dates cannot say what is new");
-  return dated(items.flatMap((item) => (item.date ? [item.date] : [])), { label: url.hostname, kind: "feed", url: url.toString(), official: false });
+  const probed = dated(items.flatMap((item) => (item.date ? [item.date] : [])), { label: url.hostname, kind: "feed", url: url.toString(), official: false });
+  const title = feedTitle(body);
+  return title ? { ...probed, title } : probed;
+}
+
+// The feed's own title: the first <title> before its first item or entry.
+function feedTitle(xml: string): string | undefined {
+  const head = xml.split(/<(?:item|entry)[\s>]/)[0] ?? "";
+  const raw = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(head)?.[1];
+  const text = raw?.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").replace(/&lt;|&gt;|&quot;|&#39;/g, "").replace(/[\u0000-\u001f\s]+/g, " ").trim();
+  return text ? text.slice(0, 80).trim() : undefined;
 }
 
 function dated(dates: string[], source: Probed["source"]): Probed {

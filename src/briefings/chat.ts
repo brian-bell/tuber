@@ -24,8 +24,10 @@ import {
   when,
   withIds,
   type Change,
+  type Heading,
 } from "./edit.js";
 import { describeFound, type Described } from "../digest/find.js";
+import { findBriefing } from "./find-briefing.js";
 import { nothingWanted, type Wanted } from "./finder.js";
 import { ChangeGate } from "./gate.js";
 import {
@@ -95,7 +97,7 @@ export interface Proposal {
   prompt?: string | undefined;
   title?: string | undefined;
   source_urls?: string[] | undefined;
-  // What to read, in the owner's words: calendars, a place for the weather, teams. Code finds each one; the model writes no address.
+  // What to read, in the owner's words: a digest's calendars, place and teams, or a briefing's topics, projects, packages, feeds and searches. Code finds and checks each one; the model writes no address.
   reads?: string | undefined;
 }
 
@@ -308,7 +310,7 @@ export class BriefingChat {
         const described = input.reads?.trim() ? await this.describe(await this.findIn(context, context.text ?? input.reads)) : undefined;
         if (described) sources.push(...withIds(described.sources.filter((found) => !sources.some((have) => sameSource(have, found))), { sources }));
         const def = newBriefing({ name, title: input.title, days, time, ...(date ? { date } : {}), prompt: input.prompt, sources, today: etParts(this.deps.now()).date });
-        return await this.askAbout({ kind: "add", def, ...(described ? { notRead: described.notRead, otherPlaces: described.otherPlaces } : {}) }, described && described.sources.length === 0 && sources.length === 0 ? "Nothing to read was found, so it is added with no sources and writes from its prompt alone." : undefined);
+        return await this.askAbout({ kind: "add", def, ...(described ? { notRead: described.notRead, otherPlaces: described.otherPlaces, ...(described.heading ? { heading: described.heading } : {}) } : {}) }, described && described.sources.length === 0 && sources.length === 0 ? "Nothing to read was found, so it is added with no sources and writes from its prompt alone." : undefined);
       }
     }
   }
@@ -324,14 +326,24 @@ export class BriefingChat {
     }
   }
 
-  private describe(wanted: Wanted): Promise<Described> {
-    return describeFound(wanted, { google: this.deps.google?.(), fetch: this.deps.fetch });
+  // A digest's parts are found in their own services and a briefing's projects, packages, feeds, arXiv terms and searches are checked; what fails
+  // either is named, and a description of a briefing heads that line "Not found".
+  private async describe(wanted: Wanted): Promise<Described & { heading?: Heading }> {
+    const digest = await describeFound(wanted, { google: this.deps.google?.(), fetch: this.deps.fetch });
+    const briefing = await findBriefing(wanted, { ...this.probe, now: this.deps.now });
+    const asked = wanted.projects.length + wanted.packages.length + wanted.feeds.length + wanted.arxiv.length + wanted.searches.length > 0;
+    return {
+      sources: [...digest.sources, ...briefing.sources],
+      notRead: [...digest.notRead, ...briefing.notFound],
+      otherPlaces: digest.otherPlaces,
+      ...(asked && wanted.calendars.length + wanted.teams.length === 0 && !wanted.place ? { heading: "Not found" as const } : {}),
+    };
   }
 
   // Sources found for an existing routine become one question. `replace` lets a found place replace the forecast; find_sources adds what is missing
   // and removes nothing, so it leaves a forecast the routine already has.
   private async askToFind(def: BriefingDef, wanted: Wanted, replace: boolean): Promise<string> {
-    if (nothingWanted(wanted) && wanted.unread.length === 0) throw new ChangeError("Those words name no calendar, place or team to read.");
+    if (nothingWanted(wanted) && wanted.unread.length === 0) throw new ChangeError("Those words name nothing I can read: no calendar, place, team, project, package, feed, arXiv topic or search.");
     const found = await this.describe(wanted);
     const notRead = [...found.notRead];
     const add = found.sources.filter((source) => {
@@ -342,7 +354,7 @@ export class BriefingChat {
       }
       return true;
     });
-    return await this.askAbout({ kind: "find_sources", name: def.name, add, notRead, otherPlaces: found.otherPlaces });
+    return await this.askAbout({ kind: "find_sources", name: def.name, add, notRead, otherPlaces: found.otherPlaces, ...(found.heading ? { heading: found.heading } : {}) });
   }
 
   // --- running --------------------------------------------------------------

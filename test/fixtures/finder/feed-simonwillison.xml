@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xml:lang="en-us" xmlns="http://www.w3.org/2005/Atom"><title>Simon Willison's Weblog</title><link href="http://simonwillison.net/" rel="alternate"/><link href="http://simonwillison.net/atom/everything/" rel="self"/><id>http://simonwillison.net/</id><updated>2026-12-23T23:55:15+00:00</updated><author><name>Simon Willison</name></author><entry><title>Datasette Edit (Datasette Advent Day 23)</title><link href="https://simonwillison.net/2026/Dec/23/datasette-edit/" rel="alternate"/><published>2026-12-23T23:55:15+00:00</published><updated>2026-12-23T23:55:15+00:00</updated><id>https://simonwillison.net/2026/Dec/23/datasette-edit/</id><summary type="html">
+    
+&lt;p&gt;&lt;strong&gt;&lt;a href="https://datasette.io/videos/day-23-datasette-edit"&gt;Datasette Edit (Datasette Advent Day 23)&lt;/a&gt;&lt;/strong&gt;&lt;/p&gt;
+Datasette Edit (at &lt;a href="https://edit.datasette.io/"&gt;edit.datasette.io&lt;/a&gt;) provides a new way to use Datasette that's designed to help create, modify, and clean SQLite database files.&lt;/p&gt;
+&lt;p&gt;Datasette Edit evolved from &lt;a href="https://lite.datasette.io/"&gt;Datasette Lite&lt;/a&gt; - Datasette in your browser using WebAssembly and Pyodide - but with the new goal of supporting private file manipulation using editing tools that run entirely in your browser.&lt;/p&gt;
+&lt;p&gt;Datasette Edit can optionally provide AI-powered exploration and cleaning operations, using a &lt;a href="https://agent.datasette.io/"&gt;Datasette Agent&lt;/a&gt; backend that runs against your existing &lt;a href="https://openrouter.ai/"&gt;OpenRouter&lt;/a&gt; account.&lt;/p&gt;
+&lt;p&gt;&lt;lite-youtube videoid="gC27QLuCSAA" js-api="js-api"
+  title="Datasette Edit (Datasette Advent Day 23)"
+  playlabel="Play: Datasette Edit (Datasette Advent Day 23)"
+&gt; &lt;/lite-youtube&gt;
+
+
+    &lt;p&gt;Tags: &lt;a href="https://simonwillison.net/tags/projects"&gt;projects&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/youtube"&gt;youtube&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/datasette"&gt;datasette&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/webassembly"&gt;webassembly&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/pyodide"&gt;pyodide&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/datasette-lite"&gt;datasette-lite&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/openrouter"&gt;openrouter&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/datasette-agent"&gt;datasette-agent&lt;/a&gt;&lt;/p&gt;
+
+
+
+</summary><category term="projects"/><category term="youtube"/><category term="datasette"/><category term="webassembly"/><category term="pyodide"/><category term="datasette-lite"/><category term="openrouter"/><category term="datasette-agent"/></entry><entry><title>Quoting Boris Cherny</title><link href="https://simonwillison.net/2026/Dec/23/boris-cherny/" rel="alternate"/><published>2026-12-23T10:29:47+00:00</published><updated>2026-12-23T10:29:47+00:00</updated><id>https://simonwillison.net/2026/Dec/23/boris-cherny/</id><summary type="html">
+    &lt;blockquote cite="https://borischerny.com/ai/2026/12/21/software-singularity.html"&gt;&lt;p&gt;When Claude Code launched in February 2025, Claude wrote a low single-digit percentage of the code merged at Anthropic. Fifteen months later, it wrote more than 80%. Today it’s nearly &lt;a href="https://www.youtube.com/watch?v=Ghu6Od2nCuA"&gt;100%&lt;/a&gt;, and I haven’t written a line by hand in over a year. [...]&lt;/p&gt;
+&lt;p&gt;When I started the Claude Code team, we built six-month roadmaps to plot the course for where the product is going. Our first roadmap took 4-6 months to complete; the one after took 2-3 months; then one month; we have since given up on long-term roadmapping, and instead focus on improving our &lt;em&gt;process&lt;/em&gt; for iterating and figuring out what to build next.&lt;/p&gt;&lt;/blockquote&gt;
+&lt;p class="cite"&gt;&amp;mdash; &lt;a href="https://borischerny.com/ai/2026/12/21/software-singularity.html"&gt;Boris Cherny&lt;/a&gt;, We are entering the software singularity&lt;/p&gt;
+
+    &lt;p&gt;Tags: &lt;a href="https://simonwillison.net/tags/coding-agents"&gt;coding-agents&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/anthropic"&gt;anthropic&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/claude"&gt;claude&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/generative-ai"&gt;generative-ai&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/boris-cherny"&gt;boris-cherny&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/ai"&gt;ai&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/llms"&gt;llms&lt;/a&gt;, &lt;a href="https://simonwillison.net/tags/ai-assisted-programming"&gt;ai-assisted-programming&lt;/a&gt;&lt;/p&gt;
+
+
+
+</summary><category term="coding-agents"/><category term="anthropic"/><category term="claude"/><category term="generative-ai"/><category term="boris-cherny"/><category term="ai"/><category term="llms"/><category term="ai-assisted-programming"/></entry></feed>

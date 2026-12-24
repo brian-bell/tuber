@@ -272,10 +272,13 @@ export interface Described {
 
 // Everything the finder named, found: calendars through the owner's list, the place through Open-Meteo and the forecast service, teams through ESPN's lists.
 export async function describeFound(wanted: Wanted, deps: { google?: CalendarReader | undefined; fetch: typeof fetch }): Promise<Described> {
+  // A description of a briefing's projects or feeds is not told that a digest has three parts.
+  const briefing = wanted.projects.length + wanted.packages.length + wanted.feeds.length + wanted.arxiv.length + wanted.searches.length > 0;
+  const digest = wanted.calendars.length > 0 || wanted.place !== null || wanted.teams.length > 0;
   const parts = [await findCalendars(deps.google, wanted.calendars), await findPlace(wanted.place, deps.fetch), await findTeams(wanted.teams, deps.fetch)];
   return {
     sources: parts.flatMap((part) => part.sources),
-    notRead: [...parts.flatMap((part) => part.notRead), ...wanted.unread.map((entry) => `${entry} (a digest has only Calendar, Weather and Sports)`)],
+    notRead: [...parts.flatMap((part) => part.notRead), ...wanted.unread.map((entry) => `${entry} (${briefing && !digest ? "not something a briefing can read" : "a digest has only Calendar, Weather and Sports"})`)],
     otherPlaces: parts.flatMap((part) => part.otherPlaces),
   };
 }
