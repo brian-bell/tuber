@@ -175,7 +175,8 @@ and changing the prompt changes only the prompt. Setting up spends no search. `/
   Tuber opens at most two public pages for each search, only through the browser service, and a tool-free model reads short
   passages of them; code keeps a statement only when every score and time in it stands in the passages it cites, a
   final only when the passage giving its score names that day by date or weekday, and a game only when the passage giving
-  its Eastern start does, since a date elsewhere on a page may be when it was posted. The message has no links. Teams that are off are left out, and with no game at all it says "Nobody plays." A game the
+  its Eastern start does, since a date elsewhere on a page may be when it was posted. The date itself may come from the
+  title of a page the statement cites, where ESPN writes it ("Thunder vs. Timberwolves (Dec 25, 2026) Pregame"). The message has no links. Teams that are off are left out, and with no game at all it says "Nobody plays." A game the
   search did not find is a game missed, so that line can be wrong, and an answer about another day's game counts as
   none found; a team whose search or pages failed, or whose answer code could not check although a page it cites
   names that day, is named as unconfirmed.

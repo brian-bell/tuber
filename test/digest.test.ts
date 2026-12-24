@@ -739,14 +739,15 @@ test("a team that is off is left out when the reader answers with its nearest ga
 });
 
 // Intent: the owner's "Yesterday: games that happened, one line each, with the final score". The Timberwolves won 104-96 at Milwaukee
-// on 2026-12-23 (ESPN's recap, recorded the next morning, trimmed to its header). A statement that cites the score but not the page's
-// date line cannot be tied to the day, yet its page shows that day's game, so the game is unconfirmed rather than left out as off.
-test("a final the reader cites without its date, on a page dated that day, leaves the game unconfirmed rather than left out", async () => {
+// on 2026-12-23 (ESPN's recap, recorded the next morning, trimmed to its header). ESPN titles the page "Timberwolves 104-96 Bucks
+// (Dec 23, 2026) Final Score", and its score sentence ends "on Wednesday night", so a statement that cites that sentence without the
+// page's date line is that day's final.
+test("a final whose score sentence names yesterday's weekday stands when its page's title gives the date, though no date line is cited", async () => {
   const recap = "https://www.espn.com/nba/game/_/gameId/401910181/timberwolves-bucks";
   const world = sportsWeb({ claim: (question) => (question.includes("final score") ? [{ text: "The Minnesota Timberwolves beat the Milwaukee Bucks 104-96 on the road.", phrase: "defeating the Milwaukee Bucks 104-96" }] : []) });
   const thursday = new Date("2026-12-24T12:00:00.000Z");
   const found: SportsWeb = { ...world.web, search: async () => [{ url: recap }], page: async (url) => ({ url, body: F("wolves-recap.html"), contentType: "text/html", status: 200 }), now: () => thursday.getTime() };
-  assert.deepEqual((await sportsPart([WOLVES], found, undefined, thursday)).lines, ["I could not confirm the games for Timberwolves."]);
+  assert.deepEqual((await sportsPart([WOLVES], found, undefined, thursday)).lines, ["Yesterday:", "• The Minnesota Timberwolves beat the Milwaukee Bucks 104-96 on the road."]);
 });
 
 // Intent: the owner's "Yesterday: games that happened, one line each, with the final score". The digest of Thursday 2026-12-24 said
@@ -812,6 +813,23 @@ test("a game stands when the passage that gives its Eastern start names today's 
   const friday = new Date("2026-12-25T12:00:00.000Z");
   const lookup: SportsWeb = { ...world.web, search: async () => [{ url: preview }, { url: schedule }], page: async (url) => ({ url, body: pages[url]!, contentType: "text/html", status: 200 }), now: () => friday.getTime() };
   assert.deepEqual((await sportsPart([WOLVES], lookup, undefined, friday)).lines, ["Today:", "• The Minnesota Timberwolves host the Oklahoma City Thunder at 8 p.m. EST; TV channel not confirmed."]);
+});
+
+// Intent: the same words, and the owner's "Skip teams that are off", which a team that plays must not be taken for. The ESPN preview above
+// is the only page that names the game's date, "Dec 25, 2026", and only in its title, which the reader is shown in the page's header but
+// cannot cite; its game strip gives the start's UTC day, "Dec 26 1:00 AM", and its start line names only "Friday". A search that opens
+// that page alone has found the game: a start the reader cites from that line stands, and a sentence code cannot keep, such as one that
+// repeats the title's date, leaves the game unconfirmed.
+test("a game whose start passage names today's weekday stands on a page whose title alone gives the date, or is unconfirmed", async () => {
+  const preview = "https://www.espn.com/nba/preview/_/gameId/401909100";
+  const friday = new Date("2026-12-25T12:00:00.000Z");
+  const read = async (text: string) => {
+    const world = sportsWeb({ claim: (question) => (question.includes("Do the") ? [{ text, phrase: "Minneapolis; Friday, 8 p.m. EST" }] : []) });
+    const alone: SportsWeb = { ...world.web, search: async () => [{ url: preview }], page: async (url) => ({ url, body: F("wolves-thunder-preview.html"), contentType: "text/html", status: 200 }), now: () => friday.getTime() };
+    return (await sportsPart([WOLVES], alone, undefined, friday)).lines;
+  };
+  assert.deepEqual(await read("The Minnesota Timberwolves host the Oklahoma City Thunder at 8 p.m. EST."), ["Today:", "• The Minnesota Timberwolves host the Oklahoma City Thunder at 8 p.m. EST; TV channel not confirmed."]);
+  assert.deepEqual(await read("The Minnesota Timberwolves host the Oklahoma City Thunder on Friday, Dec. 25, at 8 p.m. EST."), ["I could not confirm the games for Timberwolves."]);
 });
 
 const PIRATES = { league: "mlb", espn: "23", name: "Pirates", full: "Pittsburgh Pirates" } as const;
