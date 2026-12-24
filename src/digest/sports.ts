@@ -113,22 +113,29 @@ const namesTeam = (cited: string, ask: Ask): boolean => ask.names.some((name) =>
 // What a statement is for: a score for a final, an Eastern start for a game.
 const mark = (ask: Ask): RegExp => (ask.kind === "final" ? SCORE : EASTERN_START);
 const scores = (text: string): string[] => [...text.replace(/[\u2212\u2013]/g, "-").matchAll(/(\d+)\s*-\s*(\d+)/g)].map((m) => `${Number(m[1])}-${Number(m[2])}`);
+// "7 p.m. ET" and "7:00 PM EST" are one start.
+const starts = (text: string): string[] =>
+  [...text.matchAll(new RegExp(EASTERN_START.source, "gi"))].map((m) => {
+    const [, hour, minute, half] = /(\d{1,2})(?::(\d{2}))?\s*([ap])/i.exec(m[0])!;
+    return `${Number(hour)}:${minute ?? "00"}${half!.toLowerCase()}`;
+  });
+const marks = (ask: Ask, text: string): string[] => (ask.kind === "final" ? scores(text) : starts(text));
 const WEEKDAY_WORD = new RegExp(`\\b(?:${WEEKDAY.join("|")})\\b`, "gi");
 function namesWeekday(date: string, passage: string): boolean {
   const day = WEEKDAY[new Date(`${date}T12:00:00Z`).getUTCDay()]!.toLowerCase();
   return [...passage.matchAll(WEEKDAY_WORD)].some((m) => m[0].toLowerCase() === day);
 }
 
-// A statement stands only when the passages it cites name the game's day and the men's side, and it carries what it is for. A final's
-// score must stand in a passage that names the day itself, by its date or its weekday: a date in another passage may be when something was
-// posted, and nhl.com writes each of its times as the UTC day, so without this a Tuesday night recap's score cited beside a "Dec 23"
-// video stamp reads as Wednesday's final.
+// A statement stands only when the passages it cites name the game's day and the men's side, and it carries what it is for. What it is
+// for, a final's score or a game's Eastern start, must stand in a passage that names the day itself, by its date or its weekday: a date in
+// another passage may be when something was posted, and nhl.com writes each of its times as the UTC day, so without this a Tuesday night
+// recap's score cited beside a "Dec 23" video stamp reads as Wednesday's final, and Tuesday's start from a lineups page that names no day
+// reads as Wednesday's game.
 function tied(text: string, spans: { text: string }[], ask: Ask): boolean {
   const cited = spans.map((span) => span.text).join("\n");
   if (!namesDay(ask.date, cited) || OTHER_SIDE.test(cited) || !namesTeam(cited, ask) || !mark(ask).test(text)) return false;
-  if (ask.kind !== "final") return true;
-  const given = scores(text);
-  return spans.some((span) => scores(span.text).some((score) => given.includes(score)) && (namesDay(ask.date, span.text) || namesWeekday(ask.date, span.text)));
+  const given = marks(ask, text);
+  return spans.some((span) => marks(ask, span.text).some((one) => given.includes(one)) && (namesDay(ask.date, span.text) || namesWeekday(ask.date, span.text)));
 }
 
 // A statement code could not keep leaves the game unconfirmed only when it still points at this team's game on the day asked about. On a
