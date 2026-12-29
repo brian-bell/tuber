@@ -63,6 +63,10 @@ branch. Installed scripts and systemd units change when the owner reruns
 
 ## Verification
 
+When you fix a fault, first search the code for every other place with the same
+cause, and fix them all in the same pull request with a test for each. File a
+follow-up only for a different cause.
+
 Keep `test/fakes.ts` aligned with reading-lite, Telegram and Gmail. Update a
 skill's examples as needed and change its transform and manifest hash together.
 Changes to model check cases, instructions, tool definitions or the gateway
